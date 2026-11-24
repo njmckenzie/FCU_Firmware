@@ -1,0 +1,593 @@
+# FCU Firmware Project — Context for the Coding Agent
+
+Handoff from the design phase (Nov 2026). This file is self-contained: it holds everything needed to start writing the firmware. Read it fully before writing code.
+
+Owner: Nate. He is an engineer (naval architecture, PE) but not a firmware specialist.
+
+**How Nate likes to work:**
+- Plain-English explanations.
+- Line breaks between items, so it is clear where one item ends and the next begins.
+- Bench instructions as numbered steps, each naming the exact pin or connector.
+
+---
+
+## 1. Goal
+
+Write replacement firmware for the control board of a **Chiltrix CXI hydronic fan coil unit** (FCU).
+
+**What the unit does:**
+- Reads the room temperature and the coil temperature.
+- Runs a variable-speed fan.
+- Drives a front-panel display.
+- Talks Modbus RTU.
+- Switches one relay that powers a water valve.
+
+It has no compressor; the heat pump is separate.
+
+**Why replace the firmware:**
+- On/off and heat/cool will be controlled over Modbus. The original used dry contacts for these, which will no longer be used.
+- Measure temperature to 0.1° instead of whole degrees.
+- Replace the original on/off valve control with PID control of the fan speed.
+- Add a humidity sensor (DHT22) and a real dehumidify mode.
+- Make tuning settings adjustable over Modbus.
+
+**The original firmware cannot be backed up.**
+- The chip's read protection (ROP) is set, so a read returns all zeros.
+- Unlocking the chip erases it.
+- **All development is done on a second, spare board.** The board in the unit keeps the original firmware as a fallback until the new firmware is proven.
+
+---
+
+## 2. Hardware
+
+### Boards
+
+- **Main board MXLK08-P10:** microcontroller, power supply, relays, fan interface, Modbus, EEPROM.
+- **Display board MXLK04-D10:** two 7-segment digits, indicator LEDs, 5 buttons, IR receiver, buzzer. It connects to the main board through CN1 (main board) ↔ CN8 (display board), a 14-pin cable.
+
+### Chips
+
+| Chip | Part | Role |
+|---|---|---|
+| Microcontroller | **STM8S105S6T6C** (LQFP44, 32 KB flash, 2 KB RAM, 1 KB data EEPROM) | Everything |
+| Crystal | 11.0592 MHz on pins 2/3 | Divides exactly into 9600 baud |
+| RS-485 transceiver | IC6 "6L8184" (MAX485 pinout) | Modbus |
+| EEPROM | ATMLH032 (AT24C32), I2C address 0x50, WP tied low | Settings |
+| Relay driver | ULN2003A (inverting sink: MCU high → relay on) | Relays and CN7 outputs |
+| Optocouplers | IC3 (fan speed command out), IC4 (fan tach in), IC8 (NET1 input) | Isolation |
+| Shift register | 74HC164 on the display board (**no output latch**) | Display segments and LEDs |
+| 5 V regulator | UTC7805, fed from the isolated +12 V | Logic supply |
+
+### Power and safety (important)
+
+- **Mains-powered supply:** a TNY280 flyback.
+- **The fan's supply is not isolated.** The fan runs from high-voltage DC referenced to the mains-side ground. Its 15 V signal supply is also on the mains side.
+- **The logic side is isolated.** +12 V (relays, 7805 input) and +5 V (STM8) are separated from mains by the flyback transformer and the optocouplers.
+- **Bench setup:** mains unplugged. A Korad bench supply puts **12 V with a 0.3 A limit on the +12 V rail** (EC6+ / 7805 input). The 5 V PROG1 pin is the alternative.
+- **Never clip a scope ground** to the mains side or across the isolation barrier.
+- **First mains power-up** of new firmware in the unit goes through a dim-bulb tester.
+- **The ST-LINK can pause the chip** (gdb/OpenOCD). That freezes the display, Modbus and the fan loop, so it is for the bench only, never in the unit on mains.
+
+### Programming
+
+- **Programmer:** ST-LINK V2 and stm8flash, built from source on Kubuntu (machine "KubClaude"). It works: options and flash were read, and came back all zeros because of read protection.
+- **PROG1 header pinout:** RST / GND / SWIM / +5V.
+- **First flash:** unlock the chip with `stm8flash -c stlinkv2 -p <part> -u`, using the same part name that worked for the earlier read (likely `stm8s105?6`). **This erases the original firmware.** Spare board only, and confirm with Nate before running it.
+- **Compiler:** SDCC. Not yet installed: `sudo apt install sdcc` on Linux, or the SDCC Windows installer.
+
+---
+
+## 3. STM8 pin map (LQFP44)
+
+The pin numbers are the physical package pins. Nate's original count started at the wrong corner; this table is the corrected numbering.
+
+| Pin | Port | Function | Notes |
+|---|---|---|---|
+| 1 | NRST | Reset | PROG1 |
+| 2, 3 | PA1/PA2 | 11.0592 MHz crystal | |
+| 9 | PA4 | ULN IN2 → RLY3 → CN5 (remote on/off contact to heat pump) | **Unused; hold low (off)** |
+| 10 | PA5 | IC8 output ← NET1 isolated input | NET1: pin 1 = +12 V via O10 (~686 Ω), pin 2 = signal, pin 3 = GND. Unused |
+| 11 | PA6 | ULN IN1 → RLY2 → CN3 (heat/cool contact to heat pump) | **Unused; hold low (off)** |
+| 12 | VDDA | Analog supply (5 V) | ADC reference |
+| 14 | PB7 | Unused | **Debug/timing pin for the scope** |
+| 15 | PB6 | EEPROM SDA (bit-banged I2C) | |
+| 16 | PB5 | EEPROM SCL (bit-banged I2C) | |
+| 17 | PB4 | ULN IN3 → RLY1 → **water valve** | High = valve powered |
+| 18 | PB3 (AIN3) | **Coil** thermistor | TEMP1 pins 1–2 |
+| 19 | PB2 (AIN2) | **Room** thermistor | TEMP1 pins 3–4 |
+| 20, 33, 40, 44 | — | ULN IN4–7 → CN7 outputs | Unused; hold off |
+| 21 | PB0 (AIN0) | CN6 pin 2 → **DHT22 data** | 2.4 kΩ series resistor; 10 kΩ pull-up to +5 V on the connector side; no capacitor |
+| 22 | PE6 | Buzzer (display board Q7) | Polarity and buzzer type not yet confirmed |
+| 23 | PE5 | SW5 Power button | Active low |
+| 24 | PC1 | SW4 Fan button | Active low |
+| 25 | PC2 | SW1 Up button | Active low |
+| 26 | PC3 | SW2 Down button | Active low |
+| 27 | PC5 | SW3 M (mode) button | Active low |
+| 30 | PC6 | LED group select (display Q5) | **Active low** |
+| 31 | PC7 | Digit 2 select (display Q6) | **Active low** |
+| 32 | PG0 | Digit 1 select (display Q3) | **Active low** |
+| 34 | PE2 | Fan tach in (via IC4, 10 k pull-up, 1 k series, C10) | PE2 is a true open-drain pin (I2C SDA alternate function) |
+| 35 | PE1 | 74HC164 data | **True open-drain pin** (I2C SCL alternate function); 19.5 k pull-up on the display board |
+| 36 | PE0 | IR receiver REC1 | Protocol unknown |
+| 37 | PD0 | 74HC164 clock | |
+| 38 | SWIM | Programming | PROG1 |
+| 39 | PD2 (TIM3_CH1) | Fan speed PWM → IC3 → fan Vsp | **Active low** |
+| 41 | PD4 | RS-485 driver enable (DE) via 1 k | High = transmit |
+| 42 | PD5 | UART2 TX | |
+| 43 | PD6 | UART2 RX (via 1 k) | |
+
+**Why the EEPROM is bit-banged:** the STM8's hardware I2C pins (PE1/PE2) are used for display data and fan tach, so the EEPROM's two-wire bus runs in software on PB5/PB6.
+
+**CN1 / CN8 cable (14 pins, display board numbering):**
+
+| Pin | Signal | Pin | Signal |
+|---|---|---|---|
+| 1 | IR receiver | 8 | SW2 Down |
+| 2 | '164 data | 9 | SW1 Up |
+| 3 | '164 clock | 10 | SW4 Fan |
+| 4 | Digit 1 select | 11 | SW5 Power |
+| 5 | Digit 2 select | 12 | Buzzer |
+| 6 | LED group select | 13 | +5 V |
+| 7 | SW3 M | 14 | GND |
+
+**Other connectors:**
+- **CN2 (fan):**
+  - red: HV DC
+  - black: HV ground
+  - white: +15 V (mains side)
+  - yellow: Vsp (speed command, via IC3)
+  - blue: tach (FG, via IC4)
+  
+  The air-intake grill switch is in series with the blue wire, so an open grill shows up as no tach, which is the E0 fault.
+- **TEMP1:** pins 1–2 coil sensor, pins 3–4 room sensor. 5 kΩ at 25 °C NTC.
+- **OUT1:** switched line out of RLY1 → external 120 V → 24 V transformer → **wax valve actuator** (slow: several minutes to open or close).
+
+---
+
+## 4. Measured behavior of the original (to match or improve)
+
+### Display multiplexing (scope measurements)
+
+- **The cycle is 6 ms (about 167 Hz),** made of three 2 ms slots in this order: **digit 1 → LED group → digit 2.**
+- **Each select line is low during its own slot, high otherwise:** low = on (PNP-style drivers). All select lines swing 0–5 V.
+- **The '164 is loaded at each slot change** with 8 clock pulses, about 1.6 µs apart (about 12.5 µs per burst). The '164 reads data on the clock's rising edge.
+- **The '164 has no output latch,** so the sequence at each slot change must be:
+  1. All selects high (off).
+  2. Shift 8 bits.
+  3. Pull the next select low.
+- **Segment map not yet known:** which '164 output (Q0–Q7) drives which segment and which LED. Nate will trace it with continuity.
+- **Display LEDs:** LED9 red (heat), LED7 blue, LED4–6 white (the speed LEDs are labelled in the opposite order from first assumed), LED1–3 blue.
+
+### Fan
+
+- **Speeds:**
+
+| Speed | rpm | Tach |
+|---|---|---|
+| Ultra-low | 500 | about 100 Hz |
+| Low | 1000 | 199 Hz |
+| Medium | 1300 | 258 Hz |
+| High | 1600 | 318 Hz |
+
+- **12 tach pulses per revolution, so rpm = tach Hz × 5.**
+- **Closed loop:** the original adjusts the PWM to hold the tach frequency.
+- **Fan PWM frequency and duty are not yet measured** (scope on pin 39).
+- **E0 fault** when there is no tach.
+- **Bench simulation of the tach:** a signal generator (3 V square wave) through a 470 Ω–1 kΩ resistor into IC4 pin 1, with ground on CN2's blue-wire pin. It must be running before power-up. Frequencies from 5 Hz to 1 kHz were accepted.
+
+### Thermistors
+
+- **Sensor:** 5 kΩ at 25 °C NTC. Beta is about 3407 (0–25 °C) and about 3470 (25–50 °C). The manual's resistance chart from −30 to 100 °C is in `docs\Thermistor Table.xlsx`; `tools\therm.py` builds the table.
+- **Room input:** 5.1 kΩ pull-up to VDDA (5 V), then a series resistor and a small filter capacitor into the ADC.
+- **Coil input:** 4.7 kΩ pull-up.
+- **One ADC step is about 0.17 °F near room temperature.** Average 16 or more readings to reach the 0.1° goal.
+- **Faults:** P4 = room sensor, P5 = coil sensor (open or shorted).
+
+### Valve (original logic)
+
+- **Heating:** valve on at setpoint − 1, off at setpoint. **Cooling:** the mirror image.
+- About a 30 s delay on each change, with whole-degree resolution.
+- In heating, the fan waits for the coil to reach 77 °F (parameter 07); red LED9 blinks while the fan is held off.
+- No freeze protection: a −8 °C coil had no effect.
+
+### Modbus (original)
+
+- **Format:** RTU, 9600 8N1, slave address = parameter 14 (default 15).
+- **Function codes:** 03 (read holding), 04 (read input), 16 (write multiple).
+- **Register numbers are the addresses on the wire,** not off by one. Confirmed on the unit.
+- **Not yet confirmed:** how negative temperatures are encoded (two's complement or sign-and-size). Use two's complement until a below-freezing capture settles it.
+- **Echo:** the RS-485 receiver's /RE is tied low, so the board hears its own transmissions. The firmware must ignore bytes received while transmitting.
+
+---
+
+## 5. Design decisions (all agreed with Nate)
+
+### Units
+
+- **Internal temperatures:** whole numbers in **tenths of °F** (72.4 °F = 724).
+- **Setpoints:** whole °F, stored as °F.
+- **Conversion to °C** happens only where data enters or leaves: DHT22 input, Modbus when the units switch = °C, and the display when parameter 12 = °C.
+- **No floating point.** Use integer and fixed-point math only.
+
+### Modes
+
+- **Mode values:** 0 auto, 1 cool, 2 dehumidify, 3 fan only, 4 heat.
+- **Auto** uses the cooling and heating setpoints (parameters 03/04). Parameters 05/06 are removed.
+- **Dehumidify:**
+  - Cooling with the fan at minimum speed, with the valve driven by humidity.
+  - Only available while the DHT22 gives valid readings. Otherwise:
+    - the M button skips it
+    - the remote's request is ignored
+    - a Modbus write of mode 2 returns exception 03
+  - If the sensor fails during dehumidify, switch to cooling and flag the fault.
+
+### Control logic ("Option C")
+
+The PID drives the **fan speed** smoothly; the **valve** only switches on and off, rarely, because it is a slow wax actuator.
+
+**Valve:**
+- **Opens** when the room is past the setpoint by the open threshold (starting value 0.5 °F): below the setpoint in heating, above it in cooling.
+- **Closes** when the fan has sat at minimum speed for the close delay (5 min) and the room is still past the setpoint the other way by the close threshold (0.3 °F).
+- **Minimum on and off times:** 5 min each.
+- **Freeze guard:** in cooling and dehumidify, close below a 36 °F coil; allow reopening above 41 °F.
+
+**Fan:**
+- **Speed:** any rpm between a minimum and a maximum (starting values 500 and 1600). Not limited to fixed steps. Whether it can safely go above 1600 rpm is untested; the original lists a "top" speed.
+- **Auto fan = PID:**
+  - Runs every 10 s (adjustable) on the 0.1° room reading.
+  - Its 0–100 % output maps linearly to rpm between the minimum and the maximum.
+  - Starts as **PI** (derivative = 0).
+  - Anti-windup: the integral is held while the valve is closed or the fan is blocked.
+  - Heating and cooling act in opposite directions.
+- **Fixed speeds:** the Fan button steps through ultra-low, low, medium, high and auto. Over Modbus, any custom rpm can be set. A fixed speed uses the simple on/off valve rule.
+- **Coil-usefulness rule** (replaces the original fixed fan-start temperature):
+  - The fan may run only when the coil is useful: in heating, coil − room ≥ 10 °F; in cooling, room − coil ≥ 10 °F.
+  - It stops when that difference falls to 5 °F.
+  - Minimum run time 2 min. It starts at minimum speed.
+- **Parameter 07** becomes an optional heating comfort floor (0 = off).
+- **When the valve closes:**
+  - cooling: the fan keeps running at minimum
+  - dehumidify: the fan stops
+  - heating: the fan stops once the coil is no longer useful
+- **Optional gain scheduling** (off by default): the heat pump lowers the supply water temperature in mild weather (weather compensation). While the valve is open, scale Kp by reference ΔT ÷ (coil − room), clamped to 0.5–2×.
+
+**Dehumidify details:**
+- **Valve:**
+  - Opens when relative humidity is above the target (parameter 22, default 50 %) plus a 3 % band.
+  - Closes below the target minus the band.
+  - Also closes if the room falls below the dehumidify temperature floor (68 °F).
+- **Fan:** minimum speed, only while all three are true:
+  - the valve is open
+  - humidity is above the target
+  - the coil is at least 2 °F below the room's **dew point** (1 °F hysteresis)
+  
+  Otherwise the fan is off, so water on a wet coil is not blown back into the room.
+- **Dew point:** calculated from the DHT22's temperature and humidity. A simple approximation or a lookup table is fine; target accuracy is about 1 °F.
+
+### External sensor: DHT22 (AM2302) on CN6
+
+- **Wiring:** data on CN6 pin 2 (PB0), ground on CN6 pin 1, **+5 V from the PROG1 header**.
+- **Protocol (single wire):**
+  - The host pulls the line low for at least 1 ms, then releases it.
+  - The sensor answers 80 µs low, then 80 µs high.
+  - Then 40 bits follow. Each bit is 50 µs low, then high for about 26–28 µs (a 0) or about 70 µs (a 1).
+  - The 40 bits are: humidity ×10 (16 bits), temperature ×10 (16 bits), checksum (8 bits).
+  - **Temperature sign is bit 15, sign-and-size, not two's complement.**
+- **Reading rate:** at most one reading every 2 s.
+- **Timing:** time the bits with a port-B pin-change interrupt plus a free-running timer. Do not disable interrupts for about 5 ms, or Modbus bytes will be lost.
+- **Start pulse through the series resistor:** because of the 2.4 k series resistor and the 10 k pull-up, the line only drops to about 1.0 V when the STM8 pulls it low. That should still count as low; if the sensor doesn't respond, the resistor can be jumpered.
+- **Faults:** 3 bad readings in a row = sensor fault.
+- **New parameter 21, room temperature source:** 0 = built-in thermistor, 1 = DHT22. If the DHT22 is selected but fails, fall back to the thermistor and flag the fault.
+
+### Removed or dropped features
+
+- Parameters 05/06 (auto setpoints).
+- Timers (registers 28306/28307).
+- Floor heating (parameter 11).
+- Master/slave (parameter 13).
+- Dry-contact relays RLY2/RLY3 (CN3/CN5).
+- NET1 input.
+- CN7 outputs.
+
+---
+
+## 6. Settings menu (keep the original's behavior)
+
+- **Enter:** hold M for 10 s. The display shows parameter 01.
+  - On units whose serial number begins with "242", it shows "0" instead: press Up to 66 (a password), then M.
+- **Navigate:**
+  - Up/Down steps through parameter numbers.
+  - M shows the value.
+  - Up/Down changes the value.
+  - M saves it and returns to the parameter number.
+- **Exit and save:** press Power while a parameter number is shown.
+- **Exit without saving:** press Power while a value is shown.
+- **Timeout:** 20 s with no press returns to the main screen.
+- **Display limits:** 2 digits only, so values above 99 can't be shown (the °F ranges stop at 99 °F). Use the decimal point for tenths where useful.
+
+**Main screen:**
+- Power: on/off.
+- M: step through modes.
+- Fan: step through fan speeds.
+- Up/Down: the first press shows the setpoint, further presses change it.
+- The setpoint screen returns to the main screen after a short timeout. The manual is inconsistent (5 s vs. 5 min); use 5–10 s.
+
+**Parameters:**
+
+| No. | Parameter | Default | Notes |
+|---|---|---|---|
+| 01 | Setpoint upper limit | 86 °F | |
+| 02 | Setpoint lower limit | 46 °F | The manual's range is contradictory; pick a sensible range |
+| 03 | Cooling setpoint | 78 °F | |
+| 04 | Heating setpoint | 68 °F | |
+| 05, 06 | — | — | Removed (numbers left unused) |
+| 07 | Heating comfort floor | 0 = off | Was the fan-start coil temperature (77 °F) |
+| 08 | Cooling hot-coil fan stop | 1 | Superseded by the coil-usefulness rule; keep the register |
+| 09 | Ultra-low speed allowed | 1 | |
+| 10 | Water valve fitted | 1 on this unit | |
+| 11 | Floor heating | — | Dropped |
+| 12 | Display units | 1 = °F | |
+| 13 | Main controller | — | Dropped |
+| 14 | Modbus address | 15 | 1–99 |
+| 15–19 | Keypad lock, remote when locked, password settings | as original | Panel only |
+| 20 | Auto-mode fan cycling | 0 | Panel only |
+| 21 | Room temperature source | 0 | New: 0 thermistor, 1 DHT22 |
+| 22 | Humidity target | 50 % | New |
+
+**Remote-only features (IR):**
+- F.Cool and F.Heat (cool or heat at High fan).
+- Timed start-up and shut-down (1–11 h).
+- Sleep mode.
+- °C/°F toggle.
+- Display on/off.
+
+These are lowest priority, and the IR protocol still needs a scope capture.
+
+---
+
+## 7. Modbus register map (new firmware)
+
+**General:**
+- RTU, 9600 8N1, address = parameter 14.
+- **Functions:** 03, 04, 06 (added), 16.
+- **Exceptions:** unknown address → 02. Out-of-range value (including a setpoint outside the 01/02 limits) → 03, and nothing changes.
+- **Removed features:** their registers stay readable at a fixed value, and writes are accepted and ignored.
+- **Temperatures:** tenths of °F by default, or the original tenths of °C if register 28420 = 0. Faulty sensor = 32767. Negative values in two's complement.
+- **Holding register numbering:** register = 28307 + parameter number.
+- **EEPROM:** a value is saved only when it actually changes.
+- **Panel and Modbus share the same settings;** the last writer wins.
+- **A new address** (28321) takes effect after the reply has been sent.
+
+### Holding registers (03 read; 06/16 write)
+
+| Addr | Param | Content | New firmware |
+|---|---|---|---|
+| 28301 | — | On/off (0/1) | The only remote on/off |
+| 28302 | — | Mode (0 auto, 1 cool, 2 dehumidify, 3 fan, 4 heat) | |
+| 28303 | — | Fan speed (2 low, 3 medium, 4 high, 6 auto, **7 custom**) | 7 = use the rpm in 28407 |
+| 28306–28307 | — | Timers | Dropped: read 0 |
+| 28308 | 01 | Setpoint upper limit | Whole °F (rounded whole °C if 28420 = 0) |
+| 28309 | 02 | Setpoint lower limit | Same |
+| 28310 | 03 | Cooling setpoint | Temperature (720 = 72 °F); a write is rounded to the nearest whole °F |
+| 28311 | 04 | Heating setpoint | Same |
+| 28312 | 05 | Auto cooling setpoint | Reads mirror 28310; writes ignored |
+| 28313 | 06 | Auto heating setpoint | Reads mirror 28311; writes ignored |
+| 28314 | 07 | Heating comfort floor | |
+| 28315 | 08 | Cooling hot-coil stop (0/1) | |
+| 28316 | 09 | Ultra-low allowed (0/1) | |
+| 28317 | 10 | Valve fitted (0/1) | |
+| 28318 | 11 | Floor heating | Dropped: read 0 |
+| 28319 | 12 | Display units (0 °C / 1 °F) | Panel only |
+| 28320 | 13 | Main controller | Dropped: read 1 |
+| 28321 | 14 | Unit address (1–99) | |
+| 28328 | 21 | Room temperature source (0/1) | New |
+| 28329 | 22 | Humidity target (% RH) | New, default 50 |
+
+### Tuning registers (Modbus only, saved to EEPROM)
+
+| Addr | Content | Units | Default |
+|---|---|---|---|
+| 28401 | PID Kp | ×0.01 (% fan per °F) | Tune on the unit |
+| 28402 | PID integral time | s | Tune on the unit |
+| 28403 | PID derivative time | s | 0 |
+| 28404 | PID interval | s | 10 |
+| 28405 | Fan minimum speed | rpm | 500 |
+| 28406 | Fan maximum speed | rpm | 1600 |
+| 28407 | Custom fixed fan speed | rpm | — |
+| 28408 | Valve open threshold | tenths of °F | 5 |
+| 28409 | Valve close threshold | tenths of °F | 3 |
+| 28410 | Valve close delay at minimum fan | s | 300 |
+| 28411 | Valve minimum on time | s | 300 |
+| 28412 | Valve minimum off time | s | 300 |
+| 28413 | Humidity band | % RH | 3 |
+| 28414 | Dehumidify temperature floor | whole °F | 68 |
+| 28415 | Gain scheduling reference ΔT (0 = off) | whole °F | 0 |
+| 28416 | Coil-useful on difference | whole °F | 10 |
+| 28417 | Coil-useful off difference | whole °F | 5 |
+| 28418 | Dew-point margin | tenths of °F | 20 |
+| 28419 | Fan minimum run time | s | 120 |
+| 28420 | Modbus temperature units (0 tenths °C, 1 tenths °F) | — | 1 |
+
+### Bench override (holding, not saved)
+
+| Addr | Content | Notes |
+|---|---|---|
+| 28501 | Override enable (0/1) | Turns itself off after 30 min or on restart |
+| 28502 | Forced valve (0/1) | Minimum on/off times still apply |
+| 28503 | Forced fan rpm (0 = off) | |
+
+The freeze guard and sensor faults still apply during an override. It is also used for the PID step test.
+
+### Input registers (04 read)
+
+| Addr | Content | Notes |
+|---|---|---|
+| 46801 | Room temperature | From the source selected by parameter 21; now true 0.1° steps |
+| 46802 | Coil temperature | |
+| 46803 | Current fan speed (0 off, 1 ultra-low, 2 low, 3 medium, 4 high, 5 top, 6 auto) | |
+| 46804 | Fan rpm | Tach Hz × 5 |
+| 46805 | Valve relay (0/1) | |
+| 46806 | CN5 relay | Dropped: read 0 |
+| 46807 | CN3 relay | Dropped: read 0 |
+| 46808 | Fan feedback fault (E0) | |
+| 46809 | Room sensor fault | |
+| 46810 | Coil sensor fault | |
+| 46811 | Humidity | Tenths of % RH |
+| 46812 | DHT22 temperature | Always the DHT22 |
+| 46813 | DHT22 fault (also means dehumidify is locked out) | |
+| 46814 | PID output | % |
+| 46815 | Fan target speed | rpm |
+| 46816 | Room dew point | Temperature |
+
+### Debug input registers
+
+| Addr | Content |
+|---|---|
+| 46901 | Firmware version (102 = 1.02) |
+| 46902 | Minutes since start |
+| 46903 | Last reset cause (0 power-up, 1 watchdog, 2 programmer, 3 other) |
+| 46904 | Longest main-loop pass (µs) |
+| 46905 | Room ADC raw (×16 average) |
+| 46906 | Coil ADC raw (×16 average) |
+| 46907 | PID error (tenths of °F) |
+| 46908 | PID P part (tenths of %) |
+| 46909 | PID I part (tenths of %) |
+| 46910 | Valve timer remaining (s) |
+| 46911 | Fan-blocked flags: 1 coil not useful, 2 minimum-run hold, 4 above dew point, 8 freeze guard, 16 fault, 32 valve closed |
+| 46912 | Fan PWM duty (tenths of %) |
+| 46913 | Tach frequency (tenths of Hz) |
+| 46914 | DHT22 failed readings |
+| 46915 | Modbus messages received for this unit |
+| 46916 | Modbus CRC errors |
+| 46917 | EEPROM writes since start |
+
+---
+
+## 8. Firmware structure
+
+**General:**
+- C, built with **SDCC**.
+- **No third-party libraries:** only a plain STM8S105 register header, not ST's full library, which needs patches for SDCC.
+- Modbus, I2C, DHT22, PID, the display and everything else are written directly. Each is small.
+
+**Timing:**
+- 11.0592 MHz crystal (HSE).
+- **TIM4 gives a 1 ms tick,** and a main loop runs each job on its own schedule:
+
+| Every | Job |
+|---|---|
+| 1 ms | Button sampling, buzzer |
+| 2 ms | Display: next slot |
+| 100 ms | Thermistor averaging, fan speed loop |
+| 1 s | Valve timers, coil-usefulness check, faults |
+| 2 s | DHT22 reading |
+| 10 s | PID |
+| On demand | Modbus reply when a complete message has arrived |
+
+- **Watchdog:** the independent watchdog resets the chip if the program hangs. After a reset, outputs start safe: valve closed, fan off.
+
+**Modules:**
+- **Display:** described in section 4.
+- **Buttons:**
+  - Debounced: 3 matching readings, 10 ms apart.
+  - Detects a short press and a 10 s hold.
+- **Thermistors:**
+  - ADC1, 16 readings averaged.
+  - A lookup table with interpolation converts to tenths of °F.
+  - A reading outside the table's range is a fault.
+- **Fan:**
+  - TIM3 CH1 PWM on PD2, active low.
+  - The tach period is timed with a port-E pin interrupt and a free-running timer.
+  - A small PI loop adjusts the PWM to hold the target rpm.
+  - No tach for 3 s = E0 fault, fan off.
+- **Modbus:**
+  - UART2, interrupt-driven.
+  - A message ends after 3.5 characters of silence (about 4 ms).
+  - DE high while transmitting; release it only after the last byte has fully left.
+  - Ignore the board's own echo.
+  - Check the CRC-16.
+- **Settings:**
+  - One block in the external EEPROM, with a version number and a checksum.
+  - Factory defaults if the checksum is bad.
+  - Write only values that changed (watch the 32-byte page boundaries).
+- **Control:** kept separate from the hardware code, so it also compiles with gcc on a PC.
+
+**Build order** (each step tested on the spare board before the next):
+1. **Display test:** all segments and LEDs on, beep on any button.
+2. **Sensors:** room and coil temperature on the display.
+3. **Modbus reads.**
+4. **Settings:** EEPROM, the settings menu, Modbus writes.
+5. **Fan loop**, with the signal generator as the tach.
+6. **Valve and control logic.** Run the PC test harness first.
+7. **DHT22 and dehumidify.**
+8. **IR remote.**
+9. **First run in the unit:** dim-bulb tester, then normal operation, then the PID step test.
+
+**PC test harness** (gcc, Linux or Windows):
+- **Simulated room:**
+  - Heat from the coil ∝ fan × (coil − room).
+  - Loss to outdoors.
+  - Wax valve lag.
+  - Humidity drops when the coil is below the dew point.
+- **Scenarios:**
+  - cold morning start
+  - mild day with cool water
+  - a 3 °F setpoint change
+  - sun warming the room
+  - a stuck valve
+  - an unplugged sensor
+  - a humid day in dehumidify
+  - a coil nearing freezing
+- **Output:** a CSV per scenario.
+- **Unit tests:**
+  - Modbus messages and CRC
+  - °C/°F conversion and rounding
+  - thermistor table against the manual's chart
+  - DHT22 decoding
+  - dew point
+
+**Debugging:**
+- **ST-LINK with OpenOCD and an STM8 gdb:** bench only.
+- **PB7:** a scope timing pin.
+- **Modbus debug registers:** the main tool once Modbus works.
+- **The PC harness:** for control-logic changes.
+
+**PC test tools:** mbpoll or QModMaster with a USB-RS485 adapter.
+
+---
+
+## 9. Open items (bench, not yet done)
+
+1. **Segment map:** which '164 output drives which segment and LED. Needed for build step 1 to show real digits (all-on works without it).
+2. **Fan PWM frequency and duty:** scope on STM8 pin 39 at Low, Medium and High.
+3. **IR remote protocol:** scope on CN8 pin 1 while pressing buttons.
+4. **Negative-temperature encoding:** a below-freezing Modbus reading of the coil temperature.
+5. **Buzzer:** polarity and type (active, or passive needing a tone).
+6. **PID step test** (later, in the unit):
+   - Valve held open.
+   - Fan stepped, for example 800 → 1300 rpm.
+   - Log the room temperature every 10 s until steady.
+   - Note the coil temperature.
+   - Gives the gain, dead time and time constant; then PI tuning.
+7. **Whether the fan can safely run above 1600 rpm.**
+8. **Spare board repair:** bad bridge diodes, and the large capacitor to replace (it was held with RTV). Only the mains side needs it; the low-voltage bench work runs on the 12 V supply.
+
+---
+
+## 10. Files in this folder
+
+- `AGENT_CONTEXT.md`: this file.
+- `docs\Thermistor Table.xlsx`: the manual's resistance chart, with the voltage and ADC columns.
+- `tools\therm.py`: the script that builds the thermistor table.
+- `reference\Chiltrix-CXI-manual.pdf`: the unit manual. Parameters are on pp. 29–31, troubleshooting on p. 37, and the resistance chart on p. 38.
+- `reference\Chiltrix-Modbus-protocol.md`: the original Modbus document.
+- `docs\`: Nate may add Markdown exports of the three design docs (firmware spec, board guide, test checklist). This file already contains their firmware-relevant content.
+
+**Git caution:** this folder is in Proton Drive, and sync can corrupt a `.git` folder. Keep the code repository outside synced folders and push to GitHub.
+
+## 11. Working rules for the agent
+
+- **Never run the chip unlock or any flash command without Nate's explicit OK.** Confirm which board is connected first.
+- **Don't assume unverified hardware facts.** The items in section 9 are unknown; make them easy to change in the code (for example `#define`s), and say so.
+- **Keep the control code hardware-independent** so it can be tested on a PC first.
+- **Safety before convenience:** outputs off on reset and on faults; the valve closes on a coil sensor fault in cooling.
