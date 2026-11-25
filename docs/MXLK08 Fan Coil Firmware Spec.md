@@ -36,7 +36,9 @@ Five buttons drive everything: Power, M (mode), Fan, Up and Down. Mode and fan s
 
 **Bench-confirmed behavior to keep:** valve on at setpoint − 1 and off at setpoint in heating; off at setpoint and on at setpoint + 1 in cooling; about 30 s delay on each change. Fan speeds: ultra-low 500 rpm (about 100 Hz tach), Low 1000 rpm (199 Hz), Medium 1300 rpm (258 Hz), High 1600 rpm (318 Hz). The motor gives 12 tach pulses per revolution, so rpm = tach Hz × 5.
 
-**Display multiplexing (scope, original firmware):** a 6 ms cycle (about 167 Hz) of three 2 ms slots in the order digit 1 (CN8 pin 4) → LED group (pin 6) → digit 2 (pin 5). Each select line is low for its own slot and high for the other two, so low = on (consistent with PNP drivers). All three lines swing about 0–5 V (an earlier 2.84 V reading was a scope channel setting). The '164 is loaded with an 8-pulse clock burst (about 12.5 µs, roughly 1.6 µs per pulse) at each slot change. The '164 has no output latch, so the new firmware should turn all selects off, shift the 8 bits, then turn on the next select, as the original does.
+**Digit positions (spare, confirmed):** Digit 2 (PC7 / CN8 pin 5) = **left**; Digit 1 (PG0 / CN8 pin 4) = **right**.
+
+**Display multiplexing (scope, original firmware):** a 6 ms cycle (about 167 Hz) of three 2 ms slots in the order digit 1 right (CN8 pin 4) → LED group (pin 6) → digit 2 (pin 5). Each select line is low for its own slot and high for the other two, so low = on (consistent with PNP drivers). All three lines swing about 0–5 V (an earlier 2.84 V reading was a scope channel setting). The '164 is loaded with an 8-pulse clock burst (about 12.5 µs, roughly 1.6 µs per pulse) at each slot change. The '164 has no output latch, so the new firmware should turn all selects off, shift the 8 bits, then turn on the next select, as the original does.
 
 ## Settings menu
 
@@ -212,7 +214,7 @@ One program on the STM8S105S6 (32 KB flash, 2 KB RAM), written in C and built wi
 
 | Module | Pins (STM8 pin) | How it works |
 | --- | --- | --- |
-| Display | PE1 data (35), PD0 clock (37), PG0 digit 1 (32), PC7 digit 2 (31), PC6 LED group (30) | Every 2 ms: all selects high (off), shift 8 bits into the '164, pull the next select low (on) |
+| Display | PE1 data (35), PD0 clock (37), PG0 digit 1 **right** (32), PC7 digit 2 **left** (31), PC6 LED group (30) | Every 2 ms: all selects high (off), shift 8 bits into the '164, pull the next select low (on) |
 | Buttons | PE5 Power (23), PC1 Fan (24), PC2 Up (25), PC3 Down (26), PC5 M (27) | Active low. Debounced (same reading 3 times, 10 ms apart); detects short press and 10 s hold |
 | Buzzer | PE6 (22) | Short beeps on key presses and faults |
 | Thermistors | PB2 room (19), PB3 coil (18) | 10-bit ADC, 16 readings averaged, converted to tenths of °F through a lookup table built from the manual's resistance chart. Faults outside the table range |

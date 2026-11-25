@@ -1,14 +1,15 @@
-/* Measured from Light Test.mp4 (Nate approved). Walk: one Q at a
-   time, digit 1 → LED group → digit 2. Digits share Q0–Q6 for
-   a–g. Digit 2 on Q7 lights segment c, not dp — measured quirk.
+/* Segment / LED map from spare-board segment-finder walk.
+   Nate: pressed M once (active-low), then all 24 steps
+   (2026-11-25). Digit 1 (RIGHT/PG0) and Digit 2 (LEFT/PC7)
+   share the same Q map. Tens = left; ones = right.
 
-   LED group: each Q below is the alone-lit output. On Q0–Q3 the
-   walk also co-lit the white/heat partner (LED4/5/6/7 with
-   LED1/2/3/9). Recorded as observed; alone Q is the drive bit.
+   Full write-up: docs/segment-finder-map.md (Project store) and
+   SEGMENT_MAP.md in this folder.
 
-   SLOT_DWELL_MS is how long each lamp stays on (~1 s busy-wait
-   at HSI 16 MHz). CYCLE_GAP_MS is the dark pause before Q0 so
-   the cycle start is obvious.
+   Working polarity: SEGMENT_ACTIVE_LOW (post–one-M). Pattern for
+   a lit Q is ~(1<<Q) when active-low; (1<<Q) when active-high.
+
+   SLOT_HOLD_MS = select re-assert / button sample (OEM 2 ms).
 */
 
 #ifndef DISPLAY_MAP_H
@@ -16,31 +17,53 @@
 
 #define SEG_UNKNOWN 0xFF
 
-#define SLOT_DWELL_MS 1000
-#define CYCLE_GAP_MS  2000
+/* 1 = working polarity on this spare (after one M from old default). */
+#define SEGMENT_ACTIVE_LOW 1
 
-/* Digit 1 and digit 2 (Q0–Q6). Digit 1 dp is Q7; see note. */
-#define SEG_A_Q  0
-#define SEG_B_Q  1
-#define SEG_C_Q  2
-#define SEG_D_Q  3
-#define SEG_E_Q  4
-#define SEG_F_Q  5
-#define SEG_G_Q  6
-#define SEG_DP_Q 7
+/* Select re-assert / button poll period while holding one lamp. */
+#define SLOT_HOLD_MS 2
 
-/* LED4/5/6 white speed; LED9 red heat. Alone Q listed; co-lit
-   partners on Q0–Q3 noted below. */
-#define LED1_BLUE_Q     0 /* Q0 also co-lit LED4 */
-#define LED2_BLUE_Q     1 /* Q1 also co-lit LED5 */
-#define LED3_BLUE_Q     2 /* Q2 also co-lit LED6 */
-#define LED4_WHITE_Q    7 /* alone on Q7; also co-lit on Q0 */
-#define LED5_WHITE_Q    6 /* alone on Q6; also co-lit on Q1 */
-#define LED6_WHITE_Q    5 /* alone on Q5; also co-lit on Q2 */
-#define LED7_BLUE_Q     4 /* alone on Q4; also co-lit on Q3 */
-#define LED9_RED_HEAT_Q 3 /* Q3 also co-lit LED7 */
+/* ---- Digit segments (Digit 1 right + Digit 2 left) ----
+   Q0=g  Q1=f  Q2=a  Q3=b  Q4=d  Q5=dp  Q6=e  Q7=c
+*/
+#define SEG_A_Q  2
+#define SEG_B_Q  3
+#define SEG_C_Q  7
+#define SEG_D_Q  4
+#define SEG_E_Q  6
+#define SEG_F_Q  1
+#define SEG_G_Q  0
+#define SEG_DP_Q 5
 
-/* Digit 1 vs digit 2: agree on a–g (Q0–Q6). On Q7 digit 1 is
-   dp, digit 2 is c (not dp). No separate digit-2 dp seen. */
+/* Bit masks: bit N = '164 QN (OR into a slot pattern). */
+#define SEG_A  (1u << SEG_A_Q)  /* 0x04 */
+#define SEG_B  (1u << SEG_B_Q)  /* 0x08 */
+#define SEG_C  (1u << SEG_C_Q)  /* 0x80 */
+#define SEG_D  (1u << SEG_D_Q)  /* 0x10 */
+#define SEG_E  (1u << SEG_E_Q)  /* 0x40 */
+#define SEG_F  (1u << SEG_F_Q)  /* 0x02 */
+#define SEG_G  (1u << SEG_G_Q)  /* 0x01 */
+#define SEG_DP (1u << SEG_DP_Q) /* 0x20 */
+
+/* ---- LED group ----
+   Q0=LED4  Q1=LED5  Q2=LED6  Q3=LED9(heat)  Q4=LED7
+   Q5=LED1+LED2+LED3 together  Q6/Q7=nothing
+   Q3 = LED9 heat (Nate corrected; no LED8).
+*/
+#define LED4_WHITE_Q    0
+#define LED5_WHITE_Q    1
+#define LED6_WHITE_Q    2
+#define LED9_RED_HEAT_Q 3 /* heat; was mislabeled LED8 */
+#define LED7_BLUE_Q     4
+#define LED1_BLUE_Q     5 /* shared with LED2/LED3 */
+#define LED2_BLUE_Q     5
+#define LED3_BLUE_Q     5
+
+#define LED4_WHITE (1u << LED4_WHITE_Q) /* 0x01 */
+#define LED5_WHITE (1u << LED5_WHITE_Q) /* 0x02 */
+#define LED6_WHITE (1u << LED6_WHITE_Q) /* 0x04 */
+#define LED9_RED_HEAT (1u << LED9_RED_HEAT_Q) /* 0x08 heat */
+#define LED7_BLUE  (1u << LED7_BLUE_Q)  /* 0x10 */
+#define LED123_BLUE (1u << LED1_BLUE_Q) /* 0x20 — LED1+2+3 */
 
 #endif

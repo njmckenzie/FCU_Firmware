@@ -104,8 +104,8 @@ The pin numbers are the physical package pins. Nate's original count started at 
 | 26 | PC3 | SW2 Down button | Active low |
 | 27 | PC5 | SW3 M (mode) button | Active low |
 | 30 | PC6 | LED group select (display Q5) | **Active low** |
-| 31 | PC7 | Digit 2 select (display Q6) | **Active low** |
-| 32 | PG0 | Digit 1 select (display Q3) | **Active low** |
+| 31 | PC7 | Digit 2 select (display Q6) — **left** digit | **Active low** |
+| 32 | PG0 | Digit 1 select (display Q3) — **right** digit | **Active low** |
 | 34 | PE2 | Fan tach in (via IC4, 10 k pull-up, 1 k series, C10) | PE2 is a true open-drain pin (I2C SDA alternate function) |
 | 35 | PE1 | 74HC164 data | **True open-drain pin** (I2C SCL alternate function); 19.5 k pull-up on the display board |
 | 36 | PE0 | IR receiver REC1 | Protocol unknown |
@@ -125,8 +125,8 @@ The pin numbers are the physical package pins. Nate's original count started at 
 | 1 | IR receiver | 8 | SW2 Down |
 | 2 | '164 data | 9 | SW1 Up |
 | 3 | '164 clock | 10 | SW4 Fan |
-| 4 | Digit 1 select | 11 | SW5 Power |
-| 5 | Digit 2 select | 12 | Buzzer |
+| 4 | Digit 1 select (**right**) | 11 | SW5 Power |
+| 5 | Digit 2 select (**left**) | 12 | Buzzer |
 | 6 | LED group select | 13 | +5 V |
 | 7 | SW3 M | 14 | GND |
 
@@ -148,15 +148,16 @@ The pin numbers are the physical package pins. Nate's original count started at 
 
 ### Display multiplexing (scope measurements)
 
-- **The cycle is 6 ms (about 167 Hz),** made of three 2 ms slots in this order: **digit 1 → LED group → digit 2.**
+- **Digit positions (spare, confirmed):** **Digit 2 (PC7) = left**, **Digit 1 (PG0) = right**. Tens on left; ones on right.
+- **The cycle is 6 ms (about 167 Hz),** made of three 2 ms slots in this order: **digit 1 (right) → LED group → digit 2 (left).**
 - **Each select line is low during its own slot, high otherwise:** low = on (PNP-style drivers). All select lines swing 0–5 V.
 - **The '164 is loaded at each slot change** with 8 clock pulses, about 1.6 µs apart (about 12.5 µs per burst). The '164 reads data on the clock's rising edge.
 - **The '164 has no output latch,** so the sequence at each slot change must be:
   1. All selects high (off).
   2. Shift 8 bits.
   3. Pull the next select low.
-- **Segment map not yet known:** which '164 output (Q0–Q7) drives which segment and which LED. Nate will trace it with continuity.
-- **Display LEDs:** LED9 red (heat), LED7 blue, LED4–6 white (the speed LEDs are labelled in the opposite order from first assumed), LED1–3 blue.
+- **Segment / LED map:** see Project `docs/segment-finder-map.md` and `firmware/spare-*/display_map.h` (post–M walk; Q3 = LED9 heat).
+- **Display LEDs:** LED9 red (heat), LED7 blue (cool), LED4–6 white, LED1–3 blue.
 
 ### Fan
 
