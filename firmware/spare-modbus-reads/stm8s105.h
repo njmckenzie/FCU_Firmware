@@ -121,11 +121,16 @@
 #define UART2_CR3  REG(0x5246)
 
 #define UART2_SR_RXNE 0x20
+#define UART2_SR_OR   0x08
 #define UART2_SR_TXE  0x80
 #define UART2_SR_TC   0x40
-#define UART2_CR2_REN 0x04
-#define UART2_CR2_TEN 0x08
+#define UART2_CR2_REN  0x04
+#define UART2_CR2_TEN  0x08
+#define UART2_CR2_RIEN 0x20
 
 #define CLK_PCKENR1_UART2 0x08
+
+/* IRQ21 = UART2 RXNE/OR (STM8S105). */
+#define UART2_RX_IRQ 21
 
 #endif

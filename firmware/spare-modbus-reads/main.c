@@ -19,7 +19,7 @@
 #include "display_map.h"
 #include "therm_table.h"
 
-#define FW_VERSION       103u   /* 1.03 — Modbus reads step */
+#define FW_VERSION       104u   /* 1.04 — RX IRQ + HSE baud fix */
 #define MB_SLAVE_ADDR    15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -82,11 +82,11 @@ static const unsigned char DIGIT_FONT[10] = {
 /* ---- Modbus RX/TX ---- */
 
 static unsigned char g_rx[MB_RX_MAX];
-static unsigned char g_rx_len;
-static unsigned char g_gap_ms;
-static unsigned char g_txing;   /* discard RX echo while set */
+static volatile unsigned char g_rx_len;
+static volatile unsigned char g_gap_ms;
+static volatile unsigned char g_txing;   /* discard RX echo while set */
+static unsigned char g_clk_hse;         /* 1 = 11.0592 MHz crystal */
 
-static void mb_poll_rx(void);
 static void mb_tick_1ms(void);
 
 /* ---- timing helpers ---- */
@@ -114,13 +114,19 @@ static void pause_edges(void)
     }
 }
 
-/* TIM4: 1.000 ms @ HSI 16 MHz, PSCR=/128, ARR=124. UG once at init. */
+/* TIM4 ≈ 1 ms. HSE 11.0592 MHz: /64, ARR=172.
+   HSI 16 MHz fallback: /128, ARR=124. UG once at init. */
 static void timer_init_1ms(void)
 {
     CLK_PCKENR1 = 0xFF;
     TIM4_CR1 = 0x00;
-    TIM4_PSCR = 7;
-    TIM4_ARR = (unsigned char)(125u - 1u);
+    if (g_clk_hse != 0u) {
+        TIM4_PSCR = 6;   /* /64 */
+        TIM4_ARR = 172u;
+    } else {
+        TIM4_PSCR = 7;   /* /128 */
+        TIM4_ARR = (unsigned char)(125u - 1u);
+    }
     TIM4_CNTR = 0x00;
     TIM4_EGR = TIM4_EGR_UG;
     TIM4_SR = 0x00;
@@ -134,6 +140,8 @@ static void wait_1ms(void)
     while ((TIM4_SR & TIM4_SR_UIF) == 0u) {
     }
     TIM4_SR = 0x00;
+    /* Advance Modbus inter-frame gap while display dwells. */
+    mb_tick_1ms();
 }
 
 static void wait_ms(unsigned int ms)
@@ -223,13 +231,9 @@ static void select_slot(unsigned char slot)
 
 static void hold_select_low_2ms(void)
 {
-    /* Keep Modbus RX alive during display dwell. */
-    mb_poll_rx();
+    /* wait_1ms advances Modbus gap; UART RX is interrupt-driven. */
     wait_1ms();
-    mb_tick_1ms();
-    mb_poll_rx();
     wait_1ms();
-    mb_tick_1ms();
 }
 
 static void refresh_slot(unsigned char pattern, unsigned char slot)
@@ -301,13 +305,44 @@ static void outputs_safe(void)
     BIT_SET(PG_DDR, (1u << 0) | (1u << 1));
 }
 
-static void clock_hsi_16mhz(void)
+/* Prefer 11.0592 MHz HSE (exact 9600). Fall back to HSI 16 MHz. */
+static void clock_init(void)
 {
-    CLK_ECKR = (unsigned char)(CLK_ECKR & (unsigned char)~CLK_ECKR_HSEEN);
-    CLK_SWCR = 0x00;
-    CLK_SWR = CLK_SOURCE_HSI;
+    unsigned int guard;
+
+    g_clk_hse = 0u;
     CLK_ICKR = (unsigned char)(CLK_ICKR | CLK_ICKR_HSIEN);
+    CLK_ECKR = (unsigned char)(CLK_ECKR | CLK_ECKR_HSEEN);
+    guard = 60000u;
+    while ((CLK_ECKR & CLK_ECKR_HSERDY) == 0u) {
+        if (guard == 0u) {
+            break;
+        }
+        guard--;
+    }
+
     CLK_CKDIVR = 0x00;
+    if (guard != 0u) {
+        CLK_SWR = CLK_SOURCE_HSE;
+        CLK_SWCR = (unsigned char)(CLK_SWCR | CLK_SWCR_SWEN);
+        guard = 60000u;
+        while ((CLK_SWCR & CLK_SWCR_SWBSY) != 0u) {
+            if (guard == 0u) {
+                break;
+            }
+            guard--;
+        }
+        if (CLK_CMSR == CLK_SOURCE_HSE) {
+            g_clk_hse = 1u;
+        }
+    }
+
+    if (g_clk_hse == 0u) {
+        CLK_SWR = CLK_SOURCE_HSI;
+        CLK_SWCR = (unsigned char)(CLK_SWCR | CLK_SWCR_SWEN);
+        CLK_ECKR = (unsigned char)(CLK_ECKR & (unsigned char)~CLK_ECKR_HSEEN);
+    }
+
     CLK_PCKENR1 = 0xFF;
     CLK_PCKENR2 = (unsigned char)(CLK_PCKENR2 | CLK_PCKENR2_ADC);
 }
@@ -350,7 +385,8 @@ unsigned char __sdcc_external_startup(void)
 
 /* ---- UART2 Modbus ---- */
 
-/* HSI 16 MHz / 9600 → UARTDIV ≈ 1667 = 0x0683 */
+/* HSE 11.0592 MHz / 9600 = 1152 = 0x0480 (exact).
+   HSI fallback: 16 MHz / 9600 ≈ 1667 = 0x0683. */
 static void uart2_init(void)
 {
     BIT_SET(PD_DDR, 1u << 5);   /* TX out */
@@ -364,9 +400,38 @@ static void uart2_init(void)
 
     UART2_CR1 = 0x00;           /* 8N1 */
     UART2_CR3 = 0x00;
-    UART2_BRR2 = 0x03;
-    UART2_BRR1 = 0x68;
-    UART2_CR2 = (unsigned char)(UART2_CR2_TEN | UART2_CR2_REN);
+    if (g_clk_hse != 0u) {
+        UART2_BRR2 = 0x00;
+        UART2_BRR1 = 0x48;
+    } else {
+        UART2_BRR2 = 0x03;
+        UART2_BRR1 = 0x68;
+    }
+    /* RXNE interrupt: STM8 UART is 1-deep; polling during 1 ms
+       waits overran and dropped bytes → bad CRC → silent (no DE). */
+    UART2_CR2 = (unsigned char)(UART2_CR2_TEN | UART2_CR2_REN | UART2_CR2_RIEN);
+}
+
+/* IRQ21: capture every RX byte (and clear OR by reading SR+DR). */
+void uart2_rx_isr(void) __interrupt(UART2_RX_IRQ)
+{
+    unsigned char sr;
+    unsigned char b;
+
+    sr = UART2_SR;
+    b = UART2_DR;
+
+    if (g_txing != 0u) {
+        return;
+    }
+    if ((sr & UART2_SR_RXNE) == 0u && (sr & UART2_SR_OR) == 0u) {
+        return;
+    }
+    if (g_rx_len < MB_RX_MAX) {
+        g_rx[g_rx_len] = b;
+        g_rx_len++;
+    }
+    g_gap_ms = 0u;
 }
 
 static void de_tx(void)
@@ -514,7 +579,7 @@ static unsigned int input_get(unsigned int addr)
     case 46816u: return 32767u;
     case 46901u: return (unsigned int)FW_VERSION;
     case 46902u: return g_minutes;
-    case 46903u: return 0u;
+    case 46903u: return (unsigned int)g_clk_hse; /* 1 = HSE 11.0592 */
     case 46904u: return 0u;
     case 46905u: return g_room_adc;
     case 46906u: return g_coil_adc;
@@ -571,7 +636,7 @@ static void mb_reply_regs(unsigned char fc, unsigned int start,
     g_mb_ok++;
 }
 
-static void mb_handle_frame(void)
+static void mb_handle_frame(const unsigned char *frame, unsigned char len)
 {
     unsigned int crc_rx;
     unsigned int crc_calc;
@@ -579,29 +644,29 @@ static void mb_handle_frame(void)
     unsigned int start;
     unsigned int qty;
 
-    if (g_rx_len < 4u) {
+    if (len < 4u) {
         return;
     }
-    if (g_rx[0] != MB_SLAVE_ADDR) {
+    if (frame[0] != MB_SLAVE_ADDR) {
         return;
     }
 
-    crc_rx = (unsigned int)g_rx[g_rx_len - 2u]
-           | ((unsigned int)g_rx[g_rx_len - 1u] << 8);
-    crc_calc = mb_crc16(g_rx, (unsigned char)(g_rx_len - 2u));
+    crc_rx = (unsigned int)frame[len - 2u]
+           | ((unsigned int)frame[len - 1u] << 8);
+    crc_calc = mb_crc16(frame, (unsigned char)(len - 2u));
     if (crc_rx != crc_calc) {
         g_mb_crc_err++;
         return;
     }
 
-    fc = g_rx[1];
+    fc = frame[1];
     if (fc == 3u || fc == 4u) {
-        if (g_rx_len != 8u) {
+        if (len != 8u) {
             mb_exception(fc, 3u);
             return;
         }
-        start = ((unsigned int)g_rx[2] << 8) | (unsigned int)g_rx[3];
-        qty = ((unsigned int)g_rx[4] << 8) | (unsigned int)g_rx[5];
+        start = ((unsigned int)frame[2] << 8) | (unsigned int)frame[3];
+        qty = ((unsigned int)frame[4] << 8) | (unsigned int)frame[5];
         mb_reply_regs(fc, start, qty);
         return;
     }
@@ -610,40 +675,36 @@ static void mb_handle_frame(void)
     mb_exception(fc, 1u);
 }
 
-static void mb_poll_rx(void)
-{
-    if (g_txing != 0u) {
-        if ((UART2_SR & UART2_SR_RXNE) != 0u) {
-            (void)UART2_DR;
-        }
-        return;
-    }
-
-    if ((UART2_SR & UART2_SR_RXNE) != 0u) {
-        unsigned char b;
-
-        b = UART2_DR;
-        if (g_rx_len < MB_RX_MAX) {
-            g_rx[g_rx_len] = b;
-            g_rx_len++;
-        }
-        g_gap_ms = 0u;
-    }
-}
-
 static void mb_tick_1ms(void)
 {
+    unsigned char frame[MB_RX_MAX];
+    unsigned char len;
+    unsigned char i;
+
     if (g_rx_len == 0u) {
         return;
     }
     if (g_gap_ms < 255u) {
         g_gap_ms++;
     }
-    if (g_gap_ms >= MB_GAP_MS) {
-        mb_handle_frame();
-        g_rx_len = 0u;
-        g_gap_ms = 0u;
+    if (g_gap_ms < MB_GAP_MS) {
+        return;
     }
+
+    /* Snapshot under sim; reply with IRQs on so TX waits stay responsive. */
+    __asm__("sim");
+    len = g_rx_len;
+    if (len > MB_RX_MAX) {
+        len = MB_RX_MAX;
+    }
+    for (i = 0u; i < len; i++) {
+        frame[i] = g_rx[i];
+    }
+    g_rx_len = 0u;
+    g_gap_ms = 0u;
+    __asm__("rim");
+
+    mb_handle_frame(frame, len);
 }
 
 /* ---- ADC / therm ---- */
@@ -826,10 +887,11 @@ void main(void)
     unsigned int since_sample;
 
     outputs_safe();
-    clock_hsi_16mhz();
+    clock_init();
     timer_init_1ms();
     uart2_init();
     adc_init();
+    __asm__("rim");   /* enable UART2 RX IRQ */
 
     selects_off();
     shift_msb_first(0x00u);

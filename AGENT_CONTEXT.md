@@ -56,7 +56,7 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-display-walk` — button-stepped segment finder.
 - `firmware/spare-count-test` — 0–99 count (~1 s/step); even = heat + DP on digit 1; odd = cool + DP on digit 2.
 - `firmware/spare-sensor-display` — room (PB2) / coil (PB3) °F on the digits; room↔coil alternate; Fan toggles; on **main** (PR #20).
-- `firmware/spare-modbus-reads` — UART2 RS-485 Modbus RTU slave (addr 15, 9600 8N1): FC 03/04 reads of room/coil temps + status; display still shows room °F; **PR pending / not flashed** until Nate OK.
+- `firmware/spare-modbus-reads` — UART2 RS-485 Modbus RTU slave (addr 15, 9600 8N1): FC 03/04 reads; display shows room °F. Flashed v1.03 once; **v1.04** (RX IRQ + HSE baud) on PR #22 — **re-flash only with Nate OK**.
 
 **Still ahead:** Modbus writes + EEPROM/settings, fan closed-loop / PWM, valve, DHT22, full control logic (sections 5–8).
 

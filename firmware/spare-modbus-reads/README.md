@@ -13,6 +13,8 @@ UART2 Modbus slave on the spare: **FC 03 / 04 reads** of room/coil temps and sta
 
 9600 8N1, slave address **15**, CRC-16. TX echo ignored. Writes → exception 01 (reads-only step).
 
+**v1.04 fix:** UART RX is interrupt-driven (STM8 has a 1-byte UART buffer; the old poll-during-1 ms-wait path dropped bytes → bad CRC → **silent no-reply**, DE never rose). Clock prefers the **11.0592 MHz HSE** for exact 9600 (HSI fallback if crystal fails). FW version register 46901 = **104**; 46903 = 1 if HSE is running.
+
 ## Probe (after Nate OKs flash)
 
 ```
@@ -48,4 +50,4 @@ make flash   # only with Nate OK: write, verify, -R
 
 Artifact: `build/main.ihx`
 
-HSI 16 MHz baud ≈ 9600 (BRR 0x0683). Prefer short cables; if baud is off, next step can switch to HSE 11.0592 MHz for exact 9600.
+Baud uses HSE 11.0592 MHz when the crystal starts (BRR 0x0480 = exact 9600); otherwise HSI BRR 0x0683.
