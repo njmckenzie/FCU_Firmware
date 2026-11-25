@@ -1,6 +1,7 @@
-# Spare-board display walk
+# Spare-board segment finder
 
-Lights one 74HC164 output at a time so you can write the segment/LED map by watching. No continuity meter on the segment wires.
+Button-stepped walk of one 74HC164 output in one mux slot at a time.
+Use it to confirm or re-check the segment/LED map by eye.
 
 Use the **spare board** only. Leave the fan-coil board alone.
 
@@ -12,18 +13,43 @@ Use the **spare board** only. Leave the fan-coil board alone.
 
 Building this folder does not write the chip. Flash only with Nate’s OK on which board is connected.
 
-## What the program does
+## Mode — what it does
 
-1. Dark pause (~2 s). All selects high (off).
-2. For **Q0** through **Q7**:
-   - PB7 blinks `(Q+1)` times (optional place-keeper on a scope or LED on pin 14).
-   - Shift that single bit (PE1 open-drain with settle; blank first).
-   - **Digit 1** select low ~1 s (PG0 / CN8 pin 4).
-   - **LED group** select low ~1 s (PC6 / CN8 pin 6).
-   - **Digit 2** select low ~1 s (PC7 / CN8 pin 5).
-3. Repeat from the dark pause.
+Lights **exactly one** '164 output in **one** select slot. 24 steps, wrapping at both ends:
 
-Selects are never left stuck high while a lamp should be on: blank → shift → one select low → blank again.
+| Steps | Mux slot | Outputs |
+|---|---|---|
+| 0–7 | Digit 1 (PG0 / CN8 pin 4) | Q0 → Q7 |
+| 8–15 | LED group (PC6 / CN8 pin 6) | Q0 → Q7 |
+| 16–23 | Digit 2 (PC7 / CN8 pin 5) | Q0 → Q7 |
+
+Drive path (proven solid-0xFF / sensor-display path — **no TIM4**):
+
+1. All selects high (blank).
+2. Shift the pattern with PE1 true open-drain + settle.
+3. Assert the step’s select low and **hold** it.
+4. Re-assert that select every **2 ms** (`SLOT_HOLD_MS`) so the lamp stays solid at OEM slot cadence (not a 1 s auto-walk blink).
+
+## Buttons
+
+| Button | Pin | Action |
+|---|---|---|
+| **Up** | PC2 / SW1 | Next step (wraps 23 → 0) |
+| **Down** | PC3 / SW2 | Previous step (wraps 0 → 23) |
+| **M** | PC5 / SW3 | Toggle polarity: active-high (`1<<Q`) ↔ active-low (`~(1<<Q)`) |
+
+Debounce is ~20 ms on press edges. Power and Fan are unused.
+
+## Beeps (PE6)
+
+Buzzer polarity is not confirmed on the board; firmware drives **PE6 high = on**. If the beeps are silent, try the opposite later.
+
+| Sound | Meaning |
+|---|---|
+| **Long beep** | Mux slot just changed (digit1 ↔ LEDs ↔ digit2), including power-up on Digit 1 |
+| **N short beeps** | Output index + 1 — Q0 → 1 beep … Q7 → 8 beeps |
+
+Polarity toggle re-announces with the short Q-count beeps only (no long beep).
 
 ## Measured map (Light Test.mp4, Nate approved)
 
@@ -39,20 +65,6 @@ Q5   digit 1: f        LED group: LED6          digit 2: f
 Q6   digit 1: g        LED group: LED5          digit 2: g
 Q7   digit 1: dp       LED group: LED4          digit 2: c (not dp)
 ```
-
-Segment letters on a digit:
-
-```
-  a
-f   b
-  g
-e   c
-  d   dp
-```
-
-LED1–LED3 and LED7 are blue. LED4–LED6 are white speed lamps. LED9 is red heat.
-
-LED defines use the alone-lit Q (LED4=Q7, LED5=Q6, LED6=Q5, LED7=Q4). Q0–Q3 also co-lit those partners with LED1/2/3/9.
 
 ## Flash (spare board, after OK)
 
@@ -76,5 +88,3 @@ stm8flash -c stlinkv2 -p 'stm8s105?6' -R
 ## Build only
 
 `make` compiles. It does not touch the chip.
-
-`SLOT_DWELL_MS` and `CYCLE_GAP_MS` are in `display_map.h` (default 1000 / 2000).

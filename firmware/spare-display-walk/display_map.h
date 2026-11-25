@@ -6,9 +6,9 @@
    walk also co-lit the white/heat partner (LED4/5/6/7 with
    LED1/2/3/9). Recorded as observed; alone Q is the drive bit.
 
-   SLOT_DWELL_MS is how long each lamp stays on (~1 s busy-wait
-   at HSI 16 MHz). CYCLE_GAP_MS is the dark pause before Q0 so
-   the cycle start is obvious.
+   Segment-finder mode steps Q0–Q7 inside each mux slot (24 steps)
+   under button control. SLOT_HOLD_MS is the select re-assert /
+   button sample period (OEM slot dwell, 2 ms).
 */
 
 #ifndef DISPLAY_MAP_H
@@ -16,8 +16,8 @@
 
 #define SEG_UNKNOWN 0xFF
 
-#define SLOT_DWELL_MS 1000
-#define CYCLE_GAP_MS  2000
+/* Select re-assert / button poll period while holding one lamp. */
+#define SLOT_HOLD_MS 2
 
 /* Digit 1 and digit 2 (Q0–Q6). Digit 1 dp is Q7; see note. */
 #define SEG_A_Q  0

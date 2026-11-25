@@ -7,36 +7,43 @@
 
 #define REG(addr) (*(volatile unsigned char *)(addr))
 
-/* Port registers. ODR is the output latch, DDR is direction
-   (1 = output), CR1 is push-pull when the pin is an output
-   (1 = push-pull, 0 = open-drain). CR2 = 1 selects the
+/* Port registers. ODR is the output latch, IDR is the pin input,
+   DDR is direction (1 = output), CR1 is push-pull when the pin is
+   an output (1 = push-pull, 0 = open-drain). CR2 = 1 selects the
    faster output slope on a push-pull pin. */
+
 #define PA_ODR REG(0x5000)
+#define PA_IDR REG(0x5001)
 #define PA_DDR REG(0x5002)
 #define PA_CR1 REG(0x5003)
 #define PA_CR2 REG(0x5004)
 
 #define PB_ODR REG(0x5005)
+#define PB_IDR REG(0x5006)
 #define PB_DDR REG(0x5007)
 #define PB_CR1 REG(0x5008)
 #define PB_CR2 REG(0x5009)
 
 #define PC_ODR REG(0x500A)
+#define PC_IDR REG(0x500B)
 #define PC_DDR REG(0x500C)
 #define PC_CR1 REG(0x500D)
 #define PC_CR2 REG(0x500E)
 
 #define PD_ODR REG(0x500F)
+#define PD_IDR REG(0x5010)
 #define PD_DDR REG(0x5011)
 #define PD_CR1 REG(0x5012)
 #define PD_CR2 REG(0x5013)
 
 #define PE_ODR REG(0x5014)
+#define PE_IDR REG(0x5015)
 #define PE_DDR REG(0x5016)
 #define PE_CR1 REG(0x5017)
 #define PE_CR2 REG(0x5018)
 
 #define PG_ODR REG(0x501E)
+#define PG_IDR REG(0x501F)
 #define PG_DDR REG(0x5020)
 #define PG_CR1 REG(0x5021)
 #define PG_CR2 REG(0x5022)
