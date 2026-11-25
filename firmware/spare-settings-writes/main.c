@@ -1,0 +1,1949 @@
+/* Spare-board settings + Modbus writes (build step 4 / FF-19).
+
+   Keeps proven Modbus path from step 3:
+     UART2 RX IRQ, HSE 11.0592 for exact 9600, DE PD4, slave default 15,
+     FC 03/04 reads, room °F on digits.
+
+   Adds:
+     AT24C32 bit-bang I2C on PB5 SCL / PB6 SDA (addr 0x50),
+     settings block load/save (version + checksum),
+     FC 06 / 16 holding writes,
+     panel settings menu (hold M 10 s).
+
+   Bench: Korad 12 V EC6; ST-LINK SWIM/GND/RST only. Flash only with Nate OK.
+*/
+
+#include "stm8s105.h"
+#include "display_map.h"
+#include "therm_table.h"
+#include "settings.h"
+
+#define FW_VERSION       203u   /* 2.03 — AT24C02 1-byte addr + packed blob */
+#define MB_SLAVE_ADDR_DEFAULT 15u
+#define MB_RX_MAX        64u
+#define MB_TX_MAX        64u
+#define MB_MAX_REGS      32u
+#define MB_GAP_MS        4u
+
+#define ADC_CH_ROOM  2u
+#define ADC_CH_COIL  3u
+#define ADC_AVG_SAMPLES  16u
+#define SAMPLE_EVERY_MS  500u
+
+#define FAULT_NONE  0
+#define FAULT_ROOM  4
+#define FAULT_COIL  5
+
+#define SLOT_DIGIT_1   0
+#define SLOT_LED_GROUP 1
+#define SLOT_DIGIT_2   2
+
+#define PE1_RISE_SPINS      200u
+#define PE1_RISE_SPINS_FAST  40u  /* during DE/TX or EEPROM bit-bang */
+
+#define UI_MAIN        0u
+#define UI_MENU_PARAM  1u
+#define UI_MENU_VALUE  2u
+
+#define BTN_HOLD_MS    10000u
+#define MENU_TO_MS     20000u
+
+/* Board marking → AT24C02-class: 256 B, 1-byte word addr, 8-byte pages. */
+#define EE_ADDR_7BIT   0x50u
+#define EE_PAGE_SIZE   8u
+
+#define BIT_SET(reg, mask) \
+    ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
+#define BIT_CLR(reg, mask) \
+    ((reg) = (unsigned char)((reg) & (unsigned char)~(unsigned char)(mask)))
+
+/* ---- live state ---- */
+
+static unsigned char g_pat_d1;
+static unsigned char g_pat_d2;
+static unsigned char g_pat_led;
+static unsigned char g_fault_room;
+static unsigned char g_fault_coil;
+static int           g_room_tf;
+static int           g_coil_tf;
+static unsigned int  g_room_adc;
+static unsigned int  g_coil_adc;
+static unsigned int  g_minutes;
+static unsigned int  g_ms_accum;
+static unsigned int  g_mb_ok;
+static unsigned int  g_mb_crc_err;
+static unsigned int  g_ee_writes;
+static unsigned char g_ee_err;       /* last EEPROM error → 46918 */
+static unsigned char g_ee_load;      /* 0=from EE, 1=defaults → 46919 */
+
+static settings_t    g_set;
+static unsigned char g_mb_addr;       /* live slave address */
+static unsigned char g_pending_addr;  /* apply after reply if != 0 */
+static unsigned char g_addr_pending;
+
+static unsigned char g_ui;
+static unsigned char g_menu_param;    /* 1..22 */
+static unsigned char g_menu_value;
+static unsigned int  g_menu_idle_ms;
+static unsigned int  g_m_hold_ms;
+
+static const unsigned char DIGIT_FONT[10] = {
+    (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
+    (unsigned char)(SEG_B | SEG_C),
+    (unsigned char)(SEG_A | SEG_B | SEG_D | SEG_E | SEG_G),
+    (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_G),
+    (unsigned char)(SEG_B | SEG_C | SEG_F | SEG_G),
+    (unsigned char)(SEG_A | SEG_C | SEG_D | SEG_F | SEG_G),
+    (unsigned char)(SEG_A | SEG_C | SEG_D | SEG_E | SEG_F | SEG_G),
+    (unsigned char)(SEG_A | SEG_B | SEG_C),
+    (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F | SEG_G),
+    (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_F | SEG_G)
+};
+
+#define FONT_P     (unsigned char)(SEG_A | SEG_B | SEG_E | SEG_F | SEG_G)
+#define FONT_BLANK 0u
+#define FONT_DASH  (unsigned char)(SEG_G)
+
+static unsigned char g_rx[MB_RX_MAX];
+static volatile unsigned char g_rx_len;
+static volatile unsigned char g_gap_ms;
+static volatile unsigned char g_txing;
+static unsigned char g_clk_hse;
+
+/* Completed RTU frame waiting for main (so TX is not nested in a mux hold). */
+static unsigned char g_frame[MB_RX_MAX];
+static unsigned char g_frame_len;
+static volatile unsigned char g_frame_ready;
+
+/* Mux rotation while DE/TX or EEPROM is busy. */
+static unsigned char g_mux_slot;
+static unsigned char g_mux_div;
+static unsigned char g_busy_mux;     /* 1 = fast settle + 1 ms slots */
+static unsigned char g_set_dirty;    /* defer EEPROM write past Modbus TX */
+
+static void mb_tick_1ms(void);
+static void settings_save(void);
+static void settings_mark_dirty(void);
+static void refresh_patterns(void);
+static void mux_poll(void);
+static void selects_off(void);
+static void shift_msb_first(unsigned char pattern);
+static void select_slot(unsigned char slot);
+
+/* Editable panel params (numbers shown on digits). */
+static const unsigned char MENU_PARAMS[] = {
+    1u, 2u, 3u, 4u, 7u, 8u, 9u, 10u, 12u, 14u, 21u, 22u
+};
+#define MENU_PARAM_COUNT 12u
+
+/* ---- timing ---- */
+
+static void spin_n(unsigned int n)
+{
+    while (n != 0u) {
+        volatile unsigned char inner;
+
+        inner = 20u;
+        while (inner != 0u) {
+            inner--;
+        }
+        n--;
+    }
+}
+
+static void pause_edges(void)
+{
+    volatile unsigned char spins;
+
+    spins = 8u;
+    while (spins != 0u) {
+        spins--;
+    }
+}
+
+static void timer_init_1ms(void)
+{
+    CLK_PCKENR1 = 0xFF;
+    TIM4_CR1 = 0x00;
+    if (g_clk_hse != 0u) {
+        TIM4_PSCR = 6;
+        TIM4_ARR = 172u;
+    } else {
+        TIM4_PSCR = 7;
+        TIM4_ARR = (unsigned char)(125u - 1u);
+    }
+    TIM4_CNTR = 0x00;
+    TIM4_EGR = TIM4_EGR_UG;
+    TIM4_SR = 0x00;
+    TIM4_CR1 = TIM4_CR1_CEN;
+}
+
+static void wait_1ms(void)
+{
+    TIM4_CNTR = 0x00;
+    TIM4_SR = 0x00;
+    while ((TIM4_SR & TIM4_SR_UIF) == 0u) {
+    }
+    TIM4_SR = 0x00;
+    /* Gap timing only — never send a Modbus reply from inside a mux hold. */
+    mb_tick_1ms();
+}
+
+/* Advance one display slot without blocking the caller long-term.
+   Idle path: 2 ms/slot. During DE/TX or EEPROM: 1 ms/slot + fast PE1. */
+static void mux_poll(void)
+{
+    unsigned char pat;
+    unsigned char need;
+
+    if ((TIM4_SR & TIM4_SR_UIF) == 0u) {
+        return;
+    }
+    TIM4_SR = 0x00;
+    g_mux_div++;
+    need = (g_busy_mux != 0u) ? 1u : 2u;
+    if (g_mux_div < need) {
+        return;
+    }
+    g_mux_div = 0u;
+
+    if (g_mux_slot == 0u) {
+        pat = g_pat_d1;
+    } else if (g_mux_slot == 1u) {
+        pat = g_pat_led;
+    } else {
+        pat = g_pat_d2;
+    }
+    selects_off();
+    shift_msb_first(pat);
+    select_slot(g_mux_slot);
+    g_mux_slot++;
+    if (g_mux_slot > 2u) {
+        g_mux_slot = 0u;
+    }
+}
+
+/* ---- display ---- */
+
+static void pe1_write(unsigned char one)
+{
+    volatile unsigned int spins;
+
+    if (one != 0u) {
+        BIT_SET(PE_ODR, 1u << 1);
+        spins = (g_busy_mux != 0u) ? PE1_RISE_SPINS_FAST : PE1_RISE_SPINS;
+        while (spins != 0u) {
+            spins--;
+        }
+    } else {
+        BIT_CLR(PE_ODR, 1u << 1);
+        pause_edges();
+    }
+}
+
+static void clock_one_bit(void)
+{
+    pause_edges();
+    BIT_SET(PD_ODR, 1u << 0);
+    pause_edges();
+    BIT_CLR(PD_ODR, 1u << 0);
+    pause_edges();
+}
+
+static void shift_msb_first(unsigned char pattern)
+{
+    unsigned char mask;
+
+#if SEGMENT_ACTIVE_LOW
+    pattern = (unsigned char)~pattern;
+#endif
+    for (mask = 0x80u; mask != 0u; mask = (unsigned char)(mask >> 1)) {
+        pe1_write((pattern & mask) != 0u ? 1u : 0u);
+        clock_one_bit();
+    }
+    pe1_write(1u);
+}
+
+static void selects_off(void)
+{
+    BIT_SET(PG_ODR, 1u << 0);
+    BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
+}
+
+static void select_slot(unsigned char slot)
+{
+    selects_off();
+    if (slot == SLOT_DIGIT_1) {
+        BIT_CLR(PG_ODR, 1u << 0);
+    } else if (slot == SLOT_LED_GROUP) {
+        BIT_CLR(PC_ODR, 1u << 6);
+    } else {
+        BIT_CLR(PC_ODR, 1u << 7);
+    }
+}
+
+/* (mux_poll is above wait_1ms; uses selects_off / shift / select_slot.) */
+
+static void hold_select_low_2ms(void)
+{
+    wait_1ms();
+    wait_1ms();
+}
+
+static void refresh_display(void)
+{
+    selects_off();
+    shift_msb_first(g_pat_d1);
+    select_slot(SLOT_DIGIT_1);
+    hold_select_low_2ms();
+
+    selects_off();
+    shift_msb_first(g_pat_led);
+    select_slot(SLOT_LED_GROUP);
+    hold_select_low_2ms();
+
+    selects_off();
+    shift_msb_first(g_pat_d2);
+    select_slot(SLOT_DIGIT_2);
+    hold_select_low_2ms();
+
+    selects_off();
+}
+
+/* ---- GPIO / clock ---- */
+
+static void outputs_safe(void)
+{
+    I2C_CR1 = 0x00;
+    BEEP_CSR = 0x00;
+    TIM1_CCER1 = 0x00;
+    TIM1_CCER2 = 0x00;
+    TIM1_BKR = 0x00;
+    TIM2_CCER1 = 0x00;
+    TIM2_CCER2 = 0x00;
+    TIM3_CR1 = 0x00;
+    TIM3_CCER1 = 0x00;
+    TIM4_CR1 = 0x00;
+
+    BIT_CLR(PA_ODR, (1u << 4) | (1u << 6));
+    BIT_SET(PA_CR1, (1u << 4) | (1u << 6));
+    BIT_SET(PA_DDR, (1u << 4) | (1u << 6));
+
+    BIT_CLR(PB_ODR, (1u << 1) | (1u << 4) | (1u << 7));
+    BIT_SET(PB_CR1, (1u << 1) | (1u << 4) | (1u << 7));
+    BIT_SET(PB_CR2, 1u << 7);
+    BIT_SET(PB_DDR, (1u << 1) | (1u << 4) | (1u << 7));
+
+    /* PB5 SCL / PB6 SDA: released high (input + pull-up). */
+    BIT_CLR(PB_DDR, (1u << 5) | (1u << 6));
+    BIT_SET(PB_CR1, (1u << 5) | (1u << 6));
+    BIT_CLR(PB_CR2, (1u << 5) | (1u << 6));
+
+    BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
+    BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
+    BIT_SET(PC_CR2, (1u << 6) | (1u << 7));
+    BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
+
+    BIT_CLR(PD_ODR, (1u << 0) | (1u << 3) | (1u << 4) | (1u << 7));
+    BIT_SET(PD_ODR, 1u << 2);
+    BIT_SET(PD_CR1, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 7));
+    BIT_SET(PD_CR2, 1u << 0);
+    BIT_SET(PD_DDR, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 7));
+    BIT_CLR(PD_DDR, 1u << 6);
+    BIT_SET(PD_CR1, 1u << 6);
+    BIT_CLR(PD_CR2, 1u << 6);
+
+    BIT_SET(PE_ODR, 1u << 1);
+    BIT_CLR(PE_CR1, 1u << 1);
+    BIT_CLR(PE_CR2, 1u << 1);
+    BIT_SET(PE_DDR, 1u << 1);
+
+    BIT_SET(PG_ODR, 1u << 0);
+    BIT_CLR(PG_ODR, 1u << 1);
+    BIT_SET(PG_CR1, (1u << 0) | (1u << 1));
+    BIT_SET(PG_CR2, 1u << 0);
+    BIT_SET(PG_DDR, (1u << 0) | (1u << 1));
+}
+
+static void clock_init(void)
+{
+    unsigned int guard;
+
+    g_clk_hse = 0u;
+    CLK_ICKR = (unsigned char)(CLK_ICKR | CLK_ICKR_HSIEN);
+    CLK_ECKR = (unsigned char)(CLK_ECKR | CLK_ECKR_HSEEN);
+    guard = 60000u;
+    while ((CLK_ECKR & CLK_ECKR_HSERDY) == 0u) {
+        if (guard == 0u) {
+            break;
+        }
+        guard--;
+    }
+
+    CLK_CKDIVR = 0x00;
+    if (guard != 0u) {
+        CLK_SWR = CLK_SOURCE_HSE;
+        CLK_SWCR = (unsigned char)(CLK_SWCR | CLK_SWCR_SWEN);
+        guard = 60000u;
+        while ((CLK_SWCR & CLK_SWCR_SWBSY) != 0u) {
+            if (guard == 0u) {
+                break;
+            }
+            guard--;
+        }
+        if (CLK_CMSR == CLK_SOURCE_HSE) {
+            g_clk_hse = 1u;
+        }
+    }
+
+    if (g_clk_hse == 0u) {
+        CLK_SWR = CLK_SOURCE_HSI;
+        CLK_SWCR = (unsigned char)(CLK_SWCR | CLK_SWCR_SWEN);
+        CLK_ECKR = (unsigned char)(CLK_ECKR & (unsigned char)~CLK_ECKR_HSEEN);
+    }
+
+    CLK_PCKENR1 = 0xFF;
+    CLK_PCKENR2 = (unsigned char)(CLK_PCKENR2 | CLK_PCKENR2_ADC);
+}
+
+static void spin_delay(unsigned int loops)
+{
+    while (loops != 0u) {
+        volatile unsigned char inner;
+
+        inner = 200u;
+        while (inner != 0u) {
+            inner--;
+        }
+        loops--;
+    }
+}
+
+static void pb7_earliest_blink(void)
+{
+    unsigned char n;
+
+    BIT_CLR(PB_ODR, 1u << 7);
+    BIT_SET(PB_CR1, 1u << 7);
+    BIT_SET(PB_DDR, 1u << 7);
+
+    for (n = 0u; n < 6u; n++) {
+        BIT_SET(PB_ODR, 1u << 7);
+        spin_delay(80u);
+        BIT_CLR(PB_ODR, 1u << 7);
+        spin_delay(80u);
+    }
+}
+
+unsigned char __sdcc_external_startup(void)
+{
+    pb7_earliest_blink();
+    outputs_safe();
+    return 0;
+}
+
+/* ---- AT24C02 bit-bang (PB5 SCL, PB6 SDA, addr 0x50) ----
+   1-byte word address, 8-byte pages. WP tied low on board. */
+
+static void ee_scl_hi(void)
+{
+    BIT_CLR(PB_DDR, 1u << 5);
+}
+
+static void ee_scl_lo(void)
+{
+    BIT_CLR(PB_ODR, 1u << 5);
+    BIT_SET(PB_DDR, 1u << 5);
+}
+
+static void ee_sda_hi(void)
+{
+    BIT_CLR(PB_DDR, 1u << 6);
+}
+
+static void ee_sda_lo(void)
+{
+    BIT_CLR(PB_ODR, 1u << 6);
+    BIT_SET(PB_DDR, 1u << 6);
+}
+
+static unsigned char ee_sda_read(void)
+{
+    BIT_CLR(PB_DDR, 1u << 6);
+    return ((PB_IDR & (1u << 6)) != 0u) ? 1u : 0u;
+}
+
+/* Bit-time delay — no mux here (keep SCL edges clean). */
+static void ee_bit_delay(void)
+{
+    spin_n(60u);
+}
+
+static void ee_start(void)
+{
+    ee_sda_hi();
+    ee_scl_hi();
+    ee_bit_delay();
+    ee_sda_lo();
+    ee_bit_delay();
+    ee_scl_lo();
+}
+
+static void ee_stop(void)
+{
+    ee_sda_lo();
+    ee_bit_delay();
+    ee_scl_hi();
+    ee_bit_delay();
+    ee_sda_hi();
+    ee_bit_delay();
+}
+
+static unsigned char ee_write_byte(unsigned char b)
+{
+    unsigned char i;
+    unsigned char ack;
+
+    for (i = 0u; i < 8u; i++) {
+        if ((b & 0x80u) != 0u) {
+            ee_sda_hi();
+        } else {
+            ee_sda_lo();
+        }
+        ee_bit_delay();
+        ee_scl_hi();
+        ee_bit_delay();
+        ee_scl_lo();
+        b = (unsigned char)(b << 1);
+    }
+    ee_sda_hi();
+    ee_bit_delay();
+    ee_scl_hi();
+    ee_bit_delay();
+    ack = ee_sda_read() ? 0u : 1u;
+    ee_scl_lo();
+    return ack;
+}
+
+static unsigned char ee_read_byte(unsigned char do_ack)
+{
+    unsigned char i;
+    unsigned char b;
+
+    b = 0u;
+    ee_sda_hi();
+    for (i = 0u; i < 8u; i++) {
+        b = (unsigned char)(b << 1);
+        ee_bit_delay();
+        ee_scl_hi();
+        ee_bit_delay();
+        if (ee_sda_read() != 0u) {
+            b = (unsigned char)(b | 1u);
+        }
+        ee_scl_lo();
+    }
+    if (do_ack != 0u) {
+        ee_sda_lo();
+    } else {
+        ee_sda_hi();
+    }
+    ee_bit_delay();
+    ee_scl_hi();
+    ee_bit_delay();
+    ee_scl_lo();
+    ee_sda_hi();
+    return b;
+}
+
+static unsigned char ee_wait_ready(void)
+{
+    unsigned int guard;
+
+    guard = 8000u;
+    while (guard != 0u) {
+        mux_poll();
+        ee_start();
+        if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) != 0u) {
+            ee_stop();
+            return 1u;
+        }
+        ee_stop();
+        spin_n(80u);
+        guard--;
+    }
+    g_ee_err = EE_ERR_READY;
+    return 0u;
+}
+
+/* AT24C02: device + 1-byte word address (NOT 2-byte C32 addressing). */
+static unsigned char ee_read(unsigned char addr, unsigned char *buf, unsigned char len)
+{
+    unsigned char i;
+
+    if (ee_wait_ready() == 0u) {
+        return 0u;
+    }
+    ee_start();
+    if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u) {
+        ee_stop();
+        g_ee_err = EE_ERR_ADDR_NACK;
+        return 0u;
+    }
+    if (ee_write_byte(addr) == 0u) {
+        ee_stop();
+        g_ee_err = EE_ERR_ADDR_NACK;
+        return 0u;
+    }
+    ee_start();
+    if (ee_write_byte((unsigned char)((EE_ADDR_7BIT << 1) | 1u)) == 0u) {
+        ee_stop();
+        g_ee_err = EE_ERR_ADDR_NACK;
+        return 0u;
+    }
+    for (i = 0u; i < len; i++) {
+        buf[i] = ee_read_byte((i + 1u) < len ? 1u : 0u);
+        mux_poll();
+    }
+    ee_stop();
+    return 1u;
+}
+
+static unsigned char ee_write(unsigned char addr, const unsigned char *buf, unsigned char len)
+{
+    unsigned char i;
+    unsigned char chunk;
+    unsigned char off;
+    unsigned char a;
+
+    off = 0u;
+    while (off < len) {
+        a = (unsigned char)(addr + off);
+        chunk = (unsigned char)(EE_PAGE_SIZE - (a % EE_PAGE_SIZE));
+        if (chunk > (unsigned char)(len - off)) {
+            chunk = (unsigned char)(len - off);
+        }
+        if (ee_wait_ready() == 0u) {
+            return 0u;
+        }
+        ee_start();
+        if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u) {
+            ee_stop();
+            g_ee_err = EE_ERR_ADDR_NACK;
+            return 0u;
+        }
+        if (ee_write_byte(a) == 0u) {
+            ee_stop();
+            g_ee_err = EE_ERR_ADDR_NACK;
+            return 0u;
+        }
+        for (i = 0u; i < chunk; i++) {
+            if (ee_write_byte(buf[off + i]) == 0u) {
+                ee_stop();
+                g_ee_err = EE_ERR_DATA_NACK;
+                return 0u;
+            }
+        }
+        ee_stop();
+        /* Internal write cycle (~5 ms); poll ACK before next page. */
+        g_ee_writes++;
+        off = (unsigned char)(off + chunk);
+        mux_poll();
+    }
+    if (ee_wait_ready() == 0u) {
+        return 0u;
+    }
+    return 1u;
+}
+
+/* ---- settings (packed 32-byte EEPROM image) ---- */
+
+static unsigned int blob_checksum(const unsigned char *b)
+{
+    unsigned int sum;
+    unsigned char i;
+
+    sum = 0u;
+    for (i = 0u; i < SETTINGS_SUM_LEN; i++) {
+        sum = (unsigned int)(sum + b[i]);
+    }
+    return sum;
+}
+
+static void settings_pack(unsigned char *b, const settings_t *s)
+{
+    unsigned char i;
+    unsigned int sum;
+
+    for (i = 0u; i < SETTINGS_BLOB_LEN; i++) {
+        b[i] = 0u;
+    }
+    b[SET_OFF_MAGIC] = SETTINGS_MAGIC;
+    b[SET_OFF_VERSION] = SETTINGS_VERSION;
+    b[SET_OFF_ON] = s->on_off;
+    b[SET_OFF_MODE] = s->mode;
+    b[SET_OFF_FAN] = s->fan;
+    b[SET_OFF_SP_HI] = s->sp_hi_f;
+    b[SET_OFF_SP_LO] = s->sp_lo_f;
+    b[SET_OFF_COOL] = s->cool_sp_f;
+    b[SET_OFF_HEAT] = s->heat_sp_f;
+    b[SET_OFF_COMFORT] = s->comfort_floor;
+    b[SET_OFF_COOL_STOP] = s->cool_stop;
+    b[SET_OFF_ULTRA] = s->ultra_low;
+    b[SET_OFF_VALVE] = s->valve_fitted;
+    b[SET_OFF_UNITS] = s->units_f;
+    b[SET_OFF_ADDR] = s->mb_addr;
+    b[SET_OFF_ROOM_SRC] = s->room_src;
+    b[SET_OFF_HUMID] = s->humid_tgt;
+    b[SET_OFF_FAN_MIN_LO] = (unsigned char)(s->fan_min_rpm & 0xFFu);
+    b[SET_OFF_FAN_MIN_HI] = (unsigned char)(s->fan_min_rpm >> 8);
+    b[SET_OFF_FAN_MAX_LO] = (unsigned char)(s->fan_max_rpm & 0xFFu);
+    b[SET_OFF_FAN_MAX_HI] = (unsigned char)(s->fan_max_rpm >> 8);
+    b[SET_OFF_CUSTOM_LO] = (unsigned char)(s->custom_rpm & 0xFFu);
+    b[SET_OFF_CUSTOM_HI] = (unsigned char)(s->custom_rpm >> 8);
+    b[SET_OFF_MB_TEMP_F] = s->mb_temp_f;
+    sum = blob_checksum(b);
+    b[SET_OFF_SUM_LO] = (unsigned char)(sum & 0xFFu);
+    b[SET_OFF_SUM_HI] = (unsigned char)(sum >> 8);
+}
+
+static unsigned char settings_unpack(settings_t *s, const unsigned char *b)
+{
+    unsigned int sum;
+    unsigned int got;
+
+    if (b[SET_OFF_MAGIC] != SETTINGS_MAGIC) {
+        return 0u;
+    }
+    if (b[SET_OFF_VERSION] != SETTINGS_VERSION) {
+        return 0u;
+    }
+    sum = blob_checksum(b);
+    got = (unsigned int)b[SET_OFF_SUM_LO]
+        | ((unsigned int)b[SET_OFF_SUM_HI] << 8);
+    if (sum != got) {
+        return 0u;
+    }
+    if (b[SET_OFF_ADDR] < 1u || b[SET_OFF_ADDR] > 99u) {
+        return 0u;
+    }
+
+    s->on_off = b[SET_OFF_ON];
+    s->mode = b[SET_OFF_MODE];
+    s->fan = b[SET_OFF_FAN];
+    s->sp_hi_f = b[SET_OFF_SP_HI];
+    s->sp_lo_f = b[SET_OFF_SP_LO];
+    s->cool_sp_f = b[SET_OFF_COOL];
+    s->heat_sp_f = b[SET_OFF_HEAT];
+    s->comfort_floor = b[SET_OFF_COMFORT];
+    s->cool_stop = b[SET_OFF_COOL_STOP];
+    s->ultra_low = b[SET_OFF_ULTRA];
+    s->valve_fitted = b[SET_OFF_VALVE];
+    s->units_f = b[SET_OFF_UNITS];
+    s->mb_addr = b[SET_OFF_ADDR];
+    s->room_src = b[SET_OFF_ROOM_SRC];
+    s->humid_tgt = b[SET_OFF_HUMID];
+    s->fan_min_rpm = (unsigned int)b[SET_OFF_FAN_MIN_LO]
+                   | ((unsigned int)b[SET_OFF_FAN_MIN_HI] << 8);
+    s->fan_max_rpm = (unsigned int)b[SET_OFF_FAN_MAX_LO]
+                   | ((unsigned int)b[SET_OFF_FAN_MAX_HI] << 8);
+    s->custom_rpm = (unsigned int)b[SET_OFF_CUSTOM_LO]
+                  | ((unsigned int)b[SET_OFF_CUSTOM_HI] << 8);
+    s->mb_temp_f = b[SET_OFF_MB_TEMP_F];
+    return 1u;
+}
+
+static void settings_defaults(settings_t *s)
+{
+    s->on_off = 1u;
+    s->mode = 1u;
+    s->fan = 6u;
+    s->sp_hi_f = 86u;
+    s->sp_lo_f = 46u;
+    s->cool_sp_f = 78u;
+    s->heat_sp_f = 68u;
+    s->comfort_floor = 0u;
+    s->cool_stop = 1u;
+    s->ultra_low = 1u;
+    s->valve_fitted = 1u;
+    s->units_f = 1u;
+    s->mb_addr = MB_SLAVE_ADDR_DEFAULT;
+    s->room_src = 0u;
+    s->humid_tgt = 50u;
+    s->fan_min_rpm = 500u;
+    s->fan_max_rpm = 1600u;
+    s->custom_rpm = 800u;
+    s->mb_temp_f = 1u;
+}
+
+static void settings_save(void);
+
+static void settings_load(void)
+{
+    unsigned char blob[SETTINGS_BLOB_LEN];
+
+    g_ee_err = EE_ERR_NONE;
+    if (ee_read(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) != 0u
+        && settings_unpack(&g_set, blob) != 0u) {
+        g_ee_load = 0u;
+    } else {
+        g_ee_err = EE_ERR_LOAD_BAD;
+        g_ee_load = 1u;
+        settings_defaults(&g_set);
+        settings_save();
+    }
+    g_mb_addr = g_set.mb_addr;
+}
+
+static void settings_save(void)
+{
+    unsigned char blob[SETTINGS_BLOB_LEN];
+    unsigned char verify[SETTINGS_BLOB_LEN];
+    unsigned char i;
+    unsigned char ok;
+
+    settings_pack(blob, &g_set);
+    g_busy_mux = 1u;
+    g_ee_err = EE_ERR_NONE;
+    if (ee_write(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) == 0u) {
+        g_busy_mux = 0u;
+        selects_off();
+        return;
+    }
+    if (ee_read(SETTINGS_EE_ADDR, verify, SETTINGS_BLOB_LEN) == 0u) {
+        g_ee_err = EE_ERR_READ;
+        g_busy_mux = 0u;
+        selects_off();
+        return;
+    }
+    ok = 1u;
+    for (i = 0u; i < SETTINGS_BLOB_LEN; i++) {
+        if (verify[i] != blob[i]) {
+            ok = 0u;
+            break;
+        }
+    }
+    if (ok == 0u) {
+        g_ee_err = EE_ERR_VERIFY;
+    } else {
+        g_set_dirty = 0u;
+    }
+    g_busy_mux = 0u;
+    selects_off();
+}
+
+static void settings_mark_dirty(void)
+{
+    g_set_dirty = 1u;
+}
+
+static unsigned char menu_value_for_param(unsigned char p)
+{
+    switch (p) {
+    case 1u: return g_set.sp_hi_f;
+    case 2u: return g_set.sp_lo_f;
+    case 3u: return g_set.cool_sp_f;
+    case 4u: return g_set.heat_sp_f;
+    case 7u: return g_set.comfort_floor;
+    case 8u: return g_set.cool_stop;
+    case 9u: return g_set.ultra_low;
+    case 10u: return g_set.valve_fitted;
+    case 12u: return g_set.units_f;
+    case 14u: return g_set.mb_addr;
+    case 21u: return g_set.room_src;
+    case 22u: return g_set.humid_tgt;
+    default: return 0u;
+    }
+}
+
+static void menu_apply_value(unsigned char p, unsigned char v)
+{
+    switch (p) {
+    case 1u: g_set.sp_hi_f = v; break;
+    case 2u: g_set.sp_lo_f = v; break;
+    case 3u:
+        if (v < g_set.sp_lo_f) {
+            v = g_set.sp_lo_f;
+        }
+        if (v > g_set.sp_hi_f) {
+            v = g_set.sp_hi_f;
+        }
+        g_set.cool_sp_f = v;
+        break;
+    case 4u:
+        if (v < g_set.sp_lo_f) {
+            v = g_set.sp_lo_f;
+        }
+        if (v > g_set.sp_hi_f) {
+            v = g_set.sp_hi_f;
+        }
+        g_set.heat_sp_f = v;
+        break;
+    case 7u: g_set.comfort_floor = v; break;
+    case 8u: g_set.cool_stop = (v != 0u) ? 1u : 0u; break;
+    case 9u: g_set.ultra_low = (v != 0u) ? 1u : 0u; break;
+    case 10u: g_set.valve_fitted = (v != 0u) ? 1u : 0u; break;
+    case 12u: g_set.units_f = (v != 0u) ? 1u : 0u; break;
+    case 14u:
+        if (v >= 1u && v <= 99u) {
+            g_set.mb_addr = v;
+        }
+        break;
+    case 21u: g_set.room_src = (v != 0u) ? 1u : 0u; break;
+    case 22u:
+        if (v > 99u) {
+            v = 99u;
+        }
+        g_set.humid_tgt = v;
+        break;
+    default:
+        break;
+    }
+}
+
+/* ---- UART2 Modbus ---- */
+
+static void uart2_init(void)
+{
+    BIT_SET(PD_DDR, 1u << 5);
+    BIT_SET(PD_CR1, 1u << 5);
+    BIT_CLR(PD_DDR, 1u << 6);
+    BIT_SET(PD_CR1, 1u << 6);
+
+    BIT_CLR(PD_ODR, 1u << 4);
+    BIT_SET(PD_DDR, 1u << 4);
+    BIT_SET(PD_CR1, 1u << 4);
+
+    UART2_CR1 = 0x00;
+    UART2_CR3 = 0x00;
+    if (g_clk_hse != 0u) {
+        UART2_BRR2 = 0x00;
+        UART2_BRR1 = 0x48;
+    } else {
+        UART2_BRR2 = 0x03;
+        UART2_BRR1 = 0x68;
+    }
+    UART2_CR2 = (unsigned char)(UART2_CR2_TEN | UART2_CR2_REN | UART2_CR2_RIEN);
+}
+
+void uart2_rx_isr(void) __interrupt(UART2_RX_IRQ)
+{
+    unsigned char sr;
+    unsigned char b;
+
+    sr = UART2_SR;
+    b = UART2_DR;
+
+    if (g_txing != 0u) {
+        return;
+    }
+    if ((sr & UART2_SR_RXNE) == 0u && (sr & UART2_SR_OR) == 0u) {
+        return;
+    }
+    if (g_rx_len < MB_RX_MAX) {
+        g_rx[g_rx_len] = b;
+        g_rx_len++;
+    }
+    g_gap_ms = 0u;
+}
+
+static void de_tx(void)
+{
+    BIT_SET(PD_ODR, 1u << 4);
+}
+
+static void de_rx(void)
+{
+    BIT_CLR(PD_ODR, 1u << 4);
+}
+
+static unsigned int mb_crc16(const unsigned char *buf, unsigned char len)
+{
+    unsigned int crc;
+    unsigned char i;
+
+    crc = 0xFFFFu;
+    while (len != 0u) {
+        crc = (unsigned int)(crc ^ (unsigned int)(*buf));
+        for (i = 0u; i < 8u; i++) {
+            if ((crc & 1u) != 0u) {
+                crc = (unsigned int)((crc >> 1) ^ 0xA001u);
+            } else {
+                crc = (unsigned int)(crc >> 1);
+            }
+        }
+        buf++;
+        len--;
+    }
+    return crc;
+}
+
+static void mb_tx(const unsigned char *buf, unsigned char len)
+{
+    unsigned char i;
+    unsigned int guard;
+
+    /* TIM4 free-runs; mux_poll uses fast 1 ms slots while DE is high. */
+    g_txing = 1u;
+    g_busy_mux = 1u;
+    de_tx();
+    spin_n(20u);
+
+    for (i = 0u; i < len; i++) {
+        guard = 20000u;
+        while ((UART2_SR & UART2_SR_TXE) == 0u) {
+            mux_poll();
+            if (guard == 0u) {
+                break;
+            }
+            guard--;
+        }
+        UART2_DR = buf[i];
+        mux_poll();
+    }
+
+    guard = 20000u;
+    while ((UART2_SR & UART2_SR_TC) == 0u) {
+        mux_poll();
+        if (guard == 0u) {
+            break;
+        }
+        guard--;
+    }
+
+    de_rx();
+    if ((UART2_SR & UART2_SR_RXNE) != 0u) {
+        (void)UART2_DR;
+    }
+    g_txing = 0u;
+    g_busy_mux = 0u;
+    selects_off();
+
+    if (g_addr_pending != 0u) {
+        g_mb_addr = g_pending_addr;
+        g_set.mb_addr = g_pending_addr;
+        g_addr_pending = 0u;
+        settings_mark_dirty();
+    }
+}
+
+static void mb_exception(unsigned char fc, unsigned char code)
+{
+    unsigned char tx[5];
+    unsigned int crc;
+
+    tx[0] = g_mb_addr;
+    tx[1] = (unsigned char)(fc | 0x80u);
+    tx[2] = code;
+    crc = mb_crc16(tx, 3u);
+    tx[3] = (unsigned char)(crc & 0xFFu);
+    tx[4] = (unsigned char)(crc >> 8);
+    mb_tx(tx, 5u);
+}
+
+static unsigned int holding_get(unsigned int addr)
+{
+    switch (addr) {
+    case 28301u: return (unsigned int)g_set.on_off;
+    case 28302u: return (unsigned int)g_set.mode;
+    case 28303u: return (unsigned int)g_set.fan;
+    case 28306u:
+    case 28307u: return 0u;
+    case 28308u: return (unsigned int)g_set.sp_hi_f;
+    case 28309u: return (unsigned int)g_set.sp_lo_f;
+    case 28310u: return (unsigned int)g_set.cool_sp_f * 10u;
+    case 28311u: return (unsigned int)g_set.heat_sp_f * 10u;
+    case 28312u: return (unsigned int)g_set.cool_sp_f * 10u;
+    case 28313u: return (unsigned int)g_set.heat_sp_f * 10u;
+    case 28314u: return (unsigned int)g_set.comfort_floor;
+    case 28315u: return (unsigned int)g_set.cool_stop;
+    case 28316u: return (unsigned int)g_set.ultra_low;
+    case 28317u: return (unsigned int)g_set.valve_fitted;
+    case 28318u: return 0u;
+    case 28319u: return (unsigned int)g_set.units_f;
+    case 28320u: return 1u;
+    case 28321u: return (unsigned int)g_set.mb_addr;
+    case 28328u: return (unsigned int)g_set.room_src;
+    case 28329u: return (unsigned int)g_set.humid_tgt;
+    case 28405u: return g_set.fan_min_rpm;
+    case 28406u: return g_set.fan_max_rpm;
+    case 28407u: return g_set.custom_rpm;
+    case 28420u: return (unsigned int)g_set.mb_temp_f;
+    case 28501u:
+    case 28502u:
+    case 28503u: return 0u;
+    default:
+        if (addr >= 28301u && addr <= 28503u) {
+            return 0u;
+        }
+        return 0xFFFFu;
+    }
+}
+
+/* Returns 0 ok, 2 illegal addr, 3 illegal value. Saves EEPROM if changed. */
+static unsigned char holding_set(unsigned int addr, unsigned int val)
+{
+    unsigned char changed;
+    unsigned char whole;
+
+    changed = 0u;
+
+    switch (addr) {
+    case 28301u:
+        if (val > 1u) {
+            return 3u;
+        }
+        if (g_set.on_off != (unsigned char)val) {
+            g_set.on_off = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28302u:
+        if (val > 4u) {
+            return 3u;
+        }
+        if (g_set.mode != (unsigned char)val) {
+            g_set.mode = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28303u:
+        if (!(val == 2u || val == 3u || val == 4u || val == 6u || val == 7u)) {
+            return 3u;
+        }
+        if (g_set.fan != (unsigned char)val) {
+            g_set.fan = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28306u:
+    case 28307u:
+    case 28312u:
+    case 28313u:
+    case 28318u:
+    case 28320u:
+        /* Accepted and ignored. */
+        break;
+    case 28308u:
+        if (val > 99u) {
+            return 3u;
+        }
+        if (g_set.sp_hi_f != (unsigned char)val) {
+            g_set.sp_hi_f = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28309u:
+        if (val > 99u) {
+            return 3u;
+        }
+        if (g_set.sp_lo_f != (unsigned char)val) {
+            g_set.sp_lo_f = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28310u:
+        whole = (unsigned char)((val + 5u) / 10u);
+        if (whole < g_set.sp_lo_f || whole > g_set.sp_hi_f) {
+            return 3u;
+        }
+        if (g_set.cool_sp_f != whole) {
+            g_set.cool_sp_f = whole;
+            changed = 1u;
+        }
+        break;
+    case 28311u:
+        whole = (unsigned char)((val + 5u) / 10u);
+        if (whole < g_set.sp_lo_f || whole > g_set.sp_hi_f) {
+            return 3u;
+        }
+        if (g_set.heat_sp_f != whole) {
+            g_set.heat_sp_f = whole;
+            changed = 1u;
+        }
+        break;
+    case 28314u:
+        if (val > 99u) {
+            return 3u;
+        }
+        if (g_set.comfort_floor != (unsigned char)val) {
+            g_set.comfort_floor = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28315u:
+    case 28316u:
+    case 28317u:
+    case 28319u:
+    case 28328u:
+        if (val > 1u) {
+            return 3u;
+        }
+        {
+            unsigned char *p;
+            if (addr == 28315u) {
+                p = &g_set.cool_stop;
+            } else if (addr == 28316u) {
+                p = &g_set.ultra_low;
+            } else if (addr == 28317u) {
+                p = &g_set.valve_fitted;
+            } else if (addr == 28319u) {
+                p = &g_set.units_f;
+            } else {
+                p = &g_set.room_src;
+            }
+            if (*p != (unsigned char)val) {
+                *p = (unsigned char)val;
+                changed = 1u;
+            }
+        }
+        break;
+    case 28321u:
+        if (val < 1u || val > 99u) {
+            return 3u;
+        }
+        /* Apply after the reply has been sent. */
+        g_pending_addr = (unsigned char)val;
+        g_addr_pending = 1u;
+        break;
+    case 28329u:
+        if (val > 99u) {
+            return 3u;
+        }
+        if (g_set.humid_tgt != (unsigned char)val) {
+            g_set.humid_tgt = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28405u:
+        if (g_set.fan_min_rpm != val) {
+            g_set.fan_min_rpm = val;
+            changed = 1u;
+        }
+        break;
+    case 28406u:
+        if (g_set.fan_max_rpm != val) {
+            g_set.fan_max_rpm = val;
+            changed = 1u;
+        }
+        break;
+    case 28407u:
+        if (g_set.custom_rpm != val) {
+            g_set.custom_rpm = val;
+            changed = 1u;
+        }
+        break;
+    case 28420u:
+        if (val > 1u) {
+            return 3u;
+        }
+        if (g_set.mb_temp_f != (unsigned char)val) {
+            g_set.mb_temp_f = (unsigned char)val;
+            changed = 1u;
+        }
+        break;
+    case 28501u:
+    case 28502u:
+    case 28503u:
+        break;
+    default:
+        if (addr >= 28301u && addr <= 28503u) {
+            return 0u; /* ignore unknown in range */
+        }
+        return 2u;
+    }
+
+    if (changed != 0u) {
+        /* Defer EEPROM until after Modbus TX so DE/reply isn't starved. */
+        settings_mark_dirty();
+    }
+    return 0u;
+}
+
+static unsigned int input_get(unsigned int addr)
+{
+    switch (addr) {
+    case 46801u:
+        return g_fault_room ? 32767u : (unsigned int)g_room_tf;
+    case 46802u:
+        return g_fault_coil ? 32767u : (unsigned int)g_coil_tf;
+    case 46803u: return 0u;
+    case 46804u: return 0u;
+    case 46805u: return 0u;
+    case 46806u: return 0u;
+    case 46807u: return 0u;
+    case 46808u: return 0u;
+    case 46809u: return g_fault_room ? 1u : 0u;
+    case 46810u: return g_fault_coil ? 1u : 0u;
+    case 46811u: return 0u;
+    case 46812u: return 32767u;
+    case 46813u: return 1u;
+    case 46814u: return 0u;
+    case 46815u: return 0u;
+    case 46816u: return 32767u;
+    case 46901u: return (unsigned int)FW_VERSION;
+    case 46902u: return g_minutes;
+    case 46903u: return (unsigned int)g_clk_hse;
+    case 46904u: return 0u;
+    case 46905u: return g_room_adc;
+    case 46906u: return g_coil_adc;
+    case 46915u: return g_mb_ok;
+    case 46916u: return g_mb_crc_err;
+    case 46917u: return g_ee_writes;
+    case 46918u: return (unsigned int)g_ee_err;  /* last EEPROM error */
+    case 46919u: return (unsigned int)g_ee_load; /* 0=EE ok, 1=defaults */
+    default:
+        return 0xFFFFu;
+    }
+}
+
+static void mb_reply_regs(unsigned char fc, unsigned int start, unsigned int qty)
+{
+    unsigned char tx[MB_TX_MAX];
+    unsigned char i;
+    unsigned int v;
+    unsigned int crc;
+    unsigned char n;
+
+    if (qty == 0u || qty > MB_MAX_REGS) {
+        mb_exception(fc, 3u);
+        return;
+    }
+    n = (unsigned char)(qty * 2u);
+    if ((unsigned int)n + 5u > MB_TX_MAX) {
+        mb_exception(fc, 3u);
+        return;
+    }
+
+    tx[0] = g_mb_addr;
+    tx[1] = fc;
+    tx[2] = n;
+    for (i = 0u; i < qty; i++) {
+        if (fc == 3u) {
+            v = holding_get((unsigned int)(start + i));
+        } else {
+            v = input_get((unsigned int)(start + i));
+        }
+        if (v == 0xFFFFu) {
+            mb_exception(fc, 2u);
+            return;
+        }
+        tx[(unsigned char)(3u + i * 2u)] = (unsigned char)(v >> 8);
+        tx[(unsigned char)(4u + i * 2u)] = (unsigned char)(v & 0xFFu);
+    }
+    crc = mb_crc16(tx, (unsigned char)(3u + n));
+    tx[(unsigned char)(3u + n)] = (unsigned char)(crc & 0xFFu);
+    tx[(unsigned char)(4u + n)] = (unsigned char)(crc >> 8);
+    mb_tx(tx, (unsigned char)(5u + n));
+    g_mb_ok++;
+}
+
+static void mb_write_single(unsigned int addr, unsigned int val)
+{
+    unsigned char rc;
+    unsigned char tx[8];
+    unsigned int crc;
+
+    rc = holding_set(addr, val);
+    if (rc == 2u) {
+        mb_exception(6u, 2u);
+        return;
+    }
+    if (rc == 3u) {
+        mb_exception(6u, 3u);
+        return;
+    }
+    tx[0] = g_mb_addr;
+    tx[1] = 6u;
+    tx[2] = (unsigned char)(addr >> 8);
+    tx[3] = (unsigned char)(addr & 0xFFu);
+    tx[4] = (unsigned char)(val >> 8);
+    tx[5] = (unsigned char)(val & 0xFFu);
+    crc = mb_crc16(tx, 6u);
+    tx[6] = (unsigned char)(crc & 0xFFu);
+    tx[7] = (unsigned char)(crc >> 8);
+    mb_tx(tx, 8u);
+    g_mb_ok++;
+}
+
+static void mb_write_multi(unsigned int start, unsigned int qty,
+                           const unsigned char *data, unsigned char byte_count)
+{
+    unsigned char i;
+    unsigned char rc;
+    unsigned char tx[8];
+    unsigned int crc;
+    unsigned int val;
+
+    if (qty == 0u || qty > MB_MAX_REGS || byte_count != (unsigned char)(qty * 2u)) {
+        mb_exception(16u, 3u);
+        return;
+    }
+    for (i = 0u; i < qty; i++) {
+        val = ((unsigned int)data[i * 2u] << 8) | (unsigned int)data[i * 2u + 1u];
+        rc = holding_set((unsigned int)(start + i), val);
+        if (rc == 2u) {
+            mb_exception(16u, 2u);
+            return;
+        }
+        if (rc == 3u) {
+            mb_exception(16u, 3u);
+            return;
+        }
+    }
+    tx[0] = g_mb_addr;
+    tx[1] = 16u;
+    tx[2] = (unsigned char)(start >> 8);
+    tx[3] = (unsigned char)(start & 0xFFu);
+    tx[4] = (unsigned char)(qty >> 8);
+    tx[5] = (unsigned char)(qty & 0xFFu);
+    crc = mb_crc16(tx, 6u);
+    tx[6] = (unsigned char)(crc & 0xFFu);
+    tx[7] = (unsigned char)(crc >> 8);
+    mb_tx(tx, 8u);
+    g_mb_ok++;
+}
+
+static void mb_handle_frame(const unsigned char *frame, unsigned char len)
+{
+    unsigned int crc_rx;
+    unsigned int crc_calc;
+    unsigned char fc;
+    unsigned int start;
+    unsigned int qty;
+    unsigned int val;
+
+    if (len < 4u) {
+        return;
+    }
+    if (frame[0] != g_mb_addr) {
+        return;
+    }
+
+    crc_rx = (unsigned int)frame[len - 2u]
+           | ((unsigned int)frame[len - 1u] << 8);
+    crc_calc = mb_crc16(frame, (unsigned char)(len - 2u));
+    if (crc_rx != crc_calc) {
+        g_mb_crc_err++;
+        return;
+    }
+
+    fc = frame[1];
+    if (fc == 3u || fc == 4u) {
+        if (len != 8u) {
+            mb_exception(fc, 3u);
+            return;
+        }
+        start = ((unsigned int)frame[2] << 8) | (unsigned int)frame[3];
+        qty = ((unsigned int)frame[4] << 8) | (unsigned int)frame[5];
+        mb_reply_regs(fc, start, qty);
+        return;
+    }
+    if (fc == 6u) {
+        if (len != 8u) {
+            mb_exception(fc, 3u);
+            return;
+        }
+        start = ((unsigned int)frame[2] << 8) | (unsigned int)frame[3];
+        val = ((unsigned int)frame[4] << 8) | (unsigned int)frame[5];
+        mb_write_single(start, val);
+        return;
+    }
+    if (fc == 16u) {
+        if (len < 9u) {
+            mb_exception(fc, 3u);
+            return;
+        }
+        start = ((unsigned int)frame[2] << 8) | (unsigned int)frame[3];
+        qty = ((unsigned int)frame[4] << 8) | (unsigned int)frame[5];
+        if (len != (unsigned char)(9u + frame[6])) {
+            mb_exception(fc, 3u);
+            return;
+        }
+        mb_write_multi(start, qty, &frame[7], frame[6]);
+        return;
+    }
+
+    mb_exception(fc, 1u);
+}
+
+static void mb_tick_1ms(void)
+{
+    unsigned char len;
+    unsigned char i;
+
+    if (g_frame_ready != 0u) {
+        return; /* previous reply still pending in main */
+    }
+    if (g_rx_len == 0u) {
+        return;
+    }
+    if (g_gap_ms < 255u) {
+        g_gap_ms++;
+    }
+    if (g_gap_ms < MB_GAP_MS) {
+        return;
+    }
+
+    /* Snapshot only — handle/TX runs in main between full mux frames. */
+    __asm__("sim");
+    len = g_rx_len;
+    if (len > MB_RX_MAX) {
+        len = MB_RX_MAX;
+    }
+    for (i = 0u; i < len; i++) {
+        g_frame[i] = g_rx[i];
+    }
+    g_frame_len = len;
+    g_rx_len = 0u;
+    g_gap_ms = 0u;
+    g_frame_ready = 1u;
+    __asm__("rim");
+}
+
+static void mb_service(void)
+{
+    if (g_frame_ready != 0u) {
+        mb_handle_frame(g_frame, g_frame_len);
+        g_frame_ready = 0u;
+    }
+    /* EEPROM after the reply so mux isn't stuck in I2C during DE. */
+    if (g_set_dirty != 0u) {
+        settings_save();
+    }
+}
+
+/* ---- ADC ---- */
+
+static void adc_pins_analog(void)
+{
+    BIT_CLR(PB_DDR, (1u << 2) | (1u << 3));
+    BIT_CLR(PB_CR1, (1u << 2) | (1u << 3));
+    BIT_CLR(PB_CR2, (1u << 2) | (1u << 3));
+}
+
+static void adc_init(void)
+{
+    adc_pins_analog();
+    ADC_CR1 = 0x00;
+    ADC_CR2 = ADC_CR2_ALIGN;
+    ADC_CR3 = 0x00;
+    ADC_TDRL = (unsigned char)((1u << 2) | (1u << 3));
+    ADC_TDRH = 0x00;
+    ADC_CR1 = ADC_CR1_ADON;
+    spin_n(50u);
+}
+
+static unsigned int adc_read_once(unsigned char channel)
+{
+    unsigned int v;
+    unsigned int guard;
+
+    ADC_CSR = (unsigned char)(channel & 0x0Fu);
+    ADC_CR1 = (unsigned char)(ADC_CR1 | ADC_CR1_ADON);
+    guard = 20000u;
+    while ((ADC_CSR & ADC_CSR_EOC) == 0u) {
+        if (guard == 0u) {
+            return 0u;
+        }
+        guard--;
+    }
+    v = (unsigned int)ADC_DRH;
+    v = (unsigned int)((v << 8) | (unsigned int)ADC_DRL);
+    return v & 0x03FFu;
+}
+
+static unsigned int adc_average(unsigned char channel)
+{
+    unsigned int sum;
+    unsigned char i;
+
+    sum = 0u;
+    for (i = 0u; i < ADC_AVG_SAMPLES; i++) {
+        sum = (unsigned int)(sum + adc_read_once(channel));
+    }
+    return (unsigned int)(sum / ADC_AVG_SAMPLES);
+}
+
+static unsigned char therm_lookup(const therm_point_t *table, unsigned int adc,
+                                  int *out_tf)
+{
+    unsigned char i;
+    unsigned int a0;
+    unsigned int a1;
+    int t0;
+    int t1;
+    long num;
+    long den;
+
+    if (adc > table[0].adc || adc < table[THERM_TABLE_LEN - 1].adc) {
+        return 0u;
+    }
+    if (adc == table[0].adc) {
+        *out_tf = table[0].tenths_f;
+        return 1u;
+    }
+    if (adc == table[THERM_TABLE_LEN - 1].adc) {
+        *out_tf = table[THERM_TABLE_LEN - 1].tenths_f;
+        return 1u;
+    }
+    for (i = 0u; i < (unsigned char)(THERM_TABLE_LEN - 1); i++) {
+        a0 = table[i].adc;
+        a1 = table[i + 1].adc;
+        if (adc <= a0 && adc >= a1) {
+            t0 = table[i].tenths_f;
+            t1 = table[i + 1].tenths_f;
+            if (a0 == a1) {
+                *out_tf = t0;
+                return 1u;
+            }
+            num = (long)(a0 - adc) * (long)(t1 - t0);
+            den = (long)(a0 - a1);
+            *out_tf = (int)(t0 + (int)((num + den / 2L) / den));
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
+static unsigned char digit_pattern(unsigned char d)
+{
+    if (d > 9u) {
+        return FONT_BLANK;
+    }
+    return DIGIT_FONT[d];
+}
+
+static void show_two_digits(unsigned char v)
+{
+    unsigned char tens;
+    unsigned char ones;
+
+    if (v > 99u) {
+        g_pat_d2 = FONT_DASH;
+        g_pat_d1 = FONT_DASH;
+        return;
+    }
+    tens = (unsigned char)(v / 10u);
+    ones = (unsigned char)(v % 10u);
+    g_pat_d2 = (tens == 0u) ? FONT_BLANK : digit_pattern(tens);
+    g_pat_d1 = digit_pattern(ones);
+}
+
+static void refresh_patterns(void)
+{
+    int tf;
+    int rounded;
+    unsigned char whole;
+
+    g_pat_led = LED123_BLUE;
+
+    if (g_ui == UI_MENU_PARAM) {
+        show_two_digits(g_menu_param);
+        return;
+    }
+    if (g_ui == UI_MENU_VALUE) {
+        show_two_digits(g_menu_value);
+        return;
+    }
+
+    if (g_fault_room != 0u) {
+        g_pat_d2 = FONT_P;
+        g_pat_d1 = digit_pattern(FAULT_ROOM);
+        return;
+    }
+
+    tf = g_room_tf;
+    if (tf < 0) {
+        g_pat_d2 = FONT_DASH;
+        g_pat_d1 = FONT_DASH;
+        return;
+    }
+    rounded = (tf + 5) / 10;
+    if (rounded > 99) {
+        g_pat_d2 = FONT_DASH;
+        g_pat_d1 = FONT_DASH;
+        return;
+    }
+    whole = (unsigned char)rounded;
+    show_two_digits(whole);
+}
+
+static void sample_sensors(void)
+{
+    unsigned int adc;
+    int tf;
+
+    adc = adc_average(ADC_CH_ROOM);
+    g_room_adc = adc;
+    if (therm_lookup(THERM_ROOM, adc, &tf)) {
+        g_room_tf = tf;
+        g_fault_room = 0u;
+    } else {
+        g_fault_room = FAULT_ROOM;
+        g_room_tf = 0;
+    }
+
+    adc = adc_average(ADC_CH_COIL);
+    g_coil_adc = adc;
+    if (therm_lookup(THERM_COIL, adc, &tf)) {
+        g_coil_tf = tf;
+        g_fault_coil = 0u;
+    } else {
+        g_fault_coil = FAULT_COIL;
+        g_coil_tf = 0;
+    }
+
+    refresh_patterns();
+}
+
+/* ---- buttons / menu ---- */
+
+static void buttons_init(void)
+{
+    BIT_CLR(PE_DDR, 1u << 5);
+    BIT_SET(PE_CR1, 1u << 5);
+    BIT_CLR(PE_CR2, 1u << 5);
+
+    BIT_CLR(PC_DDR, (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
+    BIT_SET(PC_CR1, (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
+    BIT_CLR(PC_CR2, (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
+}
+
+static unsigned char btn_up(void)
+{
+    return ((PC_IDR & (1u << 2)) == 0u) ? 1u : 0u;
+}
+
+static unsigned char btn_down(void)
+{
+    return ((PC_IDR & (1u << 3)) == 0u) ? 1u : 0u;
+}
+
+static unsigned char btn_m(void)
+{
+    return ((PC_IDR & (1u << 5)) == 0u) ? 1u : 0u;
+}
+
+static unsigned char btn_power(void)
+{
+    return ((PE_IDR & (1u << 5)) == 0u) ? 1u : 0u;
+}
+
+static unsigned char menu_index_of(unsigned char p)
+{
+    unsigned char i;
+
+    for (i = 0u; i < MENU_PARAM_COUNT; i++) {
+        if (MENU_PARAMS[i] == p) {
+            return i;
+        }
+    }
+    return 0u;
+}
+
+static void menu_enter(void)
+{
+    g_ui = UI_MENU_PARAM;
+    g_menu_param = MENU_PARAMS[0];
+    g_menu_idle_ms = 0u;
+    refresh_patterns();
+}
+
+static void menu_exit_save(void)
+{
+    g_mb_addr = g_set.mb_addr;
+    settings_save();
+    g_ui = UI_MAIN;
+    refresh_patterns();
+}
+
+static void menu_exit_nosave(void)
+{
+    settings_load();
+    g_mb_addr = g_set.mb_addr;
+    g_ui = UI_MAIN;
+    refresh_patterns();
+}
+
+static void bump_menu_value(int dir)
+{
+    int v;
+
+    v = (int)g_menu_value + dir;
+    if (v < 0) {
+        v = 0;
+    }
+    if (v > 99) {
+        v = 99;
+    }
+    g_menu_value = (unsigned char)v;
+}
+
+static void buttons_task_6ms(void)
+{
+    static unsigned char prev_up;
+    static unsigned char prev_dn;
+    static unsigned char prev_m;
+    static unsigned char prev_pw;
+    unsigned char up;
+    unsigned char dn;
+    unsigned char m;
+    unsigned char pw;
+    unsigned char idx;
+
+    up = btn_up();
+    dn = btn_down();
+    m = btn_m();
+    pw = btn_power();
+
+    if (g_ui != UI_MAIN) {
+        g_menu_idle_ms = (unsigned int)(g_menu_idle_ms + 6u);
+        if (g_menu_idle_ms >= MENU_TO_MS) {
+            menu_exit_nosave();
+            prev_up = up;
+            prev_dn = dn;
+            prev_m = m;
+            prev_pw = pw;
+            return;
+        }
+    }
+
+    /* Hold M 10 s from main → menu. */
+    if (g_ui == UI_MAIN) {
+        if (m != 0u) {
+            g_m_hold_ms = (unsigned int)(g_m_hold_ms + 6u);
+            if (g_m_hold_ms >= BTN_HOLD_MS) {
+                g_m_hold_ms = 0u;
+                menu_enter();
+            }
+        } else {
+            g_m_hold_ms = 0u;
+        }
+    }
+
+    if (g_ui == UI_MENU_PARAM) {
+        g_menu_idle_ms = 0u;
+        if (up != 0u && prev_up == 0u) {
+            idx = menu_index_of(g_menu_param);
+            if (idx + 1u < MENU_PARAM_COUNT) {
+                g_menu_param = MENU_PARAMS[idx + 1u];
+            }
+            refresh_patterns();
+        }
+        if (dn != 0u && prev_dn == 0u) {
+            idx = menu_index_of(g_menu_param);
+            if (idx > 0u) {
+                g_menu_param = MENU_PARAMS[idx - 1u];
+            }
+            refresh_patterns();
+        }
+        if (m != 0u && prev_m == 0u) {
+            g_menu_value = menu_value_for_param(g_menu_param);
+            g_ui = UI_MENU_VALUE;
+            refresh_patterns();
+        }
+        if (pw != 0u && prev_pw == 0u) {
+            menu_exit_save();
+        }
+    } else if (g_ui == UI_MENU_VALUE) {
+        g_menu_idle_ms = 0u;
+        if (up != 0u && prev_up == 0u) {
+            bump_menu_value(1);
+            refresh_patterns();
+        }
+        if (dn != 0u && prev_dn == 0u) {
+            bump_menu_value(-1);
+            refresh_patterns();
+        }
+        if (m != 0u && prev_m == 0u) {
+            menu_apply_value(g_menu_param, g_menu_value);
+            g_ui = UI_MENU_PARAM;
+            refresh_patterns();
+        }
+        if (pw != 0u && prev_pw == 0u) {
+            menu_exit_nosave();
+        }
+    }
+
+    prev_up = up;
+    prev_dn = dn;
+    prev_m = m;
+    prev_pw = pw;
+}
+
+void main(void)
+{
+    unsigned int since_sample;
+
+    outputs_safe();
+    clock_init();
+    timer_init_1ms();
+    uart2_init();
+    adc_init();
+    buttons_init();
+    __asm__("rim");
+
+    selects_off();
+    shift_msb_first(0x00u);
+    selects_off();
+
+    g_fault_room = FAULT_ROOM;
+    g_fault_coil = FAULT_COIL;
+    g_room_tf = 0;
+    g_coil_tf = 0;
+    g_pat_d2 = FONT_DASH;
+    g_pat_d1 = FONT_DASH;
+    g_pat_led = LED123_BLUE;
+    g_rx_len = 0u;
+    g_gap_ms = 0u;
+    g_txing = 0u;
+    g_frame_len = 0u;
+    g_frame_ready = 0u;
+    g_mux_slot = 0u;
+    g_mux_div = 0u;
+    g_busy_mux = 0u;
+    g_set_dirty = 0u;
+    g_minutes = 0u;
+    g_ms_accum = 0u;
+    g_mb_ok = 0u;
+    g_mb_crc_err = 0u;
+    g_ee_writes = 0u;
+    g_ee_err = EE_ERR_NONE;
+    g_ee_load = 1u;
+    g_pending_addr = 0u;
+    g_addr_pending = 0u;
+    g_ui = UI_MAIN;
+    g_menu_param = 1u;
+    g_menu_value = 0u;
+    g_menu_idle_ms = 0u;
+    g_m_hold_ms = 0u;
+
+    settings_load();
+    sample_sensors();
+    since_sample = 0u;
+
+    for (;;) {
+        BIT_SET(PB_ODR, 1u << 7);
+        refresh_display();
+        BIT_CLR(PB_ODR, 1u << 7);
+
+        /* Reply between mux frames; mux_poll keeps slots alive during DE/TX. */
+        mb_service();
+
+        g_ms_accum = (unsigned int)(g_ms_accum + 6u);
+        since_sample = (unsigned int)(since_sample + 6u);
+        buttons_task_6ms();
+
+        if (since_sample >= SAMPLE_EVERY_MS) {
+            since_sample = 0u;
+            sample_sensors();
+        }
+
+        if (g_ms_accum >= 60000u) {
+            g_ms_accum = 0u;
+            if (g_minutes < 65535u) {
+                g_minutes++;
+            }
+        }
+    }
+}

@@ -56,9 +56,10 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-display-walk` — button-stepped segment finder.
 - `firmware/spare-count-test` — 0–99 count (~1 s/step); even = heat + DP on digit 1; odd = cool + DP on digit 2.
 - `firmware/spare-sensor-display` — room (PB2) / coil (PB3) °F on the digits; room↔coil alternate; Fan toggles; on **main** (PR #20).
-- `firmware/spare-modbus-reads` — UART2 RS-485 Modbus RTU slave (addr 15, 9600 8N1): FC 03/04 reads; display shows room °F. Flashed v1.03 once; **v1.04** (RX IRQ + HSE baud) on PR #22 — **re-flash only with Nate OK**.
+- `firmware/spare-modbus-reads` — UART2 RS-485 Modbus RTU slave (addr 15, 9600 8N1): FC 03/04 reads; RX IRQ + HSE; on **main** (PR #22).
+- `firmware/spare-settings-writes` — step 4: AT24C32 EEPROM (PB5/PB6), settings menu, FC 06/16 writes; keeps Modbus RX IRQ + HSE; **PR pending / not flashed** until Nate OK.
 
-**Still ahead:** Modbus writes + EEPROM/settings, fan closed-loop / PWM, valve, DHT22, full control logic (sections 5–8).
+**Still ahead:** fan closed-loop / PWM, valve, DHT22, full control logic (sections 5–8).
 
 **Safety (do not skip):**
 - Unlock and flash **only with Nate’s explicit OK**, and only on the named board (spare until he says otherwise). Unlock erases the chip.
@@ -81,7 +82,7 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 | Microcontroller | **STM8S105S6T6C** (LQFP44, 32 KB flash, 2 KB RAM, 1 KB data EEPROM) | Everything |
 | Crystal | 11.0592 MHz on pins 2/3 | Divides exactly into 9600 baud |
 | RS-485 transceiver | IC6 "6L8184" (MAX485 pinout) | Modbus |
-| EEPROM | ATMLH032 (AT24C32), I2C address 0x50, WP tied low | Settings |
+| EEPROM | ATMLH032 marking → **AT24C02-class** (256 B, 1-byte addr, 8-byte pages; docs formerly said C32), I2C 0x50, WP tied low | Settings |
 | Relay driver | ULN2003A (inverting sink: MCU high → relay on) | Relays and CN7 outputs |
 | Optocouplers | IC3 (fan speed command out), IC4 (fan tach in), IC8 (NET1 input) | Isolation |
 | Shift register | 74HC164 on the display board (**no output latch**) | Display segments and LEDs |
