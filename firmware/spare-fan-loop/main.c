@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       307u   /* 3.07 — Modbus reg-miss flag; no sparse FC03 cases */
+#define FW_VERSION       308u   /* 3.08 — restore FW305 Modbus path; keep g_ms tach */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -135,9 +135,6 @@ static volatile unsigned char g_rx_len;
 static volatile unsigned char g_gap_ms;
 static volatile unsigned char g_txing;
 static unsigned char g_clk_hse;
-/* Set by holding_get/input_get; mb_reply uses this instead of a 0xFFFF
-   data sentinel (which collided with real values and broke tools). */
-static unsigned char g_reg_miss;
 
 /* Completed RTU frame waiting for main (so TX is not nested in a mux hold). */
 static unsigned char g_frame[MB_RX_MAX];
@@ -197,7 +194,6 @@ static void pause_edges(void)
     spins = 8u;
     while (spins != 0u) {
         spins--;
-        tach_poll(); /* ~200 Hz tach needs sub-ms samples (mux frame ~6 ms) */
     }
 }
 
@@ -242,10 +238,7 @@ static void tach_poll(void)
     if (g_tach_ready == 0u) {
         return;
     }
-    /* Re-assert input each poll — PE2 is true open-drain; never drive it. */
-    BIT_CLR(PE_DDR, 1u << 2);
-    BIT_CLR(PE_CR1, 1u << 2);
-    BIT_CLR(PE_CR2, 1u << 2);
+    /* Read only — do not RMW Port E during display bit-bang (starved UART). */
     lvl = (unsigned char)(((PE_IDR & 0x04u) != 0u) ? 1u : 0u);
     g_pe2_live = lvl;
     tach_on_pe2_level(lvl);
@@ -306,9 +299,8 @@ static void pe1_write(unsigned char one)
         spins = (g_busy_mux != 0u) ? PE1_RISE_SPINS_FAST : PE1_RISE_SPINS;
         while (spins != 0u) {
             spins--;
-            tach_poll();
             if ((spins & 0x3Fu) == 0u) {
-                tick_service();
+                tick_service(); /* 1 ms tach poll lives here via tick_service */
             }
         }
     } else {
@@ -1118,7 +1110,6 @@ static void mb_exception(unsigned char fc, unsigned char code)
 
 static unsigned int holding_get(unsigned int addr)
 {
-    g_reg_miss = 0u;
     switch (addr) {
     case 28301u: return (unsigned int)g_set.on_off;
     case 28302u: return (unsigned int)g_set.mode;
@@ -1149,16 +1140,14 @@ static unsigned int holding_get(unsigned int addr)
     case 28502u:
     case 28503u: return 0u;
     default:
-        /* 468xx–469xx via FC03 too (no sparse case labels — SDCC jump
-           tables broke when 46911–46914 were inserted next to 28503). */
+        /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
         if (addr >= 46801u && addr <= 46919u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28503u) {
             return 0u;
         }
-        g_reg_miss = 1u;
-        return 0u;
+        return 0xFFFFu;
     }
 }
 
@@ -1350,7 +1339,6 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
 
 static unsigned int input_get(unsigned int addr)
 {
-    g_reg_miss = 0u;
     switch (addr) {
     case 46801u:
         return g_fault_room ? 32767u : (unsigned int)g_room_tf;
@@ -1384,15 +1372,16 @@ static unsigned int input_get(unsigned int addr)
     case 46911u: return (unsigned int)g_pe2_live; /* PE2 / pin 34 */
     case 46912u: return g_fan_duty_t;
     case 46913u: return g_tach_hz_x10;
-    case 46914u: return g_tach_edges; /* capped below 0xFFFF in tach_on_pe2_level */
+    case 46914u:
+        /* Cap — mb_reply still uses 0xFFFF as illegal-address sentinel. */
+        return (g_tach_edges >= 0xFFFFu) ? 0xFFFEu : g_tach_edges;
     case 46915u: return g_mb_ok;
     case 46916u: return g_mb_crc_err;
     case 46917u: return g_ee_writes;
     case 46918u: return (unsigned int)g_ee_err;  /* last EEPROM error */
     case 46919u: return (unsigned int)g_ee_load; /* 0=EE ok, 1=defaults */
     default:
-        g_reg_miss = 1u;
-        return 0u;
+        return 0xFFFFu;
     }
 }
 
@@ -1423,7 +1412,7 @@ static void mb_reply_regs(unsigned char fc, unsigned int start, unsigned int qty
         } else {
             v = input_get((unsigned int)(start + i));
         }
-        if (g_reg_miss != 0u) {
+        if (v == 0xFFFFu) {
             mb_exception(fc, 2u);
             return;
         }
