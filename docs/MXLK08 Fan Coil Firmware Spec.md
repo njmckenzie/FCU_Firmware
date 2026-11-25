@@ -38,7 +38,7 @@ Five buttons drive everything: Power, M (mode), Fan, Up and Down. Mode and fan s
 
 **Digit positions (spare, confirmed):** Digit 2 (PC7 / CN8 pin 5) = **left**; Digit 1 (PG0 / CN8 pin 4) = **right**.
 
-**Display multiplexing (scope, original firmware):** a 6 ms cycle (about 167 Hz) of three 2 ms slots in the order digit 1 right (CN8 pin 4) → LED group (pin 6) → digit 2 (pin 5). Each select line is low for its own slot and high for the other two, so low = on (consistent with PNP drivers). All three lines swing about 0–5 V (an earlier 2.84 V reading was a scope channel setting). The '164 is loaded with an 8-pulse clock burst (about 12.5 µs, roughly 1.6 µs per pulse) at each slot change. The '164 has no output latch, so the new firmware should turn all selects off, shift the 8 bits, then turn on the next select, as the original does.
+**Display multiplexing (scope, original firmware):** a 6 ms cycle (about 167 Hz) of three 2 ms slots in the order digit 1 right (CN8 pin 4) → LED group (pin 6) → digit 2 left (pin 5). Each select line is low for its own slot and high for the other two, so low = on (consistent with PNP drivers). All three lines swing about 0–5 V (an earlier 2.84 V reading was a scope channel setting). The '164 is loaded with an 8-pulse clock burst (about 12.5 µs, roughly 1.6 µs per pulse) at each slot change. The '164 has no output latch, so the new firmware should turn all selects off, shift the 8 bits, then turn on the next select, as the original does.
 
 ## Settings menu
 
