@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       204u   /* 2.04 — menu LED4/5 hints + 20 s timeout */
+#define FW_VERSION       205u   /* 2.05 — wall-clock menu hold/idle via TIM4 */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -117,11 +117,15 @@ static volatile unsigned char g_frame_ready;
 
 /* Mux rotation while DE/TX or EEPROM is busy. */
 static unsigned char g_mux_slot;
-static unsigned char g_mux_div;
+static unsigned int  g_mux_last_ms;
 static unsigned char g_busy_mux;     /* 1 = fast settle + 1 ms slots */
 static unsigned char g_set_dirty;    /* defer EEPROM write past Modbus TX */
 
+/* Free-running ms from TIM4 UIF (not "6 ms per frame" guesses). */
+static volatile unsigned int g_ms;
+
 static void mb_tick_1ms(void);
+static void tick_service(void);
 static void settings_save(void);
 static void settings_mark_dirty(void);
 static void refresh_patterns(void);
@@ -166,9 +170,11 @@ static void timer_init_1ms(void)
     CLK_PCKENR1 = 0xFF;
     TIM4_CR1 = 0x00;
     if (g_clk_hse != 0u) {
+        /* 11.0592 MHz / 64 → 172800 Hz; ARR=172 → 1.000 ms */
         TIM4_PSCR = 6;
         TIM4_ARR = 172u;
     } else {
+        /* 16 MHz / 128; ARR=124 → 1.000 ms */
         TIM4_PSCR = 7;
         TIM4_ARR = (unsigned char)(125u - 1u);
     }
@@ -176,17 +182,31 @@ static void timer_init_1ms(void)
     TIM4_EGR = TIM4_EGR_UG;
     TIM4_SR = 0x00;
     TIM4_CR1 = TIM4_CR1_CEN;
+    g_ms = 0u;
+    g_mux_last_ms = 0u;
+}
+
+/* Drain TIM4 overflows into g_ms. Call often so hold/idle match wall time
+   even while shift_msb_first / ADC / EEPROM burn CPU. */
+static void tick_service(void)
+{
+    while ((TIM4_SR & TIM4_SR_UIF) != 0u) {
+        TIM4_SR = 0x00;
+        g_ms++;
+        /* Gap timing only — never send Modbus reply from inside a mux hold. */
+        mb_tick_1ms();
+    }
 }
 
 static void wait_1ms(void)
 {
-    TIM4_CNTR = 0x00;
-    TIM4_SR = 0x00;
-    while ((TIM4_SR & TIM4_SR_UIF) == 0u) {
+    unsigned int start;
+
+    start = g_ms;
+    tick_service();
+    while ((unsigned int)(g_ms - start) < 1u) {
+        tick_service();
     }
-    TIM4_SR = 0x00;
-    /* Gap timing only — never send a Modbus reply from inside a mux hold. */
-    mb_tick_1ms();
 }
 
 /* Advance one display slot without blocking the caller long-term.
@@ -194,18 +214,16 @@ static void wait_1ms(void)
 static void mux_poll(void)
 {
     unsigned char pat;
-    unsigned char need;
+    unsigned int need;
+    unsigned int now;
 
-    if ((TIM4_SR & TIM4_SR_UIF) == 0u) {
-        return;
-    }
-    TIM4_SR = 0x00;
-    g_mux_div++;
+    tick_service();
+    now = g_ms;
     need = (g_busy_mux != 0u) ? 1u : 2u;
-    if (g_mux_div < need) {
+    if ((unsigned int)(now - g_mux_last_ms) < need) {
         return;
     }
-    g_mux_div = 0u;
+    g_mux_last_ms = now;
 
     if (g_mux_slot == 0u) {
         pat = g_pat_d1;
@@ -234,6 +252,9 @@ static void pe1_write(unsigned char one)
         spins = (g_busy_mux != 0u) ? PE1_RISE_SPINS_FAST : PE1_RISE_SPINS;
         while (spins != 0u) {
             spins--;
+            if ((spins & 0x3Fu) == 0u) {
+                tick_service();
+            }
         }
     } else {
         BIT_CLR(PE_ODR, 1u << 1);
@@ -1783,25 +1804,39 @@ static void bump_menu_value(int dir)
     g_menu_value = (unsigned char)v;
 }
 
-static void buttons_task_6ms(void)
+static void buttons_task(void)
 {
     static unsigned char prev_up;
     static unsigned char prev_dn;
     static unsigned char prev_m;
     static unsigned char prev_pw;
+    static unsigned int last_ms;
     unsigned char up;
     unsigned char dn;
     unsigned char m;
     unsigned char pw;
     unsigned char idx;
+    unsigned int now;
+    unsigned int dt;
+
+    tick_service();
+    now = g_ms;
+    dt = (unsigned int)(now - last_ms);
+    last_ms = now;
+    /* Clamp after long ADC/EEPROM so one catch-up doesn't skip UI. */
+    if (dt > 50u) {
+        dt = 50u;
+    }
 
     up = btn_up();
     dn = btn_down();
     m = btn_m();
     pw = btn_power();
 
+    /* Wall ms from TIM4 — not "6 ms per frame" (shift overhead made
+       hold-M ~16 s and idle ~30 s). */
     if (g_ui != UI_MAIN) {
-        g_menu_idle_ms = (unsigned int)(g_menu_idle_ms + 6u);
+        g_menu_idle_ms = (unsigned int)(g_menu_idle_ms + dt);
         if (g_menu_idle_ms >= MENU_TO_MS) {
             menu_exit_nosave();
             prev_up = up;
@@ -1815,7 +1850,7 @@ static void buttons_task_6ms(void)
     /* Hold M 10 s from main → menu. */
     if (g_ui == UI_MAIN) {
         if (m != 0u) {
-            g_m_hold_ms = (unsigned int)(g_m_hold_ms + 6u);
+            g_m_hold_ms = (unsigned int)(g_m_hold_ms + dt);
             if (g_m_hold_ms >= BTN_HOLD_MS) {
                 g_m_hold_ms = 0u;
                 menu_enter();
@@ -1910,7 +1945,8 @@ void main(void)
     g_frame_len = 0u;
     g_frame_ready = 0u;
     g_mux_slot = 0u;
-    g_mux_div = 0u;
+    g_mux_last_ms = 0u;
+    g_ms = 0u;
     g_busy_mux = 0u;
     g_set_dirty = 0u;
     g_minutes = 0u;
@@ -1942,7 +1978,7 @@ void main(void)
 
         g_ms_accum = (unsigned int)(g_ms_accum + 6u);
         since_sample = (unsigned int)(since_sample + 6u);
-        buttons_task_6ms();
+        buttons_task();
 
         if (since_sample >= SAMPLE_EVERY_MS) {
             since_sample = 0u;

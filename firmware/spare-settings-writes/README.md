@@ -9,7 +9,7 @@ Extends the proven Modbus RTU path (RX IRQ, HSE 9600, DE PD4) with:
 - **Mux during Modbus/EEPROM:** replies between frames; busy path uses 1 ms slots + faster PE1; EEPROM save deferred after Modbus TX.
 - **Persist fix (v2.03):** board EEPROM is **AT24C02-class** (1-byte word address, **8-byte pages**). Earlier firmware used AT24C32 **2-byte** addressing, so the chip never stored the intended bytes. Settings are a packed **32-byte** blob.
 
-FW **46901 = 204**. Debug: **46917** page-write count, **46918** last EE error (0=ok, 1=ready timeout, 2=addr NACK, 3=data NACK, 4=read fail, 5=verify fail, 6=load bad), **46919** load source (0=EEPROM, 1=defaults).
+FW **46901 = 205**. Hold-M **10 s** and menu idle **20 s** use free-running TIM4 ms (not a fixed “+6 ms/frame”, which ran ~1.6× slow because of '164 shift overhead). Debug: **46917** writes, **46918** EE error, **46919** load source.
 
 ## Modbus
 
