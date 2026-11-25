@@ -1,32 +1,39 @@
-/* Spare-board display multiplex — selects must actually go low.
+/* Spare-board static '164 blast — prove data/clock, not mux.
 
-   Bug in the prior TIM4 slot code: slot_period_begin() wrote
-   TIM4_EGR UG every slot (sets UIF) and/or left the prescaler at
-   /1 so the 2 ms period expired during blanking. slot_period_end()
-   then returned immediately and CN8 pin 4 looked HIGH 100%.
+   Nate: selects duty OK (~75% improving), Korad 12 V, ST-LINK +5
+   off, draw ~0.023–0.03 A, no lamps → LED current missing →
+   74HC164 data path wrong (or empty).
 
-   Fix: assert the select LOW first, then hold ~2 ms while it stays
-   low. Blanking+shift happen before that, short. Expected duty on
-   each select ≈ 67% high / 33% low over a ~6 ms cycle.
+   This build does NOT multiplex. It:
+     1. Shifts 0xFF slowly (scopeable data/clock on CN8 pin 2/3).
+     2. Pulls ALL three selects LOW together for several seconds
+        (digit1 + LED group + digit2 on at once with all Q high).
+     3. Alternates MSB-first vs LSB-first every hold so a wrong
+        bit-order theory can be ruled in/out (0xFF is identical
+        either way electrically — both are all ones — so if still
+        dark, order is not the issue; the shift/levels are).
 
-   Order each slot:
-     1. selects_off (all high)
-     2. shift 0xFF into the '164 (blanking, <<100 µs)
-     3. select_slot — that pin goes LOW (active)
-     4. wait ~2 ms with that pin held low
-   digit1 → LED → digit2, forever.
+   For 0xFF, MSB vs LSB cannot change Q outputs. The alternate is
+   still done so the shift routine itself is exercised both ways
+   and so a later non-0xFF pattern can reuse it. If lamps appear,
+   data/clock/selects are fundamentally OK.
 
-   SWIM: stm8flash -w && -v && -R
-   Clock: HSI 16 MHz.
+   Scope (vs working board during a shift burst):
+     CN8 pin 2  '164 data (PE1 OD + pull-up) — should sit ~5 V for
+                 every bit of 0xFF after settle; low if we shifted 0.
+     CN8 pin 3  '164 clock (PD0) — eight rising edges per load.
+     CN8 pin 4/5/6  selects — during HOLD all three stay LOW.
+
+   SWIM flash (board on Korad; ST-LINK SWIM/GND/RST only, no +5):
+     stm8flash -c stlinkv2 -p 'stm8s105?6' -w build/main.ihx
+     stm8flash -c stlinkv2 -p 'stm8s105?6' -v build/main.ihx
+     stm8flash -c stlinkv2 -p 'stm8s105?6' -R
+
+   Clock: HSI 16 MHz. Busy-wait timing.
 */
 
 #include "stm8s105.h"
 #include "display_map.h"
-
-#define SLOT_DIGIT_1   0
-#define SLOT_LED_GROUP 1
-#define SLOT_DIGIT_2   2
-#define SLOT_COUNT     3
 
 #define BIT_SET(reg, mask) \
     ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
@@ -45,48 +52,69 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
-static void pause_edges(void)
-{
-    volatile unsigned char spins;
+#define SHIFT_PHASE_MS  100u
+#define HOLD_MS         4000u
+#define GAP_MS          1000u
 
-    spins = 8;
-    while (spins != 0u) {
-        spins--;
+static void wait_ms(unsigned int ms)
+{
+    while (ms != 0u) {
+        volatile unsigned int spins;
+
+        spins = 2000u;
+        while (spins != 0u) {
+            spins--;
+        }
+        ms--;
     }
 }
 
-/* Short OD rise inside blanking only (tens of µs, not ms). */
-#define PE1_RISE_SPINS 200u
-
-static void pe1_release_and_settle(void)
+static void pe1_write(unsigned char one)
 {
-    volatile unsigned int spins;
-
-    BIT_SET(PE_ODR, 1u << 1);
-    spins = PE1_RISE_SPINS;
-    while (spins != 0u) {
-        spins--;
+    if (one != 0u) {
+        /* Release true open-drain; board pull-up = logic 1. */
+        BIT_SET(PE_ODR, 1u << 1);
+    } else {
+        BIT_CLR(PE_ODR, 1u << 1);
     }
 }
 
-static void clock_one_bit(void)
+static void clock_pulse(void)
 {
-    pause_edges();
+    wait_ms(SHIFT_PHASE_MS);
     BIT_SET(PD_ODR, 1u << 0);
-    pause_edges();
+    wait_ms(SHIFT_PHASE_MS);
     BIT_CLR(PD_ODR, 1u << 0);
-    pause_edges();
+    wait_ms(SHIFT_PHASE_MS);
 }
 
-static void shift_all_ones(void)
+/* MSB first: bit7 → Q7, bit0 → Q0. */
+static void shift_msb_first(unsigned char pattern)
+{
+    unsigned char mask;
+
+    BIT_CLR(PD_ODR, 1u << 0);
+    for (mask = 0x80u; mask != 0u; mask = (unsigned char)(mask >> 1)) {
+        pe1_write((pattern & mask) != 0u ? 1u : 0u);
+        clock_pulse();
+    }
+    pe1_write(1u);
+}
+
+/* LSB first: bit0 → Q7, bit7 → Q0. */
+static void shift_lsb_first(unsigned char pattern)
 {
     unsigned char i;
+    unsigned char mask;
 
     BIT_CLR(PD_ODR, 1u << 0);
-    pe1_release_and_settle();
+    mask = 0x01u;
     for (i = 0u; i < 8u; i++) {
-        clock_one_bit();
+        pe1_write((pattern & mask) != 0u ? 1u : 0u);
+        clock_pulse();
+        mask = (unsigned char)(mask << 1);
     }
+    pe1_write(1u);
 }
 
 static void selects_off(void)
@@ -100,55 +128,23 @@ static void selects_off(void)
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
 }
 
-/* Drive exactly one select LOW. Re-assert DDR/CR1 so the pin is
-   a strong push-pull low for the whole on-time. */
-static void select_slot(unsigned char slot)
+/* ALL selects active (low) together — both digits + LED group. */
+static void selects_all_on(void)
+{
+    BIT_SET(PG_CR1, 1u << 0);
+    BIT_SET(PG_DDR, 1u << 0);
+    BIT_CLR(PG_ODR, 1u << 0); /* digit 1, CN8 pin 4 */
+
+    BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
+    BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
+    BIT_CLR(PC_ODR, (1u << 6) | (1u << 7)); /* LED CN8 pin 6, digit2 pin 5 */
+}
+
+/* Only digit 1 — fallback style if all-on is too much current. */
+static void select_digit1_only(void)
 {
     selects_off();
-    if (slot == SLOT_DIGIT_1) {
-        BIT_SET(PG_CR1, 1u << 0);
-        BIT_SET(PG_DDR, 1u << 0);
-        BIT_CLR(PG_ODR, 1u << 0); /* CN8 pin 4 low */
-    } else if (slot == SLOT_LED_GROUP) {
-        BIT_SET(PC_CR1, 1u << 6);
-        BIT_SET(PC_DDR, 1u << 6);
-        BIT_CLR(PC_ODR, 1u << 6); /* CN8 pin 6 low */
-    } else {
-        BIT_SET(PC_CR1, 1u << 7);
-        BIT_SET(PC_DDR, 1u << 7);
-        BIT_CLR(PC_ODR, 1u << 7); /* CN8 pin 5 low */
-    }
-}
-
-/*
-   Hold ~2 ms while the selected pin stays low.
-   TIM4: 16 MHz, PSCR=/128 (loaded once), ARR=249 → 2.000 ms/UIF.
-   Do NOT write TIM4_EGR UG here — UG sets UIF and made the old
-   wait return immediately (select low for µs → scope shows 100% high).
-*/
-static void timer_init_2ms(void)
-{
-    CLK_PCKENR1 = 0xFF;
-    TIM4_CR1 = 0x00;
-    TIM4_PSCR = 7;
-    TIM4_ARR = (unsigned char)(250u - 1u);
-    TIM4_CNTR = 0x00;
-    /* One UG so PSCR/ARR take effect; then clear the UIF it sets. */
-    TIM4_EGR = TIM4_EGR_UG;
-    TIM4_SR = 0x00;
-    TIM4_CR1 = TIM4_CR1_CEN;
-}
-
-static void hold_select_low_2ms(void)
-{
-    /* Reset count without UG. Clear any stale UIF, then wait one
-       overflow with the select already driven low. */
-    TIM4_CNTR = 0x00;
-    TIM4_SR = 0x00;
-    while ((TIM4_SR & TIM4_SR_UIF) == 0u) {
-        /* Select ODR bits stay low for this entire wait. */
-    }
-    TIM4_SR = 0x00;
+    BIT_CLR(PG_ODR, 1u << 0);
 }
 
 static void outputs_safe(void)
@@ -241,35 +237,46 @@ static void clock_hsi_16mhz(void)
     CLK_PCKENR1 = 0xFF;
 }
 
+static void hold_loaded(unsigned char pattern, unsigned char msb_first)
+{
+    selects_off();
+    if (msb_first != 0u) {
+        BIT_SET(PB_ODR, 1u << 7); /* PB7 high = MSB-first */
+        shift_msb_first(pattern);
+    } else {
+        BIT_CLR(PB_ODR, 1u << 7); /* PB7 low = LSB-first */
+        shift_lsb_first(pattern);
+    }
+    BIT_CLR(PD_ODR, 1u << 0);
+    pe1_write(1u);
+
+    /* Static: all three selects LOW for seconds (no mux). */
+    selects_all_on();
+    wait_ms(HOLD_MS);
+
+    /* Digit 1 alone. */
+    select_digit1_only();
+    wait_ms(HOLD_MS / 2u);
+
+    selects_off();
+    wait_ms(GAP_MS);
+}
+
 void main(void)
 {
-    unsigned char slot;
-    unsigned int heartbeat;
-
     (void)sizeof(map_q_check);
 
     outputs_safe();
     clock_hsi_16mhz();
-    timer_init_2ms();
 
-    heartbeat = 0u;
     for (;;) {
-        for (slot = 0u; slot < SLOT_COUNT; slot++) {
-            /* Blanking: all selects HIGH, load '164. */
-            selects_off();
-            shift_all_ones();
-            /* Active: one select LOW, then hold 2 ms while low. */
-            select_slot(slot);
-            hold_select_low_2ms();
-        }
-        heartbeat++;
-        if (heartbeat >= 83u) {
-            heartbeat = 0u;
-            if ((PB_ODR & (1u << 7)) != 0u) {
-                BIT_CLR(PB_ODR, 1u << 7);
-            } else {
-                BIT_SET(PB_ODR, 1u << 7);
-            }
-        }
+        /* 0xFF both bit orders. (Identical Q for all-ones.) */
+        hold_loaded(0xFFu, 1u);
+        hold_loaded(0xFFu, 0u);
+        /* 0x00 — if segments are active-low from Q, this would light. */
+        hold_loaded(0x00u, 1u);
+        /* 0xA5 differs under MSB vs LSB — lights change if bit order matters. */
+        hold_loaded(0xA5u, 1u);
+        hold_loaded(0xA5u, 0u);
     }
 }
