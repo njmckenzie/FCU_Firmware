@@ -1,30 +1,39 @@
-/* Spare-board segment walk — map Q0–Q7 by eye.
+/* Spare-board static '164 blast — prove data/clock, not mux.
 
-   One '164 output at a time, ~1 s per lamp. For each Qn:
-     digit 1 → LED group → digit 2
-   then the next Q. Dark pause before Q0 marks the cycle start.
+   Nate: selects duty OK (~75% improving), Korad 12 V, ST-LINK +5
+   off, draw ~0.023–0.03 A, no lamps → LED current missing →
+   74HC164 data path wrong (or empty).
 
-   Drive lessons from the static-FF / select-settle work:
-     - PE1 true open-drain with settle before each rising clock
-     - blank (all selects high) before shifting and before each select
-     - then one select low; never leave selects stuck high
-     - after shift: PE1 released, PD0 idle low
-     - strong push-pull selects (CR1 + CR2)
-     - HSI 16 MHz (no HSE hang); busy-wait ms
+   This build does NOT multiplex. It:
+     1. Shifts 0xFF slowly (scopeable data/clock on CN8 pin 2/3).
+     2. Pulls ALL three selects LOW together for several seconds
+        (digit1 + LED group + digit2 on at once with all Q high).
+     3. Alternates MSB-first vs LSB-first every hold so a wrong
+        bit-order theory can be ruled in/out (0xFF is identical
+        either way electrically — both are all ones — so if still
+        dark, order is not the issue; the shift/levels are).
 
-   Bench (spare board only):
-     Korad 12 V on EC6; ST-LINK SWIM/GND/RST only (+5 V DISCONNECTED).
-     After write: verify, then stm8flash … -R so the MCU runs.
+   For 0xFF, MSB vs LSB cannot change Q outputs. The alternate is
+   still done so the shift routine itself is exercised both ways
+   and so a later non-0xFF pattern can reuse it. If lamps appear,
+   data/clock/selects are fundamentally OK.
+
+   Scope (vs working board during a shift burst):
+     CN8 pin 2  '164 data (PE1 OD + pull-up) — should sit ~5 V for
+                 every bit of 0xFF after settle; low if we shifted 0.
+     CN8 pin 3  '164 clock (PD0) — eight rising edges per load.
+     CN8 pin 4/5/6  selects — during HOLD all three stay LOW.
+
+   SWIM flash (board on Korad; ST-LINK SWIM/GND/RST only, no +5):
+     stm8flash -c stlinkv2 -p 'stm8s105?6' -w build/main.ihx
+     stm8flash -c stlinkv2 -p 'stm8s105?6' -v build/main.ihx
+     stm8flash -c stlinkv2 -p 'stm8s105?6' -R
+
+   Clock: HSI 16 MHz. Busy-wait timing.
 */
 
 #include "stm8s105.h"
 #include "display_map.h"
-
-#define SLOT_DIGIT_1   0
-#define SLOT_LED_GROUP 1
-#define SLOT_DIGIT_2   2
-#define SLOT_COUNT     3
-#define Q_COUNT        8
 
 #define BIT_SET(reg, mask) \
     ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
@@ -43,10 +52,9 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
-/* OD pull-up through the CN1 cable needs ms, not µs. */
-#define SHIFT_PHASE_MS  5u
-#define POST_SHIFT_MS   20u
-#define BLANK_MS        20u
+#define SHIFT_PHASE_MS  100u
+#define HOLD_MS         4000u
+#define GAP_MS          1000u
 
 static void wait_ms(unsigned int ms)
 {
@@ -71,56 +79,72 @@ static void pe1_write(unsigned char one)
     }
 }
 
-static void shift_bus_idle_ones(void)
+static void clock_pulse(void)
 {
+    wait_ms(SHIFT_PHASE_MS);
+    BIT_SET(PD_ODR, 1u << 0);
+    wait_ms(SHIFT_PHASE_MS);
     BIT_CLR(PD_ODR, 1u << 0);
-    pe1_write(1u);
+    wait_ms(SHIFT_PHASE_MS);
 }
 
-/* Bit 7 first → ends in Q7; last bit clocked ends in Q0. */
-static void shift_pattern(unsigned char pattern)
+/* MSB first: bit7 → Q7, bit0 → Q0. */
+static void shift_msb_first(unsigned char pattern)
 {
     unsigned char mask;
 
     BIT_CLR(PD_ODR, 1u << 0);
     for (mask = 0x80u; mask != 0u; mask = (unsigned char)(mask >> 1)) {
         pe1_write((pattern & mask) != 0u ? 1u : 0u);
-        wait_ms(SHIFT_PHASE_MS);
-        BIT_SET(PD_ODR, 1u << 0);
-        wait_ms(SHIFT_PHASE_MS);
-        BIT_CLR(PD_ODR, 1u << 0);
-        wait_ms(SHIFT_PHASE_MS);
+        clock_pulse();
     }
-    shift_bus_idle_ones();
-    wait_ms(POST_SHIFT_MS);
+    pe1_write(1u);
+}
+
+/* LSB first: bit0 → Q7, bit7 → Q0. */
+static void shift_lsb_first(unsigned char pattern)
+{
+    unsigned char i;
+    unsigned char mask;
+
+    BIT_CLR(PD_ODR, 1u << 0);
+    mask = 0x01u;
+    for (i = 0u; i < 8u; i++) {
+        pe1_write((pattern & mask) != 0u ? 1u : 0u);
+        clock_pulse();
+        mask = (unsigned char)(mask << 1);
+    }
+    pe1_write(1u);
 }
 
 static void selects_off(void)
 {
     BIT_SET(PG_CR1, 1u << 0);
-    BIT_SET(PG_CR2, 1u << 0);
     BIT_SET(PG_DDR, 1u << 0);
     BIT_SET(PG_ODR, 1u << 0);
 
     BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
-    BIT_SET(PC_CR2, (1u << 6) | (1u << 7));
     BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
 }
 
-static void select_slot(unsigned char slot)
+/* ALL selects active (low) together — both digits + LED group. */
+static void selects_all_on(void)
+{
+    BIT_SET(PG_CR1, 1u << 0);
+    BIT_SET(PG_DDR, 1u << 0);
+    BIT_CLR(PG_ODR, 1u << 0); /* digit 1, CN8 pin 4 */
+
+    BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
+    BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
+    BIT_CLR(PC_ODR, (1u << 6) | (1u << 7)); /* LED CN8 pin 6, digit2 pin 5 */
+}
+
+/* Only digit 1 — fallback style if all-on is too much current. */
+static void select_digit1_only(void)
 {
     selects_off();
-    wait_ms(BLANK_MS);
-    shift_bus_idle_ones();
-
-    if (slot == SLOT_DIGIT_1) {
-        BIT_CLR(PG_ODR, 1u << 0); /* CN8 pin 4 / PG0 */
-    } else if (slot == SLOT_LED_GROUP) {
-        BIT_CLR(PC_ODR, 1u << 6); /* CN8 pin 6 / PC6 */
-    } else {
-        BIT_CLR(PC_ODR, 1u << 7); /* CN8 pin 5 / PC7 */
-    }
+    BIT_CLR(PG_ODR, 1u << 0);
 }
 
 static void outputs_safe(void)
@@ -213,52 +237,46 @@ static void clock_hsi_16mhz(void)
     CLK_PCKENR1 = 0xFF;
 }
 
-/* PB7: (q+1) short blinks at the start of each Q so Nate can
-   keep place without a probe. */
-static void pb7_mark_q(unsigned char q)
+static void hold_loaded(unsigned char pattern, unsigned char msb_first)
 {
-    unsigned char n;
-
-    BIT_CLR(PB_ODR, 1u << 7);
-    wait_ms(200u);
-    for (n = 0u; n <= q; n++) {
-        BIT_SET(PB_ODR, 1u << 7);
-        wait_ms(80u);
-        BIT_CLR(PB_ODR, 1u << 7);
-        wait_ms(80u);
+    selects_off();
+    if (msb_first != 0u) {
+        BIT_SET(PB_ODR, 1u << 7); /* PB7 high = MSB-first */
+        shift_msb_first(pattern);
+    } else {
+        BIT_CLR(PB_ODR, 1u << 7); /* PB7 low = LSB-first */
+        shift_lsb_first(pattern);
     }
-    wait_ms(200u);
+    BIT_CLR(PD_ODR, 1u << 0);
+    pe1_write(1u);
+
+    /* Static: all three selects LOW for seconds (no mux). */
+    selects_all_on();
+    wait_ms(HOLD_MS);
+
+    /* Digit 1 alone. */
+    select_digit1_only();
+    wait_ms(HOLD_MS / 2u);
+
+    selects_off();
+    wait_ms(GAP_MS);
 }
 
 void main(void)
 {
-    unsigned char q;
-    unsigned char slot;
-
     (void)sizeof(map_q_check);
 
     outputs_safe();
     clock_hsi_16mhz();
 
     for (;;) {
-        selects_off();
-        shift_pattern(0x00u);
-        wait_ms(CYCLE_GAP_MS);
-
-        for (q = 0u; q < Q_COUNT; q++) {
-            selects_off();
-            pb7_mark_q(q);
-            /* One bit high: pattern 1<<q. Shift once, then visit
-               all three selects without re-shifting. */
-            shift_pattern((unsigned char)(1u << q));
-
-            for (slot = 0u; slot < SLOT_COUNT; slot++) {
-                select_slot(slot);
-                wait_ms(SLOT_DWELL_MS);
-                selects_off();
-                shift_bus_idle_ones();
-                wait_ms(BLANK_MS);
-            }
-        }
+        /* 0xFF both bit orders. (Identical Q for all-ones.) */
+        hold_loaded(0xFFu, 1u);
+        hold_loaded(0xFFu, 0u);
+        /* 0x00 — if segments are active-low from Q, this would light. */
+        hold_loaded(0x00u, 1u);
+        /* 0xA5 differs under MSB vs LSB — lights change if bit order matters. */
+        hold_loaded(0xA5u, 1u);
+        hold_loaded(0xA5u, 0u);
     }
 }
