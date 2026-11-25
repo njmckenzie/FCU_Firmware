@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       304u   /* 3.04 — fast poll any-edge tach; 469xx on FC03/04 */
+#define FW_VERSION       305u   /* 3.05 — tach period from g_ms; live PE2 on 46911 */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -100,13 +100,14 @@ static unsigned int  g_fan_duty_t;     /* 0..1000 tenths % */
 static unsigned int  g_tach_hz_x10;    /* tenths of Hz */
 static unsigned char g_fan_e0;
 static unsigned char g_fan_run;        /* 1 = closed-loop enabled */
-static volatile unsigned int  g_tach_period;   /* TIM2 counts per full period */
-static volatile unsigned int  g_tach_half_dt;  /* first half-period of a pair */
+static volatile unsigned int  g_tach_period_ms; /* full period in ms */
+static volatile unsigned int  g_tach_half_ms;
 static volatile unsigned char g_tach_have_half;
-static volatile unsigned int  g_tach_last_cnt;
+static volatile unsigned int  g_tach_last_ms;
 static volatile unsigned char g_tach_lvl;
 static volatile unsigned int  g_tach_edge_ms;
-static volatile unsigned int  g_tach_edges;    /* accepted full periods → 46914 */
+static volatile unsigned int  g_tach_edges;    /* PE2 level transitions → 46914 */
+static volatile unsigned char g_pe2_live;      /* last sampled PE2 → 46911 */
 static unsigned char g_tach_ready;             /* 1 after fan_init */
 static int           g_fan_integ;
 static unsigned int  g_fan_last_ms;
@@ -233,9 +234,18 @@ static void tick_service(void)
 
 static void tach_poll(void)
 {
-    if (g_tach_ready != 0u) {
-        tach_on_pe2_level((unsigned char)((PE_IDR >> 2) & 1u));
+    unsigned char lvl;
+
+    if (g_tach_ready == 0u) {
+        return;
     }
+    /* Re-assert input each poll — PE2 is true open-drain; never drive it. */
+    BIT_CLR(PE_DDR, 1u << 2);
+    BIT_CLR(PE_CR1, 1u << 2);
+    BIT_CLR(PE_CR2, 1u << 2);
+    lvl = (unsigned char)(((PE_IDR & 0x04u) != 0u) ? 1u : 0u);
+    g_pe2_live = lvl;
+    tach_on_pe2_level(lvl);
 }
 
 static void wait_1ms(void)
@@ -1363,11 +1373,11 @@ static unsigned int input_get(unsigned int addr)
     case 46907u:
     case 46908u:
     case 46909u:
-    case 46910u:
-    case 46911u: return 0u; /* reserved; keep block reads legal */
+    case 46910u: return 0u;
+    case 46911u: return (unsigned int)g_pe2_live; /* live PE2 level 0/1 */
     case 46912u: return g_fan_duty_t;
     case 46913u: return g_tach_hz_x10;
-    case 46914u: return g_tach_edges; /* accepted full periods */
+    case 46914u: return g_tach_edges; /* PE2 transitions seen */
     case 46915u: return g_mb_ok;
     case 46916u: return g_mb_crc_err;
     case 46917u: return g_ee_writes;
@@ -1762,15 +1772,6 @@ static void refresh_patterns(void)
 
 /* ---- Fan PWM (TIM3 CH1 PD2 active low) + tach (PE2) ---- */
 
-static unsigned int tim2_cnt(void)
-{
-    unsigned int v;
-
-    v = (unsigned int)TIM2_CNTRH;
-    v = (unsigned int)((v << 8) | (unsigned int)TIM2_CNTRL);
-    return v;
-}
-
 static void fan_set_duty(unsigned int duty_t)
 {
     unsigned int ccr;
@@ -1845,15 +1846,8 @@ static void fan_apply_mode(void)
 
 static void fan_init(void)
 {
-    /* TIM2 free-run ~86.4 kHz (HSE/128) for tach period. */
-    TIM2_CR1 = 0x00;
-    TIM2_PSCR = 7;
-    TIM2_ARRH = 0xFF;
-    TIM2_ARRL = 0xFF;
-    TIM2_EGR = TIM2_EGR_UG;
-    TIM2_CR1 = TIM2_CR1_CEN;
-
-    /* TIM3 PWM ~2.5 kHz on PD2. */
+    /* TIM3 PWM ~2.5 kHz on PD2. (Tach period uses TIM4 g_ms — TIM2 was
+       rejecting every edge when CNTR stayed flat, so 46914 stayed 0.) */
     BIT_SET(PD_DDR, 1u << 2);
     BIT_SET(PD_CR1, 1u << 2);
     BIT_SET(PD_ODR, 1u << 2);
@@ -1870,18 +1864,18 @@ static void fan_init(void)
     TIM3_EGR = TIM3_EGR_UG;
 
     /* PE2 tach input via IC4. True open-drain: no internal pull-up;
-       board has 10 kΩ to +5 V. Poll-only — do not enable Port-E EXTI
-       (FW 301–302 EXTI flooded and killed UART RX / display mux). */
+       board has 10 kΩ to +5 V. Poll-only — no Port-E EXTI. */
     BIT_CLR(PE_DDR, 1u << 2);
-    BIT_CLR(PE_CR1, 1u << 2);   /* floating input; external pull-up */
-    BIT_CLR(PE_CR2, 1u << 2);   /* no PE2 interrupt */
+    BIT_CLR(PE_CR1, 1u << 2);
+    BIT_CLR(PE_CR2, 1u << 2);
     EXTI_CR2 = (unsigned char)(EXTI_CR2 & 0xFCu);
 
-    g_tach_period = 0u;
-    g_tach_half_dt = 0u;
+    g_tach_period_ms = 0u;
+    g_tach_half_ms = 0u;
     g_tach_have_half = 0u;
-    g_tach_last_cnt = tim2_cnt();
-    g_tach_lvl = (unsigned char)((PE_IDR >> 2) & 1u);
+    g_tach_last_ms = g_ms;
+    g_pe2_live = (unsigned char)(((PE_IDR & 0x04u) != 0u) ? 1u : 0u);
+    g_tach_lvl = g_pe2_live;
     g_tach_edge_ms = g_ms;
     g_tach_edges = 0u;
     g_tach_ready = 1u;
@@ -1895,34 +1889,32 @@ static void fan_init(void)
     fan_apply_mode();
 }
 
-/* IC4 pulls PE2 low when the tach LED is on. Poll catches either edge;
-   two consecutive half-periods make one full period (polarity-agnostic).
-   Must sample faster than the tach period (~5 ms at 200 Hz). */
+/* Any PE2 level change: count it, pair half-periods in milliseconds
+   (polarity-agnostic). g_ms comes from proven TIM4. */
 static void tach_on_pe2_level(unsigned char lvl)
 {
-    unsigned int now;
-    unsigned int dt;
+    unsigned int now_ms;
+    unsigned int dt_ms;
 
     if (lvl == g_tach_lvl) {
         return;
     }
     g_tach_lvl = lvl;
-    now = tim2_cnt();
-    dt = (unsigned int)(now - g_tach_last_cnt);
-    g_tach_last_cnt = now;
-    if (dt < 40u) {
-        return; /* bounce (~0.5 ms at TIM2 ~86.4 kHz) */
+    if (g_tach_edges < 65535u) {
+        g_tach_edges++;
     }
-    /* Seeing edges keeps E0 from firing even before a full period pairs. */
-    g_tach_edge_ms = g_ms;
+    now_ms = g_ms;
+    dt_ms = (unsigned int)(now_ms - g_tach_last_ms);
+    g_tach_last_ms = now_ms;
+    g_tach_edge_ms = now_ms;
+    if (dt_ms == 0u) {
+        return; /* sub-ms bounce */
+    }
     if (g_tach_have_half != 0u) {
-        g_tach_period = (unsigned int)(g_tach_half_dt + dt);
+        g_tach_period_ms = (unsigned int)(g_tach_half_ms + dt_ms);
         g_tach_have_half = 0u;
-        if (g_tach_edges < 65535u) {
-            g_tach_edges++;
-        }
     } else {
-        g_tach_half_dt = dt;
+        g_tach_half_ms = dt_ms;
         g_tach_have_half = 1u;
     }
 }
@@ -1943,12 +1935,12 @@ static void fan_loop(void)
     }
     g_fan_last_ms = now;
 
-    per = g_tach_period;
+    per = g_tach_period_ms;
     age = (unsigned int)(now - g_tach_edge_ms);
     if (age < FAN_E0_MS) {
         if (per != 0u) {
-            /* f_clk≈86400; Hz*10 = 864000/per */
-            hz_x10 = (unsigned int)(864000UL / (unsigned long)per);
+            /* period_ms → Hz×10 = 10000 / period_ms (5 ms → 2000) */
+            hz_x10 = (unsigned int)(10000u / per);
             if (hz_x10 > 20000u) {
                 hz_x10 = 20000u;
             }
