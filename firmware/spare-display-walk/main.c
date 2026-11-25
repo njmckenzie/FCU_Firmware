@@ -1,28 +1,23 @@
-/* Spare-board display multiplex blast (probe-off test).
+/* Spare-board display multiplex — match original duty cycle.
 
-   Nate: long holds with OD data stayed dark; scope on a select
-   briefly lit a digit. This build matches the original refresh
-   style and removes OD rise-time from the path for one test:
+   Nate scoped select high ~91% on our prior build vs ~67% on a
+   working board (active-low → ~33% low per digit = one of three
+   equal slots). The PE1 pull-up settle was spending milliseconds
+   with all selects off and starving the on-time.
 
-     1. Continuous multiplex forever: every ~2 ms slot re-shift
-        0xFF, then enable one select (digit1 → LED → digit2).
-     2. LSB-first bit order (bit 0 clocked first → ends in Q7).
-        For 0xFF order does not change the pattern; the flip is
-        here so a later walk is not stuck on one convention.
-     3. PE1: STM8S105 PE1 is silicon true open-drain — it cannot
-        push high even if CR1=1. This build still sets CR1=1 as a
-        documented TEST attempt, but highs always come from the
-        ~19.5 k board pull-up. For 0xFF we release PE1 once, wait
-        for the pull-up, then clock eight times so every sample
-        sees a settled high.
+   Target (AGENT_CONTEXT): 6 ms cycle, three 2 ms slots in order
+   digit1 → LED group → digit2. Shift during blanking (selects
+   high) so each select is low ~2 ms of ~6 ms (~33% low / ~67% high).
 
-   SWIM: after flash/verify always
-     stm8flash -c stlinkv2 -p 'stm8s105?6' -R
+   Pattern: 0xFF every slot (all '164 outputs high).
+   Bit order: LSB first (bit 0 → Q7). Irrelevant for 0xFF.
+   PE1: true open-drain; release once, short settle, eight clocks.
+   PE1 CR1=1 is a no-op electrically on this silicon (still OD).
 
-   Prefer Korad 12 V on EC6+ (0.3 A limit) if ST-LINK +5 V alone
-   cannot supply the LED current.
+   SWIM: stm8flash … -w … && … -v … && … -R
 
-   Clock: HSI 16 MHz. Busy-wait timing.
+   Prefer Korad 12 V on EC6+ if ST-LINK +5 V is weak for LEDs.
+   Clock: HSI 16 MHz. TIM4 times the 2 ms slot on-time.
 */
 
 #include "stm8s105.h"
@@ -32,9 +27,6 @@
 #define SLOT_LED_GROUP 1
 #define SLOT_DIGIT_2   2
 #define SLOT_COUNT     3
-
-/* Original display: 2 ms per slot, 6 ms full cycle. */
-#define SLOT_MS 2u
 
 #define BIT_SET(reg, mask) \
     ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
@@ -53,39 +45,23 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
-/*
-   TEST ONLY: ask CR1 for push-pull. On STM8S105 PE1 the pad is
-   still true open-drain; highs need the board pull-up. Leave 0
-   in production-facing code.
-*/
-#define PE1_PUSHPULL_TEST 1
-
-/* Extra settle after releasing PE1 so the 19.5 k pull-up can rise
-   through the CN1 cable before any rising clock (~0.5 ms @ 16 MHz). */
-#define PE1_RISE_SPINS 8000u
-
-static void wait_ms(unsigned int ms)
-{
-    while (ms != 0u) {
-        volatile unsigned int spins;
-
-        spins = 2000u;
-        while (spins != 0u) {
-            spins--;
-        }
-        ms--;
-    }
-}
-
+/* Short edge gap (~1–2 µs at 16 MHz). Original burst ~1.6 µs. */
 static void pause_edges(void)
 {
     volatile unsigned char spins;
 
-    spins = 16;
+    spins = 8;
     while (spins != 0u) {
         spins--;
     }
 }
+
+/*
+   PE1 pull-up settle inside blanking only. Keep this short so the
+   select on-time stays ~2 ms of a ~6 ms cycle. ~200 spins ≈ tens
+   of µs at 16 MHz — enough for 19.5 k through the cable, not ms.
+*/
+#define PE1_RISE_SPINS 200u
 
 static void pe1_release_and_settle(void)
 {
@@ -98,16 +74,6 @@ static void pe1_release_and_settle(void)
     }
 }
 
-static void pe1_data(unsigned char one)
-{
-    if (one != 0u) {
-        pe1_release_and_settle();
-    } else {
-        BIT_CLR(PE_ODR, 1u << 1);
-        pause_edges();
-    }
-}
-
 static void clock_one_bit(void)
 {
     pause_edges();
@@ -117,43 +83,22 @@ static void clock_one_bit(void)
     pause_edges();
 }
 
-/*
-   LSB-first: bit 0 sent first → ends in Q7; bit 7 last → Q0.
-   0xFF fast path: release once, settle, eight clocks (all 1s).
-*/
-static void shift_pattern_lsb_first(unsigned char pattern)
+/* 0xFF: release once, settle, eight rising clocks. Selects must
+   already be off (blanking). Burst stays well under 100 µs. */
+static void shift_all_ones(void)
 {
     unsigned char i;
-    unsigned char mask;
 
     BIT_CLR(PD_ODR, 1u << 0);
-
-    if (pattern == 0xFFu) {
-        pe1_release_and_settle();
-        for (i = 0u; i < 8u; i++) {
-            clock_one_bit();
-        }
-        return;
-    }
-
-    mask = 0x01u;
+    pe1_release_and_settle();
     for (i = 0u; i < 8u; i++) {
-        pe1_data((pattern & mask) != 0u ? 1u : 0u);
         clock_one_bit();
-        mask = (unsigned char)(mask << 1);
     }
 }
 
 static void selects_off(void)
 {
-    BIT_SET(PG_CR1, 1u << 0);
-    BIT_SET(PG_CR2, 1u << 0);
-    BIT_SET(PG_DDR, 1u << 0);
     BIT_SET(PG_ODR, 1u << 0);
-
-    BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
-    BIT_SET(PC_CR2, (1u << 6) | (1u << 7));
-    BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
 }
 
@@ -168,13 +113,38 @@ static void select_slot(unsigned char slot)
     }
 }
 
-/* One multiplex slot: selects off → shift → one select on → dwell. */
-static void mux_slot(unsigned char pattern, unsigned char slot)
+/*
+   TIM4: fMASTER 16 MHz, PSCR=7 → /128 → 125 kHz (8 µs/tick).
+   ARR=249 → 250 ticks = 2.000 ms. One UIF per select on-time.
+*/
+static void timer_slot_start(void)
 {
-    selects_off();
-    shift_pattern_lsb_first(pattern);
-    select_slot(slot);
-    wait_ms(SLOT_MS);
+    CLK_PCKENR1 = 0xFF;
+    TIM4_CR1 = 0x00;
+    TIM4_PSCR = 7;
+    TIM4_ARR = (unsigned char)(250u - 1u);
+    TIM4_CNTR = 0x00;
+    TIM4_EGR = TIM4_EGR_UG;
+    TIM4_SR = 0x00;
+    TIM4_CR1 = TIM4_CR1_CEN;
+}
+
+/* Start a fresh 2 ms slot period (blanking + on-time share it). */
+static void slot_period_begin(void)
+{
+    TIM4_CR1 = 0x00;
+    TIM4_CNTR = 0x00;
+    TIM4_SR = 0x00;
+    TIM4_EGR = TIM4_EGR_UG;
+    TIM4_SR = 0x00;
+    TIM4_CR1 = TIM4_CR1_CEN;
+}
+
+static void slot_period_end(void)
+{
+    while ((TIM4_SR & TIM4_SR_UIF) == 0u) {
+    }
+    TIM4_SR = 0x00;
 }
 
 static void outputs_safe(void)
@@ -209,15 +179,9 @@ static void outputs_safe(void)
     BIT_SET(PD_CR2, 1u << 0);
     BIT_SET(PD_DDR, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7));
 
-    /* PE1: TEST push-pull, else true open-drain released. */
     BIT_SET(PE_ODR, 1u << 1);
-#if PE1_PUSHPULL_TEST
-    BIT_SET(PE_CR1, 1u << 1);
-    BIT_SET(PE_CR2, 1u << 1);
-#else
     BIT_CLR(PE_CR1, 1u << 1);
     BIT_CLR(PE_CR2, 1u << 1);
-#endif
     BIT_SET(PE_DDR, 1u << 1);
 
     BIT_SET(PG_ODR, 1u << 0);
@@ -282,16 +246,22 @@ void main(void)
 
     outputs_safe();
     clock_hsi_16mhz();
+    timer_slot_start();
 
     heartbeat = 0u;
     for (;;) {
-        /* Forever: refresh 0xFF every slot like the original UX. */
         for (slot = 0u; slot < SLOT_COUNT; slot++) {
-            mux_slot(0xFFu, slot);
+            /* Each slot is exactly 2 ms: short blanking+shift, then
+               select low for the rest → ~33% low / ~67% high. */
+            slot_period_begin();
+            selects_off();
+            shift_all_ones();
+            select_slot(slot);
+            slot_period_end();
         }
-        /* PB7 toggles about every 0.5 s (250 cycles × 6 ms). */
+        /* PB7 ~1 Hz: 83 × 6 ms ≈ 0.5 s per edge. */
         heartbeat++;
-        if (heartbeat >= 250u) {
+        if (heartbeat >= 83u) {
             heartbeat = 0u;
             if ((PB_ODR & (1u << 7)) != 0u) {
                 BIT_CLR(PB_ODR, 1u << 7);
