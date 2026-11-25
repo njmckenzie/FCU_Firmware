@@ -25,24 +25,20 @@ Building this folder does not write the chip. Flash only with Nate’s OK on whi
 
 Selects are never left stuck high while a lamp should be on: blank → shift → one select low → blank again.
 
-## How to log Q0–Q7
+## Measured map (Light Test.mp4, Nate approved)
 
-Watch the display. Fill this table once through a full cycle (after the long dark):
+Filled into `display_map.h`. Raw walk log:
 
 ```
-Q0   digit 1:          LED group:          digit 2:
-Q1   digit 1:          LED group:          digit 2:
-Q2   digit 1:          LED group:          digit 2:
-Q3   digit 1:          LED group:          digit 2:
-Q4   digit 1:          LED group:          digit 2:
-Q5   digit 1:          LED group:          digit 2:
-Q6   digit 1:          LED group:          digit 2:
-Q7   digit 1:          LED group:          digit 2:
+Q0   digit 1: a        LED group: LED1+LED4     digit 2: a
+Q1   digit 1: b        LED group: LED2+LED5     digit 2: b
+Q2   digit 1: c        LED group: LED3+LED6     digit 2: c
+Q3   digit 1: d        LED group: LED7+LED9     digit 2: d
+Q4   digit 1: e        LED group: LED7          digit 2: e
+Q5   digit 1: f        LED group: LED6          digit 2: f
+Q6   digit 1: g        LED group: LED5          digit 2: g
+Q7   digit 1: dp       LED group: LED4          digit 2: c (not dp)
 ```
-
-On a digit, write the segment letter (`a`–`g`), `dp`, or `nothing`.
-
-On the LED group, write the number printed on the display board: LED1, LED2, LED3, LED4, LED5, LED6, LED7, or LED9 — or `nothing`.
 
 Segment letters on a digit:
 
@@ -54,9 +50,9 @@ e   c
   d   dp
 ```
 
-Then put the Q numbers into the defines in `display_map.h`. Leave anything unseen as `0xFF`.
-
 LED1–LED3 and LED7 are blue. LED4–LED6 are white speed lamps. LED9 is red heat.
+
+LED defines use the alone-lit Q (LED4=Q7, LED5=Q6, LED6=Q5, LED7=Q4). Q0–Q3 also co-lit those partners with LED1/2/3/9.
 
 ## Flash (spare board, after OK)
 
