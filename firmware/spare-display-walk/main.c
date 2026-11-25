@@ -32,6 +32,14 @@
 
    '164: first bit clocked ends in Q7, last bit ends in Q0.
    For 0xFF every bit is 1, so shift order does not matter.
+
+   PE1 is true open-drain with only a ~19.5 k pull-up on the
+   display board. A microsecond pause is not enough for that
+   line to rise through the CN1 cable before the clock edge, so
+   a fast 0xFF shift can clock in zeros and leave every lamp
+   dark while the selects still look fine. This build holds
+   data and clock for hundreds of ms so a meter can see them
+   and the pull-up has time to rise.
 */
 
 #include "stm8s105.h"
@@ -59,18 +67,32 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
-/* A few microseconds at 16 MHz HSI. Keeps '164 edges apart. */
-static void pause_edges(void)
+/*
+   Busy-wait about 1 ms at 16 MHz HSI. Not scope-calibrated.
+   Declared early so the slow '164 shift can call it.
+*/
+static void wait_ms(unsigned int ms)
 {
-    volatile unsigned char spins;
+    while (ms != 0u) {
+        volatile unsigned int spins;
 
-    spins = 8;
-    while (spins != 0u) {
-        spins--;
+        spins = 2000u;
+        while (spins != 0u) {
+            spins--;
+        }
+        ms--;
     }
 }
 
-/* Bit 7 first → Q7, bit 0 last → Q0. */
+/* How long each '164 data level and clock phase is held.
+   Long enough for a DMM to show CN8 pin 2 / pin 3 moving, and
+   for the 19.5 k PE1 pull-up to finish rising before the clock. */
+#define SHIFT_PHASE_MS 200u
+
+/* Bit 7 first → Q7, bit 0 last → Q0.
+   PE1: ODR=1 releases (pull-up = 1); ODR=0 pulls low. Never
+   push-pull high (CR1 stays 0 on this true open-drain pin).
+   PD0: rising edge samples data. Clock idles low between bits. */
 static void shift_pattern(unsigned char pattern)
 {
     unsigned char mask;
@@ -78,17 +100,16 @@ static void shift_pattern(unsigned char pattern)
     BIT_CLR(PD_ODR, 1u << 0);
     for (mask = 0x80u; mask != 0u; mask >>= 1) {
         if ((pattern & mask) != 0u) {
-            /* Release PE1 (true open-drain). Board pull-up = 1. */
             BIT_SET(PE_ODR, 1u << 1);
         } else {
-            /* Pull PE1 low. Never drive high through the pin. */
             BIT_CLR(PE_ODR, 1u << 1);
         }
-        pause_edges();
+        /* Data setup (and OD rise) before the rising clock. */
+        wait_ms(SHIFT_PHASE_MS);
         BIT_SET(PD_ODR, 1u << 0);
-        pause_edges();
+        wait_ms(SHIFT_PHASE_MS);
         BIT_CLR(PD_ODR, 1u << 0);
-        pause_edges();
+        wait_ms(SHIFT_PHASE_MS);
     }
 }
 
@@ -212,24 +233,6 @@ static void clock_hsi_16mhz(void)
     CLK_PCKENR1 = 0xFF;
 }
 
-/*
-   Busy-wait about 1 ms at 16 MHz HSI. Not scope-calibrated.
-   Inner count ~2000 × a few cycles ≈ 1 ms. Good enough for a
-   ~1 Hz heartbeat and a visible lamp dwell.
-*/
-static void wait_ms(unsigned int ms)
-{
-    while (ms != 0u) {
-        volatile unsigned int spins;
-
-        spins = 2000u;
-        while (spins != 0u) {
-            spins--;
-        }
-        ms--;
-    }
-}
-
 static void pb7_toggle(void)
 {
     if ((PB_ODR & (1u << 7)) != 0u) {
@@ -254,22 +257,27 @@ void main(void)
     BIT_CLR(PB_ODR, 1u << 7);
 
     for (;;) {
-        /* Load all '164 outputs high, then enable one select.
-           Expect a full digit or the whole LED group lit. */
+        /*
+           Slow-shift 0xFF (all Q high). During the shift, meter
+           CN8 pin 2 (data) stuck high via pull-up and pin 3
+           (clock) pulsing low→high→low eight times.
+           Then leave Q high and cycle selects so a full digit
+           or LED group should light.
+        */
+        selects_off();
+        shift_pattern(0xFFu);
+
         for (slot = 0; slot < SLOT_COUNT; slot++) {
-            selects_off();
-            shift_pattern(0xFFu);
             select_slot(slot);
-            /* Half second high / half second accounted by next
-               toggle → about 1 Hz on PB7 across the cycle. */
             pb7_toggle();
-            wait_ms(500);
+            wait_ms(1000);
         }
 
-        /* Dark gap: all selects off, PB7 toggles again. */
+        /* Dark: shift zeros, all selects off. Pin 2 should go
+           low for each bit; pin 3 still pulses eight times. */
         selects_off();
         shift_pattern(0x00u);
         pb7_toggle();
-        wait_ms(500);
+        wait_ms(1000);
     }
 }
