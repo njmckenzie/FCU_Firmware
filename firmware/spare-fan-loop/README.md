@@ -9,7 +9,7 @@ Extends settings + Modbus writes (FW 205) with:
 - Fan button (PC1) cycles ultra-low → low → medium → high → auto
 - Power button (PE5) toggles on/off on the main screen
 
-FW **46901 = 302** (301 used rising-edge-only; 302 = falling-edge + 1 ms poll backup). Bench tach: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue; Korad 12 V on EC6+ only.
+FW **46901 = 303** — tach is **poll-only** (no Port-E EXTI; 301–302 EXTI starved Modbus RX / mux). Bench tach: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue; Korad 12 V on EC6+ only.
 
 ## Modbus (fan)
 
@@ -27,7 +27,7 @@ Slave = parameter 14 (default **15**), 9600 8N1.
 | 46912 | PWM duty tenths % |
 | 46913 | Tach Hz × 10 |
 | 46914 | Accepted tach falling-edge count |
-| 46901 | Firmware version (302) |
+| 46901 | Firmware version (303) |
 
 ```
 mbpoll -a 15 -b 9600 -t 4:int -r 28301 /dev/ttyUSB0 1

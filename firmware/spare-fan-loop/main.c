@@ -3,7 +3,8 @@
    Keeps proven path: display mux, Modbus RX IRQ + HSE 9600, EEPROM
    settings, menu. Adds:
      TIM3 CH1 PWM on PD2 (active low) → IC3 → fan Vsp
-     PE2 tach via IC4 (Port E EXTI, ignore PE1 edges)
+     PE2 tach via IC4 — poll-only (no Port-E EXTI; EXTI starved
+       UART RX / mux on FW 301–302)
      TIM2 free-run period capture; rpm = tach_Hz × 5
      PI duty loop every 100 ms; no tach 3 s → E0, PWM off
 
@@ -17,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       302u   /* 3.02 — tach falling-edge + 1 ms poll */
+#define FW_VERSION       303u   /* 3.03 — tach poll-only; Modbus RX IRQ safe */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -159,6 +160,7 @@ static void fan_apply_mode(void);
 static void fan_set_duty(unsigned int duty_t);
 static void fan_loop(void);
 static void tach_on_pe2_level(unsigned char lvl);
+static void tach_poll(void);
 
 /* Editable panel params (numbers shown on digits). */
 static const unsigned char MENU_PARAMS[] = {
@@ -221,10 +223,14 @@ static void tick_service(void)
         g_ms++;
         /* Gap timing only — never send Modbus reply from inside a mux hold. */
         mb_tick_1ms();
-        /* Backup tach sample if Port-E EXTI misses an edge (sim windows). */
-        if (g_tach_ready != 0u) {
-            tach_on_pe2_level((unsigned char)((PE_IDR >> 2) & 1u));
-        }
+        tach_poll();
+    }
+}
+
+static void tach_poll(void)
+{
+    if (g_tach_ready != 0u) {
+        tach_on_pe2_level((unsigned char)((PE_IDR >> 2) & 1u));
     }
 }
 
@@ -236,6 +242,7 @@ static void wait_1ms(void)
     tick_service();
     while ((unsigned int)(g_ms - start) < 1u) {
         tick_service();
+        tach_poll(); /* finer than 1 ms while mux is holding a slot */
     }
 }
 
@@ -1849,11 +1856,12 @@ static void fan_init(void)
     TIM3_EGR = TIM3_EGR_UG;
 
     /* PE2 tach input via IC4. True open-drain: no internal pull-up;
-       board has 10 kΩ to +5 V. EXTI falling only — LED on → PE2 low. */
+       board has 10 kΩ to +5 V. Poll-only — do not enable Port-E EXTI
+       (FW 301–302 EXTI flooded and killed UART RX / display mux). */
     BIT_CLR(PE_DDR, 1u << 2);
     BIT_CLR(PE_CR1, 1u << 2);   /* floating input; external pull-up */
-    BIT_SET(PE_CR2, 1u << 2);   /* enable PE2 interrupt */
-    EXTI_CR2 = (unsigned char)((EXTI_CR2 & 0xFCu) | 0x00u); /* Port E falling */
+    BIT_CLR(PE_CR2, 1u << 2);   /* no PE2 interrupt */
+    EXTI_CR2 = (unsigned char)(EXTI_CR2 & 0xFCu);
 
     g_tach_period = 0u;
     g_tach_last_cnt = tim2_cnt();
@@ -1872,7 +1880,7 @@ static void fan_init(void)
 }
 
 /* IC4 transistor pulls PE2 low when the tach LED is on. Stamp the period
-   on falling edges. Also called from the 1 ms tick as an EXTI backup. */
+   on falling edges. Called from the 1 ms tick and the main loop. */
 static void tach_on_pe2_level(unsigned char lvl)
 {
     unsigned int now;
@@ -1896,11 +1904,6 @@ static void tach_on_pe2_level(unsigned char lvl)
     if (g_tach_edges < 65535u) {
         g_tach_edges++;
     }
-}
-
-void porte_isr(void) __interrupt(PORTE_IRQ)
-{
-    tach_on_pe2_level((unsigned char)((PE_IDR >> 2) & 1u));
 }
 
 static void fan_loop(void)
@@ -2306,6 +2309,7 @@ void main(void)
         g_ms_accum = (unsigned int)(g_ms_accum + 6u);
         since_sample = (unsigned int)(since_sample + 6u);
         buttons_task();
+        tach_poll();
         fan_loop();
 
         if (since_sample >= SAMPLE_EVERY_MS) {
