@@ -1,40 +1,28 @@
-# Spare-board sensor → display (build step 2)
+# Spare-board solid 8+DP (static select hold)
 
-Reads the room and coil NTC thermistors and shows temperature on the
-two-digit display. Uses the measured Light Test segment map.
+Diagnostic: both digits solid **8** with **DP**, using the proven
+static-0xFF display drive (not the fast mux that went all-dark).
 
-**Spare board only.** Leave the fan-coil unit board alone. No unlock.
+**Spare board only.** No unlock.
 
 ## Power / ST-LINK (required)
 
-1. Korad **12.0 V** on **EC6 +** (UTC7805 input). Korad negative on **PROG1 GND**. Current limit ~0.3 A.
-2. ST-LINK: **SWIM / GND / RST only**. **PROG1 +5 V DISCONNECTED** (do not feed 5 V from the ST-LINK while Korad is on).
-3. After any flash: **verify**, then `stm8flash … -R` so SWIM does not leave the MCU halted.
+1. Korad **12.0 V** on **EC6 +**. Korad negative on **PROG1 GND**. Limit ~0.3 A.
+2. ST-LINK: **SWIM / GND / RST only**. **PROG1 +5 V DISCONNECTED**.
+3. After flash: **verify**, then `stm8flash … -R`.
 
 ## What the program does
 
-1. Safe-off: valve, fan PWM, unused relays held off.
-2. ADC1 averages **16** samples on **PB2 / AIN2** (room, TEMP1 pins 3–4) and **PB3 / AIN3** (coil, TEMP1 pins 1–2).
-3. Converts counts → tenths °F with the manual resistance chart (`therm_table.h`). Pull-ups: room **5.1 kΩ**, coil **4.7 kΩ** (`#define`s — regenerate the table if you change them).
-4. Display multiplex (digit 1 → LED group → digit 2) with PE1 open-drain settle, blank-then-select.
-5. Shows **rounded whole °F** (0–99). Alternates **room** (LED1 blue) and **coil** (LED9 red) every ~3 s. **Fan** button toggles immediately.
-6. Open/short (outside chart): **P4** room, **P5** coil.
+1. Safe-off outputs; HSI 16 MHz.
+2. `selects_off` (PG0 / PC6 / PC7 HIGH).
+3. Shift **0xFF** MSB-first with PE1 open-drain settle (5 ms/phase).
+4. Assert **both digit selects LOW**:
+   - **PG0** / CN8 pin 4 = digit 1
+   - **PC7** / CN8 pin 5 = digit 2
+   - **PC6** / CN8 pin 6 = LED group stays HIGH (off)
+5. Hold ~2 s, re-assert selects, repeat. **PB7** blinks at startup and toggles during hold (MCU alive).
 
-**Current flash (`DIAG_SOLID_8=1`):** both digits forced to solid **8** (a–g) **with both DPs on** (Q7 set). Room/coil LED markers still alternate. Set `DIAG_SOLID_8` to `0` in `main.c` to restore normal glyphs after Nate reports any missing segments.
-
-## Easy `#define`s (unmeasured / tweakable)
-
-In `main.c`:
-
-| Define | Meaning |
-|--------|---------|
-| `ROOM_PULLUP_KOHM_X10` / `COIL_PULLUP_KOHM_X10` | Divider pull-ups (must match `therm_table.h`) |
-| `ADC_AVG_SAMPLES` | Samples per reading (default 16) |
-| `VIEW_HOLD_MS` | Auto-swap interval |
-| `SHIFT_SETTLE_SPINS` | PE1 OD settle before clock edges |
-| `ADC_CH_ROOM` / `ADC_CH_COIL` | ADC channels |
-
-Segment Q map: `display_map.h` (Light Test). Digit-2 Q7 is segment **c**, not dp.
+Pattern `0xFF` = a–g + dp on the Light Test map (Q0=a … Q7=dp).
 
 ## Build and flash
 
@@ -44,15 +32,7 @@ make clean && make
 make flash
 ```
 
-Regenerate the lookup table after changing pull-ups:
+## Nate should see
 
-```bash
-make table
-```
-
-## Bench checks for Nate
-
-1. Sensors unplugged → expect **P4** / **P5** as the view alternates.
-2. Plug room thermistor on **TEMP1 pins 3–4** → room view tracks ambient; warm the probe by hand and watch it rise.
-3. Plug coil on **TEMP1 pins 1–2** → coil view moves independently.
-4. Spot-check against a reference thermometer when convenient.
+1. Both digits lit as full **8** with decimal points.
+2. If still all-dark: meter **CN8 pin 4** and **pin 5** — must sit **LOW** during hold; pin 6 HIGH. Korad current should rise above idle.

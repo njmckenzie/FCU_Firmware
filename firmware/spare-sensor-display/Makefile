@@ -6,16 +6,13 @@ STM8FLASH ?= stm8flash
 PART ?= stm8s105?6
 CFLAGS = -mstm8 --out-fmt-ihx --stack-loc 0x07ff
 
-.PHONY: all clean flash table
+.PHONY: all clean flash
 
 all: build/main.ihx
 
-build/main.ihx: main.c stm8s105.h display_map.h therm_table.h
+build/main.ihx: main.c stm8s105.h display_map.h
 	mkdir -p build
 	$(SDCC) $(CFLAGS) -o build/main.ihx main.c
-
-table:
-	python3 ../../tools/gen_therm_table.py
 
 # Write, verify, then MUST reset. Verify alone leaves CPU halted.
 flash: build/main.ihx
