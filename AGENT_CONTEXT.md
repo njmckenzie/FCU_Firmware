@@ -24,7 +24,11 @@ Write replacement firmware for the control board of a **Chiltrix CXI hydronic fa
 
 It has no compressor; the heat pump is separate.
 
-**Why replace the firmware:**
+**Project motivation:**
+- Build **FCU Tamer** advanced control logic into the core unit (PID fan, humidity / dehumidify, finer temperature control, Modbus-tunable settings) instead of living only in an external controller.
+- Improve **Modbus responsiveness** by talking to the FCU board directly and **eliminating daisy-chained Modbus** hops that add latency and failure points.
+
+**Why replace the firmware (capability list):**
 - On/off and heat/cool will be controlled over Modbus. The original used dry contacts for these, which will no longer be used.
 - Measure temperature to 0.1° instead of whole degrees.
 - Replace the original on/off valve control with PID control of the fan speed.
@@ -35,6 +39,28 @@ It has no compressor; the heat pump is separate.
 - The chip's read protection (ROP) is set, so a read returns all zeros.
 - Unlocking the chip erases it.
 - **All development is done on a second, spare board.** The board in the unit keeps the original firmware as a fallback until the new firmware is proven.
+
+---
+
+## Status (spare board, Nov 2026)
+
+Where the bench work stands. Details live under `firmware/` READMEs and Project `docs/segment-finder-map.md`.
+
+**Proven on the spare:**
+- STM8S105 + **SDCC** + **stm8flash** (ST-LINK V2) on KubClaude.
+- Display path: 74HC164 with PE1 true open-drain settle; mux **digit 1 → LED → digit 2** with **TIM4 2 ms** slot holds (UG only at timer init — no per-slot UG).
+- **Digit 2 (PC7) = left**; **Digit 1 (PG0) = right**.
+- Segment / LED map from segment-finder walk (after one M = active-low): digits share Q0=g … Q5=dp … Q7=c; **LED9 heat = Q3**, **LED7 cool = Q4**; LED1+2+3 share Q5. (No LED8.)
+- `firmware/spare-display-walk` — button-stepped segment finder.
+- `firmware/spare-count-test` — 0–99 count (~1 s/step); even = heat + DP on digit 1; odd = cool + DP on digit 2.
+- `firmware/spare-sensor-display` — room (PB2) / coil (PB3) °F on the digits; room↔coil alternate; Fan toggles; on **main** (PR #20).
+
+**Still ahead:** fan closed-loop / PWM, valve, Modbus, DHT22, full control logic (sections 5–8).
+
+**Safety (do not skip):**
+- Unlock and flash **only with Nate’s explicit OK**, and only on the named board (spare until he says otherwise). Unlock erases the chip.
+- Bench power: Korad **12 V / ~0.3 A on EC6+**. ST-LINK **SWIM / GND / RST only** — **do not** run Korad + ST-LINK **PROG1 +5 V** together.
+- After every flash: write, verify, then `stm8flash … -R` so SWIM does not leave the MCU halted.
 
 ---
 
@@ -73,7 +99,7 @@ It has no compressor; the heat pump is separate.
 - **Programmer:** ST-LINK V2 and stm8flash, built from source on Kubuntu (machine "KubClaude"). It works: options and flash were read, and came back all zeros because of read protection.
 - **PROG1 header pinout:** RST / GND / SWIM / +5V.
 - **First flash:** unlock the chip with `stm8flash -c stlinkv2 -p <part> -u`, using the same part name that worked for the earlier read (likely `stm8s105?6`). **This erases the original firmware.** Spare board only, and confirm with Nate before running it.
-- **Compiler:** SDCC. Not yet installed: `sudo apt install sdcc` on Linux, or the SDCC Windows installer.
+- **Compiler:** **SDCC** (installed on KubClaude). Flash with `stm8flash -c stlinkv2 -p 'stm8s105?6'`.
 
 ---
 
