@@ -6,6 +6,9 @@
    Alternates room ↔ coil every few seconds; Fan button forces a switch.
    LED1 = room view, LED9 = coil view. Faults: P4 room, P5 coil.
 
+   DIAG_SOLID_8: both digits forced to "8" (a–g on) with both DPs on so
+   Nate can list any missing segments. Room/coil LED swap still runs.
+
    Drive lessons from the display-walk / blank-idle work:
      - PE1 true open-drain with settle before each rising clock
      - blank (all selects high) before shifting and before each select
@@ -43,6 +46,10 @@
 /* PE1 open-drain settle. Walk used 5 ms for debug; normal mux needs
    µs. Tunable — raise if digits look scrambled. */
 #define SHIFT_SETTLE_SPINS  80u
+
+/* 1 = both digits solid "8" (a–g) + both DPs; room/coil LEDs still
+   alternate. Set 0 to restore normal °F / P4 / P5 glyphs. */
+#define DIAG_SOLID_8  1
 
 /* Fault display: ADC outside the chart range (open / short). */
 #define FAULT_NONE  0
@@ -88,10 +95,12 @@ static const unsigned char DIGIT_FONT[10] = {
     /* 9 */ (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_F | SEG_G)
 };
 
-/* P = a b e f g; blank; dash = g */
+/* P = a b e f g; blank; dash = g; solid 8 = a–g; 8+dp includes Q7 */
 #define FONT_P     (unsigned char)(SEG_A | SEG_B | SEG_E | SEG_F | SEG_G)
 #define FONT_BLANK 0u
 #define FONT_DASH  (unsigned char)(SEG_G)
+#define FONT_8     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F | SEG_G)
+#define FONT_8_DP  (unsigned char)(FONT_8 | SEG_DP)
 
 /* Live display patterns (updated after each ADC pass). */
 static unsigned char g_pat_d1;
@@ -402,54 +411,68 @@ static unsigned char digit_pattern(unsigned char d)
 /* Build g_pat_* from the active view. Rounded whole °F, 0–99. */
 static void refresh_patterns(void)
 {
-    int tf;
-    unsigned char fault;
-    unsigned char whole;
-    unsigned char d1;
-    unsigned char d2;
-
     if (g_view == VIEW_ROOM) {
-        tf = g_room_tf;
-        fault = g_fault_room;
         /* LED1 blue alone-Q; co-lit LED4 is OK for a view marker. */
         g_pat_led = (unsigned char)(1u << LED1_BLUE_Q);
     } else {
-        tf = g_coil_tf;
-        fault = g_fault_coil;
         g_pat_led = (unsigned char)(1u << LED9_RED_HEAT_Q);
     }
 
-    if (fault != 0u) {
-        g_pat_d1 = FONT_P;
-        g_pat_d2 = digit_pattern(fault);
-        return;
-    }
-
-    if (tf < 0) {
-        /* Below 0 °F: show dashes (2-digit limit). */
-        g_pat_d1 = FONT_DASH;
-        g_pat_d2 = FONT_DASH;
-        return;
-    }
-
-    /* Round half-up: 724 tenths → 72 °F, 725 → 73 °F. */
+#if DIAG_SOLID_8
+    /* Diagnostic: both digits full "8" + DP bit (Q7). Digit-1 Q7 is
+       dp; digit-2 Q7 is measured as c (already in FONT_8) — still set
+       so Nate can compare both sides. LEDs still mark room/coil. */
+    g_pat_d1 = FONT_8_DP;
+    g_pat_d2 = FONT_8_DP;
+#else
     {
-        int rounded;
+        int tf;
+        unsigned char fault;
+        unsigned char whole;
+        unsigned char d1;
+        unsigned char d2;
 
-        rounded = (tf + 5) / 10;
-        if (rounded > 99) {
+        if (g_view == VIEW_ROOM) {
+            tf = g_room_tf;
+            fault = g_fault_room;
+        } else {
+            tf = g_coil_tf;
+            fault = g_fault_coil;
+        }
+
+        if (fault != 0u) {
+            g_pat_d1 = FONT_P;
+            g_pat_d2 = digit_pattern(fault);
+            return;
+        }
+
+        if (tf < 0) {
+            /* Below 0 °F: show dashes (2-digit limit). */
             g_pat_d1 = FONT_DASH;
             g_pat_d2 = FONT_DASH;
             return;
         }
-        whole = (unsigned char)rounded;
-    }
 
-    d1 = (unsigned char)(whole / 10u);
-    d2 = (unsigned char)(whole % 10u);
-    /* Digit-2 Q7 is segment c (not dp) — never OR SEG_DP into d2. */
-    g_pat_d1 = (d1 == 0u) ? FONT_BLANK : digit_pattern(d1);
-    g_pat_d2 = digit_pattern(d2);
+        /* Round half-up: 724 tenths → 72 °F, 725 → 73 °F. */
+        {
+            int rounded;
+
+            rounded = (tf + 5) / 10;
+            if (rounded > 99) {
+                g_pat_d1 = FONT_DASH;
+                g_pat_d2 = FONT_DASH;
+                return;
+            }
+            whole = (unsigned char)rounded;
+        }
+
+        d1 = (unsigned char)(whole / 10u);
+        d2 = (unsigned char)(whole % 10u);
+        /* Digit-2 Q7 is segment c (not dp) — never OR SEG_DP into d2. */
+        g_pat_d1 = (d1 == 0u) ? FONT_BLANK : digit_pattern(d1);
+        g_pat_d2 = digit_pattern(d2);
+    }
+#endif
 }
 
 static void set_view(unsigned char view)

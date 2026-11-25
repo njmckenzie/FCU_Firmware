@@ -20,6 +20,8 @@ two-digit display. Uses the measured Light Test segment map.
 5. Shows **rounded whole °F** (0–99). Alternates **room** (LED1 blue) and **coil** (LED9 red) every ~3 s. **Fan** button toggles immediately.
 6. Open/short (outside chart): **P4** room, **P5** coil.
 
+**Current flash (`DIAG_SOLID_8=1`):** both digits forced to solid **8** (a–g) **with both DPs on** (Q7 set). Room/coil LED markers still alternate. Set `DIAG_SOLID_8` to `0` in `main.c` to restore normal glyphs after Nate reports any missing segments.
+
 ## Easy `#define`s (unmeasured / tweakable)
 
 In `main.c`:
