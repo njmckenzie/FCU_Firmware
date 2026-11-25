@@ -1,23 +1,23 @@
-/* Spare-board display multiplex — match original duty cycle.
+/* Spare-board display multiplex — selects must actually go low.
 
-   Nate scoped select high ~91% on our prior build vs ~67% on a
-   working board (active-low → ~33% low per digit = one of three
-   equal slots). The PE1 pull-up settle was spending milliseconds
-   with all selects off and starving the on-time.
+   Bug in the prior TIM4 slot code: slot_period_begin() wrote
+   TIM4_EGR UG every slot (sets UIF) and/or left the prescaler at
+   /1 so the 2 ms period expired during blanking. slot_period_end()
+   then returned immediately and CN8 pin 4 looked HIGH 100%.
 
-   Target (AGENT_CONTEXT): 6 ms cycle, three 2 ms slots in order
-   digit1 → LED group → digit2. Shift during blanking (selects
-   high) so each select is low ~2 ms of ~6 ms (~33% low / ~67% high).
+   Fix: assert the select LOW first, then hold ~2 ms while it stays
+   low. Blanking+shift happen before that, short. Expected duty on
+   each select ≈ 67% high / 33% low over a ~6 ms cycle.
 
-   Pattern: 0xFF every slot (all '164 outputs high).
-   Bit order: LSB first (bit 0 → Q7). Irrelevant for 0xFF.
-   PE1: true open-drain; release once, short settle, eight clocks.
-   PE1 CR1=1 is a no-op electrically on this silicon (still OD).
+   Order each slot:
+     1. selects_off (all high)
+     2. shift 0xFF into the '164 (blanking, <<100 µs)
+     3. select_slot — that pin goes LOW (active)
+     4. wait ~2 ms with that pin held low
+   digit1 → LED → digit2, forever.
 
-   SWIM: stm8flash … -w … && … -v … && … -R
-
-   Prefer Korad 12 V on EC6+ if ST-LINK +5 V is weak for LEDs.
-   Clock: HSI 16 MHz. TIM4 times the 2 ms slot on-time.
+   SWIM: stm8flash -w && -v && -R
+   Clock: HSI 16 MHz.
 */
 
 #include "stm8s105.h"
@@ -45,7 +45,6 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
-/* Short edge gap (~1–2 µs at 16 MHz). Original burst ~1.6 µs. */
 static void pause_edges(void)
 {
     volatile unsigned char spins;
@@ -56,11 +55,7 @@ static void pause_edges(void)
     }
 }
 
-/*
-   PE1 pull-up settle inside blanking only. Keep this short so the
-   select on-time stays ~2 ms of a ~6 ms cycle. ~200 spins ≈ tens
-   of µs at 16 MHz — enough for 19.5 k through the cable, not ms.
-*/
+/* Short OD rise inside blanking only (tens of µs, not ms). */
 #define PE1_RISE_SPINS 200u
 
 static void pe1_release_and_settle(void)
@@ -83,8 +78,6 @@ static void clock_one_bit(void)
     pause_edges();
 }
 
-/* 0xFF: release once, settle, eight rising clocks. Selects must
-   already be off (blanking). Burst stays well under 100 µs. */
 static void shift_all_ones(void)
 {
     unsigned char i;
@@ -98,51 +91,62 @@ static void shift_all_ones(void)
 
 static void selects_off(void)
 {
+    BIT_SET(PG_CR1, 1u << 0);
+    BIT_SET(PG_DDR, 1u << 0);
     BIT_SET(PG_ODR, 1u << 0);
+
+    BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
+    BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
 }
 
+/* Drive exactly one select LOW. Re-assert DDR/CR1 so the pin is
+   a strong push-pull low for the whole on-time. */
 static void select_slot(unsigned char slot)
 {
+    selects_off();
     if (slot == SLOT_DIGIT_1) {
-        BIT_CLR(PG_ODR, 1u << 0);
+        BIT_SET(PG_CR1, 1u << 0);
+        BIT_SET(PG_DDR, 1u << 0);
+        BIT_CLR(PG_ODR, 1u << 0); /* CN8 pin 4 low */
     } else if (slot == SLOT_LED_GROUP) {
-        BIT_CLR(PC_ODR, 1u << 6);
+        BIT_SET(PC_CR1, 1u << 6);
+        BIT_SET(PC_DDR, 1u << 6);
+        BIT_CLR(PC_ODR, 1u << 6); /* CN8 pin 6 low */
     } else {
-        BIT_CLR(PC_ODR, 1u << 7);
+        BIT_SET(PC_CR1, 1u << 7);
+        BIT_SET(PC_DDR, 1u << 7);
+        BIT_CLR(PC_ODR, 1u << 7); /* CN8 pin 5 low */
     }
 }
 
 /*
-   TIM4: fMASTER 16 MHz, PSCR=7 → /128 → 125 kHz (8 µs/tick).
-   ARR=249 → 250 ticks = 2.000 ms. One UIF per select on-time.
+   Hold ~2 ms while the selected pin stays low.
+   TIM4: 16 MHz, PSCR=/128 (loaded once), ARR=249 → 2.000 ms/UIF.
+   Do NOT write TIM4_EGR UG here — UG sets UIF and made the old
+   wait return immediately (select low for µs → scope shows 100% high).
 */
-static void timer_slot_start(void)
+static void timer_init_2ms(void)
 {
     CLK_PCKENR1 = 0xFF;
     TIM4_CR1 = 0x00;
     TIM4_PSCR = 7;
     TIM4_ARR = (unsigned char)(250u - 1u);
     TIM4_CNTR = 0x00;
+    /* One UG so PSCR/ARR take effect; then clear the UIF it sets. */
     TIM4_EGR = TIM4_EGR_UG;
     TIM4_SR = 0x00;
     TIM4_CR1 = TIM4_CR1_CEN;
 }
 
-/* Start a fresh 2 ms slot period (blanking + on-time share it). */
-static void slot_period_begin(void)
+static void hold_select_low_2ms(void)
 {
-    TIM4_CR1 = 0x00;
+    /* Reset count without UG. Clear any stale UIF, then wait one
+       overflow with the select already driven low. */
     TIM4_CNTR = 0x00;
     TIM4_SR = 0x00;
-    TIM4_EGR = TIM4_EGR_UG;
-    TIM4_SR = 0x00;
-    TIM4_CR1 = TIM4_CR1_CEN;
-}
-
-static void slot_period_end(void)
-{
     while ((TIM4_SR & TIM4_SR_UIF) == 0u) {
+        /* Select ODR bits stay low for this entire wait. */
     }
     TIM4_SR = 0x00;
 }
@@ -246,20 +250,18 @@ void main(void)
 
     outputs_safe();
     clock_hsi_16mhz();
-    timer_slot_start();
+    timer_init_2ms();
 
     heartbeat = 0u;
     for (;;) {
         for (slot = 0u; slot < SLOT_COUNT; slot++) {
-            /* Each slot is exactly 2 ms: short blanking+shift, then
-               select low for the rest → ~33% low / ~67% high. */
-            slot_period_begin();
+            /* Blanking: all selects HIGH, load '164. */
             selects_off();
             shift_all_ones();
+            /* Active: one select LOW, then hold 2 ms while low. */
             select_slot(slot);
-            slot_period_end();
+            hold_select_low_2ms();
         }
-        /* PB7 ~1 Hz: 83 × 6 ms ≈ 0.5 s per edge. */
         heartbeat++;
         if (heartbeat >= 83u) {
             heartbeat = 0u;
