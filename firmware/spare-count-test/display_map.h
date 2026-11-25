@@ -5,9 +5,12 @@
    LEDs: Q0=LED4 Q1=LED5 Q2=LED6 Q3=LED9(heat) Q4=LED7(cool)
          Q5=LED1+2+3  Q6/Q7 unused
 
-   Working single-bit polarity was active-low (post–one-M on the
-   finder). Count glyphs OR SEG_* bits for “on”, then invert the
-   byte before shift when SEGMENT_ACTIVE_LOW is 1.
+   Physical: PC7 “digit 2” = LEFT (tens), PG0 “digit 1” = RIGHT (ones).
+
+   Working polarity: SEGMENT_ACTIVE_LOW — OR SEG_* “on” bits, invert
+   before '164 shift.
+
+   Mux: TIM4 2 ms select hold (OEM slot); short OD settle in blanking.
 */
 
 #ifndef DISPLAY_MAP_H
@@ -15,16 +18,9 @@
 
 #define SEG_UNKNOWN 0xFF
 
-/* Invert glyph bits before '164 shift (matches finder after one M). */
 #define SEGMENT_ACTIVE_LOW 1
 
-/* Hold one select after each proven OD settle shift. */
-#define SLOT_HOLD_MS 20
-
-/* Count update period. */
-#define COUNT_PERIOD_MS 1000u
-
-/* ---- Digit segments (digit 1 and digit 2) ---- */
+/* ---- Digit segments (both selects) ---- */
 #define SEG_A_Q  2
 #define SEG_B_Q  3
 #define SEG_C_Q  7
@@ -43,12 +39,12 @@
 #define SEG_G  (1u << SEG_G_Q)  /* 0x01 */
 #define SEG_DP (1u << SEG_DP_Q) /* 0x20 */
 
-/* ---- LED group (corrected: Q3 = LED9 heat, not LED8) ---- */
+/* ---- LED group ---- */
 #define LED4_WHITE_Q    0
 #define LED5_WHITE_Q    1
 #define LED6_WHITE_Q    2
-#define LED9_RED_HEAT_Q 3 /* heat — was mislabeled LED8 in first walk */
-#define LED7_BLUE_Q     4 /* cool */
+#define LED9_RED_HEAT_Q 3
+#define LED7_BLUE_Q     4
 #define LED1_BLUE_Q     5
 #define LED2_BLUE_Q     5
 #define LED3_BLUE_Q     5
