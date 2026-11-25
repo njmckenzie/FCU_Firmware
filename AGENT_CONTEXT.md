@@ -27,6 +27,8 @@ It has no compressor; the heat pump is separate.
 **Project motivation:**
 - Build **FCU Tamer** advanced control logic into the core unit (PID fan, humidity / dehumidify, finer temperature control, Modbus-tunable settings) instead of living only in an external controller.
 - Improve **Modbus responsiveness** by talking to the FCU board directly and **eliminating daisy-chained Modbus** hops that add latency and failure points.
+- Have the FCU display panel show the real room temp, not spoofed temp.
+- Add ability to make future enhancements
 
 **Why replace the firmware (capability list):**
 - On/off and heat/cool will be controlled over Modbus. The original used dry contacts for these, which will no longer be used.
