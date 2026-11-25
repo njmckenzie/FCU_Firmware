@@ -40,6 +40,8 @@ Drive path (proven solid-0xFF / sensor-display path — **no TIM4**):
 
 Debounce is ~20 ms on press edges. Power and Fan are unused.
 
+**Default polarity:** active-low (`SEGMENT_ACTIVE_LOW`), matching Nate’s working map after one M on the first flash. M still toggles.
+
 ## Beeps (PE6)
 
 Buzzer polarity is not confirmed on the board; firmware drives **PE6 high = on**. If the beeps are silent, try the opposite later.
@@ -51,20 +53,26 @@ Buzzer polarity is not confirmed on the board; firmware drives **PE6 high = on**
 
 Polarity toggle re-announces with the short Q-count beeps only (no long beep).
 
-## Measured map (Light Test.mp4, Nate approved)
+## Measured map (segment finder, 2026-11-25)
 
-Filled into `display_map.h`. Raw walk log:
+Nate pressed **M once** (active-low), then walked all 24 steps. Filled into `display_map.h`. Details: `SEGMENT_MAP.md`.
+
+**Digits (both the same):**
 
 ```
-Q0   digit 1: a        LED group: LED1+LED4     digit 2: a
-Q1   digit 1: b        LED group: LED2+LED5     digit 2: b
-Q2   digit 1: c        LED group: LED3+LED6     digit 2: c
-Q3   digit 1: d        LED group: LED7+LED9     digit 2: d
-Q4   digit 1: e        LED group: LED7          digit 2: e
-Q5   digit 1: f        LED group: LED6          digit 2: f
-Q6   digit 1: g        LED group: LED5          digit 2: g
-Q7   digit 1: dp       LED group: LED4          digit 2: c (not dp)
+Q0=g  Q1=f  Q2=a  Q3=b  Q4=d  Q5=dp  Q6=e  Q7=c
 ```
+
+Bit masks: `SEG_A=0x04` `SEG_B=0x08` `SEG_C=0x80` `SEG_D=0x10` `SEG_E=0x40` `SEG_F=0x02` `SEG_G=0x01` `SEG_DP=0x20`
+
+**LED group:**
+
+```
+Q0=LED4  Q1=LED5  Q2=LED6  Q3=LED8  Q4=LED7
+Q5=LED1+LED2+LED3  Q6=(none)  Q7=(none)
+```
+
+LED9 (red heat) not confirmed vs Nate’s LED8 on Q3.
 
 ## Flash (spare board, after OK)
 
