@@ -14,8 +14,10 @@
      3. Pull that slot's select low.
    The '164 samples data on the clock's rising edge.
 
-   Crystal: 11.0592 MHz. Safe levels are driven before the crystal
-   is started, and again they are the levels a reset must reach.
+   Clock: prefer the 11.0592 MHz crystal. If it never becomes
+   ready, fall back to the 16 MHz HSI so the walk still runs.
+   Safe levels are driven before the clock switch, and again
+   they are the levels a reset must reach.
 */
 
 #include "stm8s105.h"
@@ -178,40 +180,78 @@ unsigned char __sdcc_external_startup(void)
     return 0;
 }
 
+/* 1 if the CPU is on the crystal, 0 if it fell back to HSI. */
+static unsigned char clock_is_hse;
+
+/* Bound the HSE wait. Reset leaves HSI/8 (~2 MHz) running, so
+   this spin is tens to hundreds of milliseconds — longer than a
+   healthy crystal needs, short enough that a dead crystal does
+   not hang the board forever. */
+#define HSE_WAIT_SPINS 200000UL
+
 static void clock_to_crystal(void)
 {
-    /* Enable the crystal first, while the CPU is still on the
-       internal clock. Switch only after the crystal is ready.
-       If it never starts, this waits here. The outputs are already
-       in the off levels from outputs_safe(). */
+    unsigned long spins;
+    unsigned char hse_ready;
+
+    /* Outputs are already in the off levels from outputs_safe().
+       Enable the crystal while the CPU is still on HSI. Switch
+       only after HSERDY. If that never happens, stay on HSI. */
+    clock_is_hse = 0;
     CLK_ECKR = (unsigned char)(CLK_ECKR | CLK_ECKR_HSEEN);
-    while ((CLK_ECKR & CLK_ECKR_HSERDY) == 0u) {
-    }
-    CLK_SWR = CLK_SOURCE_HSE;
-    CLK_SWCR = (unsigned char)(CLK_SWCR | CLK_SWCR_SWEN);
-    while (CLK_CMSR != CLK_SOURCE_HSE) {
+
+    hse_ready = 0;
+    for (spins = 0UL; spins < HSE_WAIT_SPINS; spins++) {
+        if ((CLK_ECKR & CLK_ECKR_HSERDY) != 0u) {
+            hse_ready = 1;
+            break;
+        }
     }
 
-    /* CPU divider stays /1. The reset value also divides the
-       internal oscillator by 8. That divider does not apply to
-       the crystal. Writing 0 makes the register match the clock
-       we are actually using: 11.0592 MHz. */
-    CLK_CKDIVR = 0x00;
+    if (hse_ready != 0u) {
+        CLK_SWR = CLK_SOURCE_HSE;
+        CLK_SWCR = (unsigned char)(CLK_SWCR | CLK_SWCR_SWEN);
+        for (spins = 0UL; spins < HSE_WAIT_SPINS; spins++) {
+            if (CLK_CMSR == CLK_SOURCE_HSE) {
+                clock_is_hse = 1;
+                break;
+            }
+        }
+    }
+
+    if (clock_is_hse != 0u) {
+        /* Crystal undivided: 11.0592 MHz. The reset HSIDIV does
+           not apply to HSE. */
+        CLK_CKDIVR = 0x00;
+    } else {
+        /* Abort any pending switch. Keep HSI. Clear HSEEN.
+           HSIDIV /1 and CPUDIV /1 → 16 MHz. */
+        CLK_SWCR = 0x00;
+        CLK_SWR = CLK_SOURCE_HSI;
+        CLK_ECKR = (unsigned char)(CLK_ECKR & (unsigned char)~CLK_ECKR_HSEEN);
+        /* HSI is already running from reset; keep it enabled. */
+        CLK_ICKR = (unsigned char)(CLK_ICKR | CLK_ICKR_HSIEN);
+        CLK_CKDIVR = 0x00;
+    }
+
     CLK_SWCR = (unsigned char)(CLK_SWCR & (unsigned char)~CLK_SWCR_SWIF);
 }
 
 /* TIM4 has no output pin, so the dwell timer cannot wiggle a ULN
    or fan pin. PD3 is TIM2's channel, which is why TIM2 is not used.
 
-   fMASTER is 11059200 Hz. Prescaler 128 gives 86400 Hz.
-   86 counts is 86/86400 s = 0.995370 ms. That is the closest
-   this 8-bit timer can come to 1 ms. SLOT_DWELL_MS of 1000 is
-   therefore about 0.995 s, not a measured one-second mark. */
+   Prescaler 128. On HSE (11.0592 MHz) 86 counts ≈ 0.995 ms.
+   On HSI (16 MHz) 125 counts = 1.000 ms. SLOT_DWELL_MS of 1000
+   is therefore about one second on either clock. */
 static void timer_start(void)
 {
     TIM4_CR1 = 0x00;
     TIM4_PSCR = 7;
-    TIM4_ARR = (unsigned char)(86u - 1u);
+    if (clock_is_hse != 0u) {
+        TIM4_ARR = (unsigned char)(86u - 1u);
+    } else {
+        TIM4_ARR = (unsigned char)(125u - 1u);
+    }
     TIM4_CNTR = 0x00;
     TIM4_EGR = TIM4_EGR_UG;
     TIM4_SR = 0x00;
