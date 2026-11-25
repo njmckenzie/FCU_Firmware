@@ -1,23 +1,29 @@
-/* Spare-board display walk.
+/* Spare-board display blast + heartbeat.
 
-   Lights one 74HC164 output at a time, on one display slot at a
-   time, so the segment map can be written down by watching.
-   No continuity tracing. Does not program the chip.
+   Bench diagnostic after a blank display with the segment walk.
+   Goals:
+     1. Toggle PB7 (package pin 14) at about 1 Hz so a meter or
+        scope can prove the MCU is running.
+     2. Shift 0xFF into the 74HC164 and pull each select LOW in
+        turn so every segment/LED that is wired should light.
 
-   Order, after a dark pause: Q0 on digit 1, Q0 on the LED group,
-   Q0 on digit 2, then the same three slots for Q1, through Q7.
-   Each lit step holds for SLOT_DWELL_MS (about one second).
+   Clock: HSI only at 16 MHz. The crystal is not used, so a dead
+   HSE cannot hang or confuse timing.
 
-   The '164 has no latch. Every step does this:
-     1. All three selects high (off).
-     2. Shift eight bits, one of them set.
-     3. Pull that slot's select low.
-   The '164 samples data on the clock's rising edge.
+   Timing uses a CPU busy-wait, not TIM4, so a stopped timer
+   cannot freeze the loop in the dark.
 
-   Clock: prefer the 11.0592 MHz crystal. If it never becomes
-   ready, fall back to the 16 MHz HSI so the walk still runs.
-   Safe levels are driven before the clock switch, and again
-   they are the levels a reset must reach.
+   Pin setup (checked against STM8S105 + AGENT_CONTEXT):
+     PE1 pin 35  '164 data   true open-drain: DDR=1, CR1=0,
+                 ODR=0 pulls low, ODR=1 releases (board pull-up)
+     PD0 pin 37  '164 clock  push-pull, idle low, rising edge
+     PG0 pin 32  digit 1 select     active low, push-pull
+     PC6 pin 30  LED-group select   active low, push-pull
+     PC7 pin 31  digit 2 select     active low, push-pull
+     PB7 pin 14  debug heartbeat    push-pull
+
+   '164: first bit clocked ends in Q7, last bit ends in Q0.
+   For 0xFF every bit is 1, so shift order does not matter.
 */
 
 #include "stm8s105.h"
@@ -27,11 +33,7 @@
 #define SLOT_LED_GROUP 1
 #define SLOT_DIGIT_2   2
 #define SLOT_COUNT     3
-#define Q_COUNT        8
 
-/* Output latch, then push-pull or open-drain, then direction.
-   The latch is set first so the pin does not glitch when it
-   becomes an output. */
 #define BIT_SET(reg, mask) \
     ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
 #define BIT_CLR(reg, mask) \
@@ -49,26 +51,18 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
-/* A few microseconds at 11.0592 MHz. The '164 only needs tens of
-   nanoseconds. This just keeps the edges apart on the CN1 cable.
-   The original burst was about 1.6 us. This pause was not measured
-   on this board. */
+/* A few microseconds at 16 MHz HSI. Keeps '164 edges apart. */
 static void pause_edges(void)
 {
     volatile unsigned char spins;
 
-    spins = 4;
+    spins = 8;
     while (spins != 0u) {
         spins--;
     }
 }
 
-/* Bit 0 of pattern is Q0 and bit 7 is Q7.
-   The '164 shifts toward Q7: the first bit clocked ends in Q7,
-   and the last bit clocked ends in Q0. Send bit 7 first.
-
-   Q0 (pattern 0x01) goes out as 0,0,0,0,0,0,0,1.
-   Q3 (pattern 0x08) goes out as 0,0,0,0,1,0,0,0. */
+/* Bit 7 first → Q7, bit 0 last → Q0. */
 static void shift_pattern(unsigned char pattern)
 {
     unsigned char mask;
@@ -76,8 +70,10 @@ static void shift_pattern(unsigned char pattern)
     BIT_CLR(PD_ODR, 1u << 0);
     for (mask = 0x80u; mask != 0u; mask >>= 1) {
         if ((pattern & mask) != 0u) {
+            /* Release PE1 (true open-drain). Board pull-up = 1. */
             BIT_SET(PE_ODR, 1u << 1);
         } else {
+            /* Pull PE1 low. Never drive high through the pin. */
             BIT_CLR(PE_ODR, 1u << 1);
         }
         pause_edges();
@@ -94,10 +90,9 @@ static void selects_off(void)
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
 }
 
-static void show_output(unsigned char q, unsigned char slot)
+static void select_slot(unsigned char slot)
 {
     selects_off();
-    shift_pattern((unsigned char)(1u << q));
     if (slot == SLOT_DIGIT_1) {
         BIT_CLR(PG_ODR, 1u << 0);
     } else if (slot == SLOT_LED_GROUP) {
@@ -107,15 +102,7 @@ static void show_output(unsigned char q, unsigned char slot)
     }
 }
 
-/* Off levels, before any clock starts.
-   ULN2003A: a high on its input turns the relay on, so off is low.
-   Fan PWM on PD2 is active low, so off is a steady high.
-   Selects are active low, so off is high.
-   PE1 is a true open-drain pin. Releasing it (latch high, no
-   pull-up in the chip) lets the 19.5 k pull-up on the display
-   board make the data 1.
-
-   PD1 is SWIM (PROG1). Its reset pull-up is left alone. */
+/* Off / safe levels, then display + debug pins as outputs. */
 static void outputs_safe(void)
 {
     I2C_CR1 = 0x00;
@@ -128,167 +115,118 @@ static void outputs_safe(void)
     TIM3_CR1 = 0x00;
     TIM3_CCER1 = 0x00;
 
-    /* PA4 pin 9: ULN IN2, RLY3, CN5. Off. PA6 pin 11: ULN IN1,
-       RLY2, CN3. Off. PA1 and PA2 stay the crystal pins. */
     BIT_CLR(PA_ODR, (1u << 4) | (1u << 6));
     BIT_SET(PA_CR1, (1u << 4) | (1u << 6));
     BIT_SET(PA_DDR, (1u << 4) | (1u << 6));
 
-    /* PB4 pin 17: ULN IN3, RLY1, water valve. Off.
-       PB1 pin 20: ULN spare, CN7. Off.
-       PB0, PB2, PB3, PB5, PB6, PB7 stay inputs. */
-    BIT_CLR(PB_ODR, (1u << 1) | (1u << 4));
-    BIT_SET(PB_CR1, (1u << 1) | (1u << 4));
-    BIT_SET(PB_DDR, (1u << 1) | (1u << 4));
+    /* PB7 pin 14: debug heartbeat, start low.
+       PB4 / PB1: ULN off. */
+    BIT_CLR(PB_ODR, (1u << 1) | (1u << 4) | (1u << 7));
+    BIT_SET(PB_CR1, (1u << 1) | (1u << 4) | (1u << 7));
+    BIT_SET(PB_DDR, (1u << 1) | (1u << 4) | (1u << 7));
 
-    /* PC6 pin 30: LED-group select, off (high).
-       PC7 pin 31: digit 2 select, off (high).
-       The button pins stay inputs. */
+    /* PC6 / PC7: selects off (high), push-pull. */
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
     BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
     BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
 
-    /* PD0 pin 37: '164 clock, idle low.
-       PD2 pin 39: fan PWM, held high (off). Not a pulse.
-       PD3 pin 40 and PD7 pin 44: ULN spares, CN7, off.
-       PD4 pin 41: RS-485 transmit enable, low (not transmitting).
-       PD1 (SWIM) is not included. */
+    /* PD0: '164 clock push-pull idle low.
+       PD2: fan PWM held high (off). */
     BIT_CLR(PD_ODR, (1u << 0) | (1u << 3) | (1u << 4) | (1u << 7));
     BIT_SET(PD_ODR, 1u << 2);
     BIT_SET(PD_CR1, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7));
     BIT_SET(PD_DDR, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7));
 
-    /* PE1 pin 35: '164 data, true open-drain, released.
-       PE6 (buzzer) is left as an input. Its on-level is not known. */
+    /* PE1: true open-drain data. CR1 cleared (not push-pull).
+       ODR high = released. I2C left off above. */
     BIT_SET(PE_ODR, 1u << 1);
     BIT_CLR(PE_CR1, 1u << 1);
     BIT_SET(PE_DDR, 1u << 1);
 
-    /* PG0 pin 32: digit 1 select, off (high).
-       PG1 pin 33: ULN spare, CN7, off. */
+    /* PG0: digit 1 select off (high), push-pull. */
     BIT_SET(PG_ODR, 1u << 0);
     BIT_CLR(PG_ODR, 1u << 1);
     BIT_SET(PG_CR1, (1u << 0) | (1u << 1));
     BIT_SET(PG_DDR, (1u << 0) | (1u << 1));
 }
 
-/* Runs from the reset startup, before main(). Return 0 so the
-   normal (empty) data setup still runs. */
 unsigned char __sdcc_external_startup(void)
 {
     outputs_safe();
     return 0;
 }
 
-/* 1 if the CPU is on the crystal, 0 if it fell back to HSI. */
-static unsigned char clock_is_hse;
-
-/* Bound the HSE wait. Reset leaves HSI/8 (~2 MHz) running, so
-   this spin is tens to hundreds of milliseconds — longer than a
-   healthy crystal needs, short enough that a dead crystal does
-   not hang the board forever. */
-#define HSE_WAIT_SPINS 200000UL
-
-static void clock_to_crystal(void)
+/* Stay on HSI at 16 MHz. Do not touch HSE. */
+static void clock_hsi_16mhz(void)
 {
-    unsigned long spins;
-    unsigned char hse_ready;
-
-    /* Outputs are already in the off levels from outputs_safe().
-       Enable the crystal while the CPU is still on HSI. Switch
-       only after HSERDY. If that never happens, stay on HSI. */
-    clock_is_hse = 0;
-    CLK_ECKR = (unsigned char)(CLK_ECKR | CLK_ECKR_HSEEN);
-
-    hse_ready = 0;
-    for (spins = 0UL; spins < HSE_WAIT_SPINS; spins++) {
-        if ((CLK_ECKR & CLK_ECKR_HSERDY) != 0u) {
-            hse_ready = 1;
-            break;
-        }
-    }
-
-    if (hse_ready != 0u) {
-        CLK_SWR = CLK_SOURCE_HSE;
-        CLK_SWCR = (unsigned char)(CLK_SWCR | CLK_SWCR_SWEN);
-        for (spins = 0UL; spins < HSE_WAIT_SPINS; spins++) {
-            if (CLK_CMSR == CLK_SOURCE_HSE) {
-                clock_is_hse = 1;
-                break;
-            }
-        }
-    }
-
-    if (clock_is_hse != 0u) {
-        /* Crystal undivided: 11.0592 MHz. The reset HSIDIV does
-           not apply to HSE. */
-        CLK_CKDIVR = 0x00;
-    } else {
-        /* Abort any pending switch. Keep HSI. Clear HSEEN.
-           HSIDIV /1 and CPUDIV /1 → 16 MHz. */
-        CLK_SWCR = 0x00;
-        CLK_SWR = CLK_SOURCE_HSI;
-        CLK_ECKR = (unsigned char)(CLK_ECKR & (unsigned char)~CLK_ECKR_HSEEN);
-        /* HSI is already running from reset; keep it enabled. */
-        CLK_ICKR = (unsigned char)(CLK_ICKR | CLK_ICKR_HSIEN);
-        CLK_CKDIVR = 0x00;
-    }
-
-    CLK_SWCR = (unsigned char)(CLK_SWCR & (unsigned char)~CLK_SWCR_SWIF);
+    CLK_ECKR = (unsigned char)(CLK_ECKR & (unsigned char)~CLK_ECKR_HSEEN);
+    CLK_SWCR = 0x00;
+    CLK_SWR = CLK_SOURCE_HSI;
+    CLK_ICKR = (unsigned char)(CLK_ICKR | CLK_ICKR_HSIEN);
+    /* HSIDIV /1, CPUDIV /1 → 16 MHz. */
+    CLK_CKDIVR = 0x00;
+    /* Keep peripheral clocks on (TIM4 bit included; unused here). */
+    CLK_PCKENR1 = 0xFF;
 }
 
-/* TIM4 has no output pin, so the dwell timer cannot wiggle a ULN
-   or fan pin. PD3 is TIM2's channel, which is why TIM2 is not used.
-
-   Prescaler 128. On HSE (11.0592 MHz) 86 counts ≈ 0.995 ms.
-   On HSI (16 MHz) 125 counts = 1.000 ms. SLOT_DWELL_MS of 1000
-   is therefore about one second on either clock. */
-static void timer_start(void)
-{
-    TIM4_CR1 = 0x00;
-    TIM4_PSCR = 7;
-    if (clock_is_hse != 0u) {
-        TIM4_ARR = (unsigned char)(86u - 1u);
-    } else {
-        TIM4_ARR = (unsigned char)(125u - 1u);
-    }
-    TIM4_CNTR = 0x00;
-    TIM4_EGR = TIM4_EGR_UG;
-    TIM4_SR = 0x00;
-    TIM4_CR1 = TIM4_CR1_CEN;
-}
-
+/*
+   Busy-wait about 1 ms at 16 MHz HSI. Not scope-calibrated.
+   Inner count ~2000 × a few cycles ≈ 1 ms. Good enough for a
+   ~1 Hz heartbeat and a visible lamp dwell.
+*/
 static void wait_ms(unsigned int ms)
 {
-    TIM4_SR = 0x00;
     while (ms != 0u) {
-        while ((TIM4_SR & TIM4_SR_UIF) == 0u) {
+        volatile unsigned int spins;
+
+        spins = 2000u;
+        while (spins != 0u) {
+            spins--;
         }
-        TIM4_SR = 0x00;
         ms--;
+    }
+}
+
+static void pb7_toggle(void)
+{
+    if ((PB_ODR & (1u << 7)) != 0u) {
+        BIT_CLR(PB_ODR, 1u << 7);
+    } else {
+        BIT_SET(PB_ODR, 1u << 7);
     }
 }
 
 void main(void)
 {
-    unsigned char q;
     unsigned char slot;
 
     (void)sizeof(map_q_check);
 
     outputs_safe();
-    clock_to_crystal();
-    timer_start();
+    clock_hsi_16mhz();
+
+    /* Immediate proof-of-life edge before the long loop. */
+    BIT_SET(PB_ODR, 1u << 7);
+    wait_ms(10);
+    BIT_CLR(PB_ODR, 1u << 7);
 
     for (;;) {
-        selects_off();
-        shift_pattern(0);
-        wait_ms(CYCLE_GAP_MS);
-        for (q = 0; q < Q_COUNT; q++) {
-            for (slot = 0; slot < SLOT_COUNT; slot++) {
-                show_output(q, slot);
-                wait_ms(SLOT_DWELL_MS);
-            }
+        /* Load all '164 outputs high, then enable one select.
+           Expect a full digit or the whole LED group lit. */
+        for (slot = 0; slot < SLOT_COUNT; slot++) {
+            selects_off();
+            shift_pattern(0xFFu);
+            select_slot(slot);
+            /* Half second high / half second accounted by next
+               toggle → about 1 Hz on PB7 across the cycle. */
+            pb7_toggle();
+            wait_ms(500);
         }
+
+        /* Dark gap: all selects off, PB7 toggles again. */
+        selects_off();
+        shift_pattern(0x00u);
+        pb7_toggle();
+        wait_ms(500);
     }
 }
