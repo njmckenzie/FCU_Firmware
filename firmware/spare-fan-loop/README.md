@@ -9,7 +9,7 @@ Extends settings + Modbus writes with:
 - Fan button (PC1) cycles ultra-low → low → medium → high → auto
 - Power button (PE5) toggles on/off on the main screen
 
-FW **46901 = 306** (305 tach OK on bench; 306 fixes 46914 saturating into the illegal-address sentinel). **46911** = live PE2. Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue.
+FW **46901 = 307** — Modbus uses a reg-miss flag (no 0xFFFF data sentinel). **46911** = live PE2 / pin 34. Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue.
 
 ## Modbus — tach / E0 / rpm (FC03 **or** FC04)
 
@@ -24,7 +24,7 @@ Debug regs are implemented as **input** registers and also mirrored on **holding
 | 46804 | Measured rpm (= Hz × 5) |
 | 46808 | E0 fan feedback fault |
 | 46815 | Target rpm |
-| 46901 | Firmware version (**306**) |
+| 46901 | Firmware version (**307**) |
 | 46911 | Live PE2 (pin 34) level (0/1) |
 | 46912 | PWM duty tenths % |
 | 46913 | Tach Hz × 10 (199 Hz → ~2000) |
