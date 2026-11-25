@@ -1,29 +1,28 @@
-/* Spare-board display blast + heartbeat.
+/* Spare-board display multiplex blast (probe-off test).
 
-   Bench note: Nate saw CN8 pin 4 fluctuate with no lamps, but a
-   scope on pin 4 made a digit light for ~1 s. Probe loading was
-   changing settle/crosstalk. This build:
-     - drives selects as strong push-pull (CR1 + CR2)
-     - settles long after the '164 shift before enabling a select
-     - leaves PE1 released (pull-up high) while a select is on, so
-       a spurious clock still shifts in 1s
-     - holds each select low for several seconds with 0xFF loaded
+   Nate: long holds with OD data stayed dark; scope on a select
+   briefly lit a digit. This build matches the original refresh
+   style and removes OD rise-time from the path for one test:
+
+     1. Continuous multiplex forever: every ~2 ms slot re-shift
+        0xFF, then enable one select (digit1 → LED → digit2).
+     2. LSB-first bit order (bit 0 clocked first → ends in Q7).
+        For 0xFF order does not change the pattern; the flip is
+        here so a later walk is not stuck on one convention.
+     3. PE1: STM8S105 PE1 is silicon true open-drain — it cannot
+        push high even if CR1=1. This build still sets CR1=1 as a
+        documented TEST attempt, but highs always come from the
+        ~19.5 k board pull-up. For 0xFF we release PE1 once, wait
+        for the pull-up, then clock eight times so every sample
+        sees a settled high.
 
    SWIM: after flash/verify always
      stm8flash -c stlinkv2 -p 'stm8s105?6' -R
 
-   Clock: HSI 16 MHz only. Busy-wait timing (no TIM4).
+   Prefer Korad 12 V on EC6+ (0.3 A limit) if ST-LINK +5 V alone
+   cannot supply the LED current.
 
-   Pins:
-     PE1 pin 35  '164 data   true OD: DDR=1 CR1=0;
-                 ODR=0 low, ODR=1 release (19.5 k pull-up)
-     PD0 pin 37  '164 clock  push-pull, idle low, rising sample
-     PG0 pin 32  digit 1 select     active low push-pull
-     PC6 pin 30  LED-group select   active low push-pull
-     PC7 pin 31  digit 2 select     active low push-pull
-     PB7 pin 14  debug heartbeat    push-pull
-
-   '164: MSB (bit 7) is clocked first and ends in Q7.
+   Clock: HSI 16 MHz. Busy-wait timing.
 */
 
 #include "stm8s105.h"
@@ -33,6 +32,9 @@
 #define SLOT_LED_GROUP 1
 #define SLOT_DIGIT_2   2
 #define SLOT_COUNT     3
+
+/* Original display: 2 ms per slot, 6 ms full cycle. */
+#define SLOT_MS 2u
 
 #define BIT_SET(reg, mask) \
     ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
@@ -51,6 +53,17 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
+/*
+   TEST ONLY: ask CR1 for push-pull. On STM8S105 PE1 the pad is
+   still true open-drain; highs need the board pull-up. Leave 0
+   in production-facing code.
+*/
+#define PE1_PUSHPULL_TEST 1
+
+/* Extra settle after releasing PE1 so the 19.5 k pull-up can rise
+   through the CN1 cable before any rising clock (~0.5 ms @ 16 MHz). */
+#define PE1_RISE_SPINS 8000u
+
 static void wait_ms(unsigned int ms)
 {
     while (ms != 0u) {
@@ -64,46 +77,75 @@ static void wait_ms(unsigned int ms)
     }
 }
 
-/* Slow phases: OD pull-up rise + meter-visible edges. */
-#define SHIFT_PHASE_MS   200u
-/* Quiet time after last clock before touching a select. */
-#define POST_SHIFT_MS    100u
-/* Hold one select low with 0xFF still in the '164. */
-#define SELECT_HOLD_MS   5000u
-
-/* Keep clock idle low and data released high so a cable glitch
-   on PD0 clocks another 1, not a 0. */
-static void shift_bus_idle_ones(void)
+static void pause_edges(void)
 {
-    BIT_CLR(PD_ODR, 1u << 0);
-    BIT_SET(PE_ODR, 1u << 1);
+    volatile unsigned char spins;
+
+    spins = 16;
+    while (spins != 0u) {
+        spins--;
+    }
 }
 
-/* Bit 7 first → Q7. Long settle before each rising clock. */
-static void shift_pattern(unsigned char pattern)
+static void pe1_release_and_settle(void)
 {
+    volatile unsigned int spins;
+
+    BIT_SET(PE_ODR, 1u << 1);
+    spins = PE1_RISE_SPINS;
+    while (spins != 0u) {
+        spins--;
+    }
+}
+
+static void pe1_data(unsigned char one)
+{
+    if (one != 0u) {
+        pe1_release_and_settle();
+    } else {
+        BIT_CLR(PE_ODR, 1u << 1);
+        pause_edges();
+    }
+}
+
+static void clock_one_bit(void)
+{
+    pause_edges();
+    BIT_SET(PD_ODR, 1u << 0);
+    pause_edges();
+    BIT_CLR(PD_ODR, 1u << 0);
+    pause_edges();
+}
+
+/*
+   LSB-first: bit 0 sent first → ends in Q7; bit 7 last → Q0.
+   0xFF fast path: release once, settle, eight clocks (all 1s).
+*/
+static void shift_pattern_lsb_first(unsigned char pattern)
+{
+    unsigned char i;
     unsigned char mask;
 
     BIT_CLR(PD_ODR, 1u << 0);
-    for (mask = 0x80u; mask != 0u; mask >>= 1) {
-        if ((pattern & mask) != 0u) {
-            BIT_SET(PE_ODR, 1u << 1);
-        } else {
-            BIT_CLR(PE_ODR, 1u << 1);
+
+    if (pattern == 0xFFu) {
+        pe1_release_and_settle();
+        for (i = 0u; i < 8u; i++) {
+            clock_one_bit();
         }
-        wait_ms(SHIFT_PHASE_MS);
-        BIT_SET(PD_ODR, 1u << 0);
-        wait_ms(SHIFT_PHASE_MS);
-        BIT_CLR(PD_ODR, 1u << 0);
-        wait_ms(SHIFT_PHASE_MS);
+        return;
     }
-    shift_bus_idle_ones();
-    wait_ms(POST_SHIFT_MS);
+
+    mask = 0x01u;
+    for (i = 0u; i < 8u; i++) {
+        pe1_data((pattern & mask) != 0u ? 1u : 0u);
+        clock_one_bit();
+        mask = (unsigned char)(mask << 1);
+    }
 }
 
 static void selects_off(void)
 {
-    /* Re-assert strong push-pull high (off). */
     BIT_SET(PG_CR1, 1u << 0);
     BIT_SET(PG_CR2, 1u << 0);
     BIT_SET(PG_DDR, 1u << 0);
@@ -117,10 +159,6 @@ static void selects_off(void)
 
 static void select_slot(unsigned char slot)
 {
-    selects_off();
-    wait_ms(20);
-    shift_bus_idle_ones();
-
     if (slot == SLOT_DIGIT_1) {
         BIT_CLR(PG_ODR, 1u << 0);
     } else if (slot == SLOT_LED_GROUP) {
@@ -128,6 +166,15 @@ static void select_slot(unsigned char slot)
     } else {
         BIT_CLR(PC_ODR, 1u << 7);
     }
+}
+
+/* One multiplex slot: selects off → shift → one select on → dwell. */
+static void mux_slot(unsigned char pattern, unsigned char slot)
+{
+    selects_off();
+    shift_pattern_lsb_first(pattern);
+    select_slot(slot);
+    wait_ms(SLOT_MS);
 }
 
 static void outputs_safe(void)
@@ -151,23 +198,26 @@ static void outputs_safe(void)
     BIT_SET(PB_CR2, 1u << 7);
     BIT_SET(PB_DDR, (1u << 1) | (1u << 4) | (1u << 7));
 
-    /* Selects: push-pull, fast slope, off = high. */
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
     BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
     BIT_SET(PC_CR2, (1u << 6) | (1u << 7));
     BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
 
-    /* PD0 clock: push-pull fast, idle low. */
     BIT_CLR(PD_ODR, (1u << 0) | (1u << 3) | (1u << 4) | (1u << 7));
     BIT_SET(PD_ODR, 1u << 2);
     BIT_SET(PD_CR1, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7));
     BIT_SET(PD_CR2, 1u << 0);
     BIT_SET(PD_DDR, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7));
 
-    /* PE1 true open-drain data, released. */
+    /* PE1: TEST push-pull, else true open-drain released. */
     BIT_SET(PE_ODR, 1u << 1);
+#if PE1_PUSHPULL_TEST
+    BIT_SET(PE_CR1, 1u << 1);
+    BIT_SET(PE_CR2, 1u << 1);
+#else
     BIT_CLR(PE_CR1, 1u << 1);
     BIT_CLR(PE_CR2, 1u << 1);
+#endif
     BIT_SET(PE_DDR, 1u << 1);
 
     BIT_SET(PG_ODR, 1u << 0);
@@ -223,50 +273,31 @@ static void clock_hsi_16mhz(void)
     CLK_PCKENR1 = 0xFF;
 }
 
-static void pb7_toggle(void)
-{
-    if ((PB_ODR & (1u << 7)) != 0u) {
-        BIT_CLR(PB_ODR, 1u << 7);
-    } else {
-        BIT_SET(PB_ODR, 1u << 7);
-    }
-}
-
 void main(void)
 {
     unsigned char slot;
+    unsigned int heartbeat;
 
     (void)sizeof(map_q_check);
 
     outputs_safe();
     clock_hsi_16mhz();
 
-    BIT_SET(PB_ODR, 1u << 7);
-    wait_ms(10);
-    BIT_CLR(PB_ODR, 1u << 7);
-
+    heartbeat = 0u;
     for (;;) {
-        /* Load all ones once. Do not re-shift between selects. */
-        selects_off();
-        shift_pattern(0xFFu);
-        /* shift_pattern already idles PE1 released + PD0 low and
-           waits POST_SHIFT_MS. */
-
-        for (slot = 0; slot < SLOT_COUNT; slot++) {
-            select_slot(slot);
-            pb7_toggle();
-            /* Hold for seconds with no probe needed to see lamps. */
-            wait_ms(SELECT_HOLD_MS);
-            /* Re-assert idle ones in case of cable glitches. */
-            shift_bus_idle_ones();
+        /* Forever: refresh 0xFF every slot like the original UX. */
+        for (slot = 0u; slot < SLOT_COUNT; slot++) {
+            mux_slot(0xFFu, slot);
         }
-
-        selects_off();
-        shift_pattern(0x00u);
-        /* After zeros, leave data low; still park clock low. */
-        BIT_CLR(PD_ODR, 1u << 0);
-        BIT_CLR(PE_ODR, 1u << 1);
-        pb7_toggle();
-        wait_ms(1000);
+        /* PB7 toggles about every 0.5 s (250 cycles × 6 ms). */
+        heartbeat++;
+        if (heartbeat >= 250u) {
+            heartbeat = 0u;
+            if ((PB_ODR & (1u << 7)) != 0u) {
+                BIT_CLR(PB_ODR, 1u << 7);
+            } else {
+                BIT_SET(PB_ODR, 1u << 7);
+            }
+        }
     }
 }
