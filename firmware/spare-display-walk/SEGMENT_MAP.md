@@ -26,8 +26,8 @@ Canonical Project-store note: use the FCU Project `docs/segment-finder-map.md` w
 | Q0 | LED4 |
 | Q1 | LED5 |
 | Q2 | LED6 |
-| Q3 | LED8 (confirm vs old LED9 heat) |
-| Q4 | LED7 |
+| Q3 | LED9 heat (corrected; was mislabeled LED8) |
+| Q4 | LED7 cool |
 | Q5 | LED1+LED2+LED3 |
 | Q6 | none |
 | Q7 | none |

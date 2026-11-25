@@ -65,8 +65,7 @@ typedef char map_q_check[(
     MAP_Q_OK(LED1_BLUE_Q) && MAP_Q_OK(LED2_BLUE_Q) &&
     MAP_Q_OK(LED3_BLUE_Q) && MAP_Q_OK(LED4_WHITE_Q) &&
     MAP_Q_OK(LED5_WHITE_Q) && MAP_Q_OK(LED6_WHITE_Q) &&
-    MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED8_Q) &&
-    MAP_Q_OK(LED9_RED_HEAT_Q)
+    MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
 static unsigned char g_step;      /* 0..23 */

@@ -68,11 +68,11 @@ Bit masks: `SEG_A=0x04` `SEG_B=0x08` `SEG_C=0x80` `SEG_D=0x10` `SEG_E=0x40` `SEG
 **LED group:**
 
 ```
-Q0=LED4  Q1=LED5  Q2=LED6  Q3=LED8  Q4=LED7
+Q0=LED4  Q1=LED5  Q2=LED6  Q3=LED9(heat)  Q4=LED7
 Q5=LED1+LED2+LED3  Q6=(none)  Q7=(none)
 ```
 
-LED9 (red heat) not confirmed vs Nate’s LED8 on Q3.
+Q3 is **LED9 heat** (Nate corrected; there is no LED8). LED7 on Q4 is cool.
 
 ## Flash (spare board, after OK)
 

@@ -44,24 +44,23 @@
 #define SEG_DP (1u << SEG_DP_Q) /* 0x20 */
 
 /* ---- LED group ----
-   Q0=LED4  Q1=LED5  Q2=LED6  Q3=LED8  Q4=LED7
+   Q0=LED4  Q1=LED5  Q2=LED6  Q3=LED9(heat)  Q4=LED7
    Q5=LED1+LED2+LED3 together  Q6/Q7=nothing
-   LED9 (red heat) not confirmed; Nate logged LED8 on Q3.
+   Q3 = LED9 heat (Nate corrected; no LED8).
 */
 #define LED4_WHITE_Q    0
 #define LED5_WHITE_Q    1
 #define LED6_WHITE_Q    2
-#define LED8_Q          3
+#define LED9_RED_HEAT_Q 3 /* heat; was mislabeled LED8 */
 #define LED7_BLUE_Q     4
 #define LED1_BLUE_Q     5 /* shared with LED2/LED3 */
 #define LED2_BLUE_Q     5
 #define LED3_BLUE_Q     5
-#define LED9_RED_HEAT_Q SEG_UNKNOWN
 
 #define LED4_WHITE (1u << LED4_WHITE_Q) /* 0x01 */
 #define LED5_WHITE (1u << LED5_WHITE_Q) /* 0x02 */
 #define LED6_WHITE (1u << LED6_WHITE_Q) /* 0x04 */
-#define LED8       (1u << LED8_Q)       /* 0x08 */
+#define LED9_RED_HEAT (1u << LED9_RED_HEAT_Q) /* 0x08 heat */
 #define LED7_BLUE  (1u << LED7_BLUE_Q)  /* 0x10 */
 #define LED123_BLUE (1u << LED1_BLUE_Q) /* 0x20 — LED1+2+3 */
 
