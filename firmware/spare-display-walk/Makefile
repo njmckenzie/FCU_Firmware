@@ -1,15 +1,25 @@
-# Compile only. This Makefile does not program the chip.
-# STM8S105 RAM ends at 0x07FF. The reset stack pointer is 0x03FF.
+# Compile only by default. Flash steps below need Nate's OK on
+# which board is on the ST-LINK.
+# STM8S105 RAM ends at 0x07FF. The reset stack pointer is 0x07FF.
 SDCC ?= sdcc
+STM8FLASH ?= stm8flash
+PART ?= stm8s105?6
 CFLAGS = -mstm8 --out-fmt-ihx --stack-loc 0x07ff
 
-.PHONY: all clean
+.PHONY: all clean flash
 
 all: build/main.ihx
 
 build/main.ihx: main.c stm8s105.h display_map.h
 	mkdir -p build
 	$(SDCC) $(CFLAGS) -o build/main.ihx main.c
+
+# Write flash, optional verify, then MUST reset. A verify alone
+# leaves the CPU halted under SWIM; -R starts the new image.
+flash: build/main.ihx
+	$(STM8FLASH) -c stlinkv2 -p '$(PART)' -w build/main.ihx
+	$(STM8FLASH) -c stlinkv2 -p '$(PART)' -v build/main.ihx
+	$(STM8FLASH) -c stlinkv2 -p '$(PART)' -R
 
 clean:
 	rm -rf build
