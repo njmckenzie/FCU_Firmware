@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       308u   /* 3.08 — restore FW305 Modbus path; keep g_ms tach */
+#define FW_VERSION       309u   /* 3.09 — contiguous 46801–46919 for block polls */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -1337,50 +1337,59 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
     return 0u;
 }
 
+/* Never return 0xFFFF from a mapped reg — mb_reply treats that as illegal. */
+static unsigned int reg_u16(unsigned int v)
+{
+    return (v == 0xFFFFu) ? 0xFFFEu : v;
+}
+
 static unsigned int input_get(unsigned int addr)
 {
     switch (addr) {
     case 46801u:
-        return g_fault_room ? 32767u : (unsigned int)g_room_tf;
+        return g_fault_room ? 32767u : reg_u16((unsigned int)g_room_tf);
     case 46802u:
-        return g_fault_coil ? 32767u : (unsigned int)g_coil_tf;
+        return g_fault_coil ? 32767u : reg_u16((unsigned int)g_coil_tf);
     case 46803u:
         return (g_set.on_off != 0u) ? (unsigned int)g_set.fan : 0u;
-    case 46804u: return g_fan_meas_rpm;
-    case 46805u: return 0u;
-    case 46806u: return 0u;
-    case 46807u: return 0u;
+    case 46804u: return reg_u16(g_fan_meas_rpm);
+    case 46805u: return 0u;           /* valve stub */
+    case 46806u: return 0u;           /* CN5 stub */
+    case 46807u: return 0u;           /* CN3 stub */
     case 46808u: return g_fan_e0 ? 1u : 0u;
     case 46809u: return g_fault_room ? 1u : 0u;
     case 46810u: return g_fault_coil ? 1u : 0u;
-    case 46811u: return 0u;
-    case 46812u: return 32767u;
-    case 46813u: return 1u;
-    case 46814u: return 0u;
-    case 46815u: return g_fan_target_rpm;
-    case 46816u: return 32767u;
+    case 46811u: return 0u;           /* humidity stub */
+    case 46812u: return 32767u;       /* DHT22 temp stub */
+    case 46813u: return 1u;           /* DHT22 fault stub (not fitted) */
+    case 46814u: return 0u;           /* PID % stub */
+    case 46815u: return reg_u16(g_fan_target_rpm);
+    case 46816u: return 32767u;       /* dew point stub */
     case 46901u: return (unsigned int)FW_VERSION;
-    case 46902u: return g_minutes;
-    case 46903u: return (unsigned int)g_clk_hse;
+    case 46902u: return reg_u16(g_minutes);
+    case 46903u: return (unsigned int)g_clk_hse; /* 1 = HSE (spare uses as clock flag) */
     case 46904u: return 0u;
-    case 46905u: return g_room_adc;
-    case 46906u: return g_coil_adc;
+    case 46905u: return reg_u16(g_room_adc);
+    case 46906u: return reg_u16(g_coil_adc);
     case 46907u:
     case 46908u:
     case 46909u:
-    case 46910u: return 0u;
-    case 46911u: return (unsigned int)g_pe2_live; /* PE2 / pin 34 */
-    case 46912u: return g_fan_duty_t;
-    case 46913u: return g_tach_hz_x10;
-    case 46914u:
-        /* Cap — mb_reply still uses 0xFFFF as illegal-address sentinel. */
-        return (g_tach_edges >= 0xFFFFu) ? 0xFFFEu : g_tach_edges;
-    case 46915u: return g_mb_ok;
-    case 46916u: return g_mb_crc_err;
-    case 46917u: return g_ee_writes;
-    case 46918u: return (unsigned int)g_ee_err;  /* last EEPROM error */
-    case 46919u: return (unsigned int)g_ee_load; /* 0=EE ok, 1=defaults */
+    case 46910u: return 0u;           /* PID / valve-timer stubs */
+    case 46911u: return (unsigned int)g_pe2_live; /* PE2 / pin 34 live level */
+    case 46912u: return reg_u16(g_fan_duty_t);
+    case 46913u: return reg_u16(g_tach_hz_x10);
+    case 46914u: return reg_u16(g_tach_edges);
+    case 46915u: return reg_u16(g_mb_ok);
+    case 46916u: return reg_u16(g_mb_crc_err);
+    case 46917u: return reg_u16(g_ee_writes);
+    case 46918u: return (unsigned int)g_ee_err;
+    case 46919u: return (unsigned int)g_ee_load;
     default:
+        /* Contiguous poll window: any hole in 46801–46919 is a 0 stub so a
+           mid-block FC04/FC03 read never gets exception 2. */
+        if (addr >= 46801u && addr <= 46919u) {
+            return 0u;
+        }
         return 0xFFFFu;
     }
 }

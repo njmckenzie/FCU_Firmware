@@ -4,41 +4,53 @@ Extends settings + Modbus writes with:
 
 - **TIM3 CH1 PWM** on **PD2 (package pin 39)** (active low) → IC3 → fan Vsp (~2.5 kHz)
 - **PE2 (package pin 34)** tach via IC4 — **poll-only** (no Port-E EXTI; that starved UART RX)
-- Fast samples inside mux bit-bang; **any-edge** half-periods paired into a full period
+- Fast samples inside mux; **any-edge** half-periods paired into a full period (g_ms)
 - **PI duty loop** every 100 ms; no tach edges for 3 s → **E0**, PWM off
 - Fan button (PC1) cycles ultra-low → low → medium → high → auto
 - Power button (PE5) toggles on/off on the main screen
 
-FW **46901 = 308** — FW305 Modbus reply path restored; g_ms tach kept (PE2 / pin 34). Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue.
+FW **46901 = 309**. Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue; Korad 12 V on EC6+.
 
-## Modbus — tach / E0 / rpm (FC03 **or** FC04)
+## Contiguous input/holding poll windows (FC04 and FC03)
 
-Slave = parameter 14 (default **15**), 9600 8N1.  
-Debug regs are implemented as **input** registers and also mirrored on **holding** reads (so either function code works).
+Every address in **46801–46919** is readable (defined value or **0 stub**). A mid-block poll never returns illegal-address exception 2.
+
+| Window | Start | End | Count | Notes |
+|--------|-------|-----|-------|-------|
+| Status | **46801** | **46816** | 16 | Live / stub status (see table) |
+| Bridge stubs | 46817 | 46900 | — | All **0** (keeps long blocks legal) |
+| Debug | **46901** | **46919** | 19 | Version, ADC, tach, Modbus/EEPROM counters |
+
+One RTU reply holds at most **29** registers (TX buffer). Examples:
+
+```
+# Full status block
+mbpoll -a 15 -b 9600 -t 3 -r 46801 -c 16 /dev/ttyUSB0
+
+# Full debug block
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 19 /dev/ttyUSB0
+
+# Holdings mirror the same 46801–46919 window (-t 4)
+mbpoll -a 15 -b 9600 -t 4 -r 46801 -c 16 /dev/ttyUSB0
+```
+
+## Key registers
 
 | Reg | Meaning |
 |-----|---------|
 | 28301 | On/off (holding R/W) |
 | 28303 | Fan speed 1/2/3/4/6/7 (holding R/W) |
-| 46803 | Current fan speed code (0 if off) |
+| 46801–46802 | Room / coil °F×10 (32767 = fault) |
+| 46803 | Fan speed code (0 if off) |
 | 46804 | Measured rpm (= Hz × 5) |
 | 46808 | E0 fan feedback fault |
 | 46815 | Target rpm |
-| 46901 | Firmware version (**308**) |
-| 46911 | Live PE2 (pin 34) level (0/1) |
+| 46901 | Firmware version (**309**) |
+| 46911 | Live PE2 / pin 34 level (0/1) |
 | 46912 | PWM duty tenths % |
-| 46913 | Tach Hz × 10 (199 Hz → ~2000) |
-| 46914 | PE2 transitions seen (FC03+FC04; capped at 65534) |
+| 46913 | Tach Hz × 10 (~2000 at 200 Hz) |
+| 46914 | PE2 transitions seen (capped ≤65534) |
 | 46915 | Modbus OK count |
-| 46903 | 1 = HSE clock |
-
-```
-# Prefer input regs (-t 3). Holdings (-t 4) also work for 468xx/469xx on FW304+.
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0
-mbpoll -a 15 -b 9600 -t 3 -r 46804 -c 1 /dev/ttyUSB0
-mbpoll -a 15 -b 9600 -t 3 -r 46808 -c 1 /dev/ttyUSB0
-mbpoll -a 15 -b 9600 -t 3 -r 46913 -c 2 /dev/ttyUSB0
-```
 
 ## Build / flash
 
