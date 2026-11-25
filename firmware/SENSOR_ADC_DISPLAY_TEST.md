@@ -1,6 +1,6 @@
 # Build step 2 — room + coil thermistor ADC → display
 
-Scaffolding only. No flash until Nate says the spare board is connected.
+Implemented in `firmware/spare-sensor-display/`. Flash the **spare** board only (historically approved). No unlock.
 
 ## Goal
 
@@ -14,30 +14,31 @@ Read the two NTC thermistors and show temperatures on the two-digit display so t
 | Coil (CT) | pins 1–2 | PB3 (pin 18) | channel 3 |
 
 - Both are 5 kΩ @ 25 °C NTCs (manual resistance chart; β ≈ 3470).
-- Divider: ~5.1 kΩ pull-up to VDDA, 33 kΩ series into the ADC.
-- Display map: use `spare-display-walk/display_map.h` (Light Test measured Q0–Q7).
+- Divider pull-ups (AGENT_CONTEXT): room **5.1 kΩ**, coil **4.7 kΩ** — `#define`s in `main.c`; tables from `tools/gen_therm_table.py`.
+- Display map: `spare-sensor-display/display_map.h` (Light Test measured Q0–Q7). Digit-2 Q7 = segment **c**, not dp.
 - Selects: digit 1 = PG0, digit 2 = PC7, LED group = PC6 (active-low).
-- Segments via PE1/PE2 → 74HC164 (open-drain data, settle before clock).
+- Segments via PE1 → 74HC164 (open-drain data, settle before clock).
 
-## Firmware sketch (next PR, not this note)
+## Firmware behavior
 
-1. HSI (or HSE with timeout) clock; same flash/`-R` reset path as spare-display-walk.
-2. Init ADC: single conversion, channels 2 and 3; average 16 samples each.
-3. Convert averaged counts → tenths °F with the manual resistance / Thermistor Table lookup (fault outside table → show fault code style later).
-4. Multiplex display: show room °F on the two digits by default; hold a button (or alternate every few seconds) to show coil.
-5. Keep valve/fan outputs safe-off. No Modbus yet.
+1. HSI 16 MHz; same flash / verify / `-R` path as spare-display-walk.
+2. ADC1 single conversion, channels 2 and 3; average **16** samples each.
+3. Averaged counts → tenths °F via chart lookup + linear interpolation. Outside table → fault.
+4. **Display drive:** proven static-0xFF path — blank → PE1 settle shift → hold one select — continuous refresh of digit1 / LED / digit2. **No TIM4 mux** (that path went dark).
+5. Shows rounded whole °F on two digits. Alternates room (LED1) ↔ coil (LED9) every ~3 s; **Fan** button toggles.
+6. Fault codes: **P4** room, **P5** coil. Valve/fan outputs safe-off. No Modbus yet.
 
-## Bench plan (when flashing is allowed)
+## Bench plan
 
-1. Korad 12.0 V on EC6+, ST-LINK SWIM/GND/RST only (PROG1 +5 V disconnected).
-2. Build and flash the sensor+display firmware on the **spare** board only; verify then `stm8flash … -R`.
-3. With sensors unplugged: expect open-circuit / fault behavior (original used P4/P5).
-4. Plug room thermistor (TEMP1 3–4): display should track room; warm the probe by hand and watch it rise.
-5. Plug coil thermistor (TEMP1 1–2): switch view to coil; confirm it moves independently.
-6. Spot-check a few points against a reference thermometer (checklist still open on calibration).
+1. Korad 12.0 V on **EC6+**, ST-LINK SWIM/GND/RST only (**PROG1 +5 V disconnected**).
+2. From `firmware/spare-sensor-display`: `make && make flash` (write, verify, `-R`).
+3. Sensors unplugged: expect **P4** / **P5** as the view alternates.
+4. Plug room thermistor (**TEMP1 3–4**): room view tracks ambient; warm by hand and watch it rise.
+5. Plug coil (**TEMP1 1–2**): coil view moves independently.
+6. Spot-check a few points against a reference thermometer when convenient.
 
 ## Done when
 
 - Room and coil ADC readings are stable (averaged) and change when each sensor is warmed.
-- Digits use the measured map (digit-2 Q7 = segment c quirk noted).
-- Ready to move on to build step 3 (control / Modbus debug registers) without re-probing the display wiring.
+- Digits use the measured map (digit-2 Q7 = segment c quirk noted) and stay lit via the proven drive.
+- Ready for build step 3 (Modbus reads / debug registers).
