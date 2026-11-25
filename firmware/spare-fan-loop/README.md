@@ -2,8 +2,8 @@
 
 Extends settings + Modbus writes with:
 
-- **TIM3 CH1 PWM** on **PD2** (active low) → IC3 → fan Vsp (~2.5 kHz)
-- **PE2 tach** via IC4 — **poll-only** (no Port-E EXTI; that starved UART RX)
+- **TIM3 CH1 PWM** on **PD2 (package pin 39)** (active low) → IC3 → fan Vsp (~2.5 kHz)
+- **PE2 (package pin 34)** tach via IC4 — **poll-only** (no Port-E EXTI; that starved UART RX)
 - Fast samples inside mux bit-bang; **any-edge** half-periods paired into a full period
 - **PI duty loop** every 100 ms; no tach edges for 3 s → **E0**, PWM off
 - Fan button (PC1) cycles ultra-low → low → medium → high → auto
@@ -25,7 +25,7 @@ Debug regs are implemented as **input** registers and also mirrored on **holding
 | 46808 | E0 fan feedback fault |
 | 46815 | Target rpm |
 | 46901 | Firmware version (**306**) |
-| 46911 | Live PE2 level (0/1) |
+| 46911 | Live PE2 (pin 34) level (0/1) |
 | 46912 | PWM duty tenths % |
 | 46913 | Tach Hz × 10 (199 Hz → ~2000) |
 | 46914 | PE2 transitions seen (FC03+FC04; capped at 65534) |

@@ -8,6 +8,7 @@ Owner: Nate. He is an engineer (naval architecture, PE) but not a firmware speci
 - Plain-English explanations.
 - Line breaks between items, so it is clear where one item ends and the next begins.
 - Bench instructions as numbered steps, each naming the exact pin or connector.
+- Always pair **port names with package pin numbers** in Nate-facing notes (e.g. **PE2 / pin 34**, **PD2 / pin 39**), not port alone.
 
 ---
 
