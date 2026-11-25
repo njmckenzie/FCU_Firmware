@@ -17,7 +17,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       301u   /* 3.01 — fan PWM + tach PI */
+#define FW_VERSION       302u   /* 3.02 — tach falling-edge + 1 ms poll */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -99,10 +99,12 @@ static unsigned int  g_fan_duty_t;     /* 0..1000 tenths % */
 static unsigned int  g_tach_hz_x10;    /* tenths of Hz */
 static unsigned char g_fan_e0;
 static unsigned char g_fan_run;        /* 1 = closed-loop enabled */
-static volatile unsigned int  g_tach_period;   /* TIM2 counts */
+static volatile unsigned int  g_tach_period;   /* TIM2 counts between falling edges */
 static volatile unsigned int  g_tach_last_cnt;
 static volatile unsigned char g_tach_lvl;
 static volatile unsigned int  g_tach_edge_ms;
+static volatile unsigned int  g_tach_edges;    /* accepted falling edges → 46914 */
+static unsigned char g_tach_ready;             /* 1 after fan_init */
 static int           g_fan_integ;
 static unsigned int  g_fan_last_ms;
 
@@ -156,6 +158,7 @@ static void select_slot(unsigned char slot);
 static void fan_apply_mode(void);
 static void fan_set_duty(unsigned int duty_t);
 static void fan_loop(void);
+static void tach_on_pe2_level(unsigned char lvl);
 
 /* Editable panel params (numbers shown on digits). */
 static const unsigned char MENU_PARAMS[] = {
@@ -218,6 +221,10 @@ static void tick_service(void)
         g_ms++;
         /* Gap timing only — never send Modbus reply from inside a mux hold. */
         mb_tick_1ms();
+        /* Backup tach sample if Port-E EXTI misses an edge (sim windows). */
+        if (g_tach_ready != 0u) {
+            tach_on_pe2_level((unsigned char)((PE_IDR >> 2) & 1u));
+        }
     }
 }
 
@@ -1339,6 +1346,7 @@ static unsigned int input_get(unsigned int addr)
     case 46906u: return g_coil_adc;
     case 46912u: return g_fan_duty_t;
     case 46913u: return g_tach_hz_x10;
+    case 46914u: return g_tach_edges; /* falling-edge accept count */
     case 46915u: return g_mb_ok;
     case 46916u: return g_mb_crc_err;
     case 46917u: return g_ee_writes;
@@ -1840,16 +1848,19 @@ static void fan_init(void)
     TIM3_CR1 = (unsigned char)(TIM3_CR1_ARPE | TIM3_CR1_CEN);
     TIM3_EGR = TIM3_EGR_UG;
 
-    /* PE2 tach input; EXTI Port E both edges (filter PE1 in ISR). */
+    /* PE2 tach input via IC4. True open-drain: no internal pull-up;
+       board has 10 kΩ to +5 V. EXTI falling only — LED on → PE2 low. */
     BIT_CLR(PE_DDR, 1u << 2);
-    BIT_SET(PE_CR1, 1u << 2);   /* pull-up */
+    BIT_CLR(PE_CR1, 1u << 2);   /* floating input; external pull-up */
     BIT_SET(PE_CR2, 1u << 2);   /* enable PE2 interrupt */
-    EXTI_CR2 = (unsigned char)((EXTI_CR2 & 0xFCu) | 0x02u); /* Port E both edges */
+    EXTI_CR2 = (unsigned char)((EXTI_CR2 & 0xFCu) | 0x00u); /* Port E falling */
 
     g_tach_period = 0u;
     g_tach_last_cnt = tim2_cnt();
     g_tach_lvl = (unsigned char)((PE_IDR >> 2) & 1u);
     g_tach_edge_ms = g_ms;
+    g_tach_edges = 0u;
+    g_tach_ready = 1u;
     g_fan_duty_t = 0u;
     g_fan_meas_rpm = 0u;
     g_tach_hz_x10 = 0u;
@@ -1860,28 +1871,36 @@ static void fan_init(void)
     fan_apply_mode();
 }
 
-void porte_isr(void) __interrupt(PORTE_IRQ)
+/* IC4 transistor pulls PE2 low when the tach LED is on. Stamp the period
+   on falling edges. Also called from the 1 ms tick as an EXTI backup. */
+static void tach_on_pe2_level(unsigned char lvl)
 {
-    unsigned char lvl;
     unsigned int now;
     unsigned int dt;
 
-    lvl = (unsigned char)((PE_IDR >> 2) & 1u);
     if (lvl == g_tach_lvl) {
-        return; /* PE1 (display) edge */
+        return;
     }
     g_tach_lvl = lvl;
-    if (lvl == 0u) {
-        return; /* falling; use rising only */
+    if (lvl != 0u) {
+        return; /* rising — wait for next falling */
     }
     now = tim2_cnt();
     dt = (unsigned int)(now - g_tach_last_cnt);
     g_tach_last_cnt = now;
     if (dt < 20u) {
-        return; /* bounce */
+        return; /* bounce / double-sample */
     }
     g_tach_period = dt;
     g_tach_edge_ms = g_ms;
+    if (g_tach_edges < 65535u) {
+        g_tach_edges++;
+    }
+}
+
+void porte_isr(void) __interrupt(PORTE_IRQ)
+{
+    tach_on_pe2_level((unsigned char)((PE_IDR >> 2) & 1u));
 }
 
 static void fan_loop(void)
