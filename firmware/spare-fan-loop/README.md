@@ -9,7 +9,9 @@ Extends settings + Modbus writes with:
 - Fan button (PC1) cycles ultra-low → low → medium → high → auto
 - Power button (PE5) toggles on/off on the main screen
 
-FW **46901 = 309**. Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue; Korad 12 V on EC6+.
+FW **46901 = 310**. Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue; Korad 12 V on EC6+.
+
+**46912** = commanded **PD2 / pin 39** active-low on-time in **tenths of percent** (0–1000). Example: 500 = 50% low (drive), 50 = 5% low (narrow lows on a scope).
 
 ## Contiguous input/holding poll windows (FC04 and FC03)
 
@@ -45,9 +47,9 @@ mbpoll -a 15 -b 9600 -t 4 -r 46801 -c 16 /dev/ttyUSB0
 | 46804 | Measured rpm (= Hz × 5) |
 | 46808 | E0 fan feedback fault |
 | 46815 | Target rpm |
-| 46901 | Firmware version (**309**) |
+| 46901 | Firmware version (**310**) |
 | 46911 | Live PE2 / pin 34 level (0/1) |
-| 46912 | PWM duty tenths % |
+| 46912 | PD2 / pin 39 active-low on-time, tenths % (0–1000) |
 | 46913 | Tach Hz × 10 (~2000 at 200 Hz) |
 | 46914 | PE2 transitions seen (capped ≤65534) |
 | 46915 | Modbus OK count |

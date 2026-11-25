@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       309u   /* 3.09 — contiguous 46801–46919 for block polls */
+#define FW_VERSION       310u   /* 3.10 — PWM duty PI fix; 46912 = active-low on-time */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -91,12 +91,14 @@ static unsigned int  g_m_hold_ms;
 #define FAN_PWM_ARR      552u    /* ~2.5 kHz @ HSE/8 */
 #define FAN_LOOP_MS      100u
 #define FAN_E0_MS        3000u
-#define FAN_KP           2       /* duty tenths % per rpm error (coarse) */
-#define FAN_KI_DIV       32      /* integral /= this each step */
+#define FAN_KP           1       /* tenths-% duty per rpm error */
+#define FAN_KI_DIV       64      /* integral contribution /= this */
+#define FAN_ERR_DEAD     25      /* rpm; bleed integral near setpoint */
+#define FAN_DUTY_MIN     100u    /* 10% active-low floor while running */
 
 static unsigned int  g_fan_target_rpm;
 static unsigned int  g_fan_meas_rpm;
-static unsigned int  g_fan_duty_t;     /* 0..1000 tenths % */
+static unsigned int  g_fan_duty_t;     /* 0..1000 = tenths % PD2 low (drive) */
 static unsigned int  g_tach_hz_x10;    /* tenths of Hz */
 static unsigned char g_fan_e0;
 static unsigned char g_fan_run;        /* 1 = closed-loop enabled */
@@ -162,6 +164,7 @@ static void select_slot(unsigned char slot);
 static void fan_apply_mode(void);
 static void fan_set_duty(unsigned int duty_t);
 static void fan_loop(void);
+static unsigned int fan_seed_duty(unsigned int rpm);
 static void tach_on_pe2_level(unsigned char lvl);
 static void tach_poll(void);
 static unsigned int input_get(unsigned int addr);
@@ -1776,8 +1779,10 @@ static void refresh_patterns(void)
     show_two_digits(whole);
 }
 
-/* ---- Fan PWM (TIM3 CH1 PD2 active low) + tach (PE2) ---- */
+/* ---- Fan PWM (TIM3 CH1 PD2 / pin 39 active low) + tach (PE2 / pin 34) ---- */
 
+/* duty_t = tenths of percent of PD2 *low* time (fan drive through IC3).
+   0 = idle high; 1000 = fully low. Published on 46912. */
 static void fan_set_duty(unsigned int duty_t)
 {
     unsigned int ccr;
@@ -1793,14 +1798,41 @@ static void fan_set_duty(unsigned int duty_t)
         BIT_SET(PD_ODR, 1u << 2); /* idle high = inactive */
         return;
     }
+    /* Reclaim PD2 / pin 39 for TIM3 after any GPIO idle. */
+    BIT_SET(PD_DDR, 1u << 2);
+    BIT_SET(PD_CR1, 1u << 2);
     ccr = (unsigned int)(((unsigned long)duty_t * (FAN_PWM_ARR + 1u)) / 1000u);
     if (ccr > FAN_PWM_ARR) {
         ccr = FAN_PWM_ARR;
     }
+    if (ccr == 0u) {
+        ccr = 1u;
+    }
     TIM3_CCR1H = (unsigned char)(ccr >> 8);
     TIM3_CCR1L = (unsigned char)(ccr & 0xFFu);
-    /* PWM mode 1 + CC1P active low: higher CCR → more low time. */
+    /* PWM mode 1 + CC1P: CNT<CCR → low (drive). Higher CCR → more drive. */
     TIM3_CCER1 = (unsigned char)(TIM3_CCER_CC1E | TIM3_CCER_CC1P);
+    TIM3_EGR = TIM3_EGR_UG; /* load preloaded CCR now */
+}
+
+static unsigned int fan_seed_duty(unsigned int rpm)
+{
+    unsigned int span;
+    unsigned int seed;
+
+    span = (unsigned int)(g_set.fan_max_rpm - g_set.fan_min_rpm);
+    if (span == 0u) {
+        return 500u;
+    }
+    if (rpm < g_set.fan_min_rpm) {
+        rpm = g_set.fan_min_rpm;
+    }
+    if (rpm > g_set.fan_max_rpm) {
+        rpm = g_set.fan_max_rpm;
+    }
+    /* ~20% at min rpm … ~80% at max */
+    seed = (unsigned int)(200u + ((unsigned long)(rpm - g_set.fan_min_rpm) * 600u) / span);
+    return seed;
 }
 
 static void fan_apply_mode(void)
@@ -1836,18 +1868,7 @@ static void fan_apply_mode(void)
     g_fan_run = 1u;
     g_fan_e0 = 0u;
     g_fan_integ = 0;
-    /* Seed duty ~ proportional so PI isn't starting from zero. */
-    {
-        unsigned int span;
-        unsigned int seed;
-        span = (unsigned int)(g_set.fan_max_rpm - g_set.fan_min_rpm);
-        if (span == 0u) {
-            seed = 500u;
-        } else {
-            seed = (unsigned int)(200u + ((unsigned long)(rpm - g_set.fan_min_rpm) * 600u) / span);
-        }
-        fan_set_duty(seed);
-    }
+    fan_set_duty(fan_seed_duty(rpm));
 }
 
 static void fan_init(void)
@@ -1978,18 +1999,31 @@ static void fan_loop(void)
     }
 
     err = (int)g_fan_target_rpm - (int)g_fan_meas_rpm;
-    g_fan_integ += err;
-    if (g_fan_integ > 20000) {
-        g_fan_integ = 20000;
+    /* Near setpoint: bleed integral so a wound-down I-term cannot pin
+       duty at the floor forever while rpm still matches (bench case). */
+    if (err > -FAN_ERR_DEAD && err < FAN_ERR_DEAD) {
+        if (g_fan_integ > 200) {
+            g_fan_integ -= 200;
+        } else if (g_fan_integ < -200) {
+            g_fan_integ += 200;
+        } else {
+            g_fan_integ = 0;
+        }
+    } else {
+        g_fan_integ += err;
+        if (g_fan_integ > 20000) {
+            g_fan_integ = 20000;
+        }
+        if (g_fan_integ < -20000) {
+            g_fan_integ = -20000;
+        }
     }
-    if (g_fan_integ < -20000) {
-        g_fan_integ = -20000;
-    }
-    duty = (int)g_fan_duty_t
+    /* Absolute PI: feedforward from target + P + I (not incremental). */
+    duty = (int)fan_seed_duty(g_fan_target_rpm)
          + (FAN_KP * err)
          + (g_fan_integ / FAN_KI_DIV);
-    if (duty < 50) {
-        duty = 50; /* keep some drive while running */
+    if (duty < (int)FAN_DUTY_MIN) {
+        duty = (int)FAN_DUTY_MIN;
     }
     if (duty > 1000) {
         duty = 1000;
