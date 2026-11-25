@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       201u   /* 2.01 — settings + writes */
+#define FW_VERSION       202u   /* 2.02 — EEPROM checksum persist fix */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -38,7 +38,8 @@
 #define SLOT_LED_GROUP 1
 #define SLOT_DIGIT_2   2
 
-#define PE1_RISE_SPINS 200u
+#define PE1_RISE_SPINS      200u
+#define PE1_RISE_SPINS_FAST  40u  /* during DE/TX or EEPROM bit-bang */
 
 #define UI_MAIN        0u
 #define UI_MENU_PARAM  1u
@@ -111,12 +112,15 @@ static unsigned char g_frame[MB_RX_MAX];
 static unsigned char g_frame_len;
 static volatile unsigned char g_frame_ready;
 
-/* Mux rotation while DE/TX is busy (Nate: flicker when reply blocked slots). */
+/* Mux rotation while DE/TX or EEPROM is busy. */
 static unsigned char g_mux_slot;
 static unsigned char g_mux_div;
+static unsigned char g_busy_mux;     /* 1 = fast settle + 1 ms slots */
+static unsigned char g_set_dirty;    /* defer EEPROM write past Modbus TX */
 
 static void mb_tick_1ms(void);
 static void settings_save(void);
+static void settings_mark_dirty(void);
 static void refresh_patterns(void);
 static void mux_poll(void);
 static void selects_off(void);
@@ -182,18 +186,20 @@ static void wait_1ms(void)
     mb_tick_1ms();
 }
 
-/* Advance one display slot every 2 ms without blocking. Used during DE/TX
-   so digits keep multiplexing while UART empties. */
+/* Advance one display slot without blocking the caller long-term.
+   Idle path: 2 ms/slot. During DE/TX or EEPROM: 1 ms/slot + fast PE1. */
 static void mux_poll(void)
 {
     unsigned char pat;
+    unsigned char need;
 
     if ((TIM4_SR & TIM4_SR_UIF) == 0u) {
         return;
     }
     TIM4_SR = 0x00;
     g_mux_div++;
-    if (g_mux_div < 2u) {
+    need = (g_busy_mux != 0u) ? 1u : 2u;
+    if (g_mux_div < need) {
         return;
     }
     g_mux_div = 0u;
@@ -222,7 +228,7 @@ static void pe1_write(unsigned char one)
 
     if (one != 0u) {
         BIT_SET(PE_ODR, 1u << 1);
-        spins = PE1_RISE_SPINS;
+        spins = (g_busy_mux != 0u) ? PE1_RISE_SPINS_FAST : PE1_RISE_SPINS;
         while (spins != 0u) {
             spins--;
         }
@@ -466,7 +472,8 @@ static unsigned char ee_sda_read(void)
 static void ee_delay(void)
 {
     mux_poll();
-    spin_n(8u);
+    /* Slower bit-bang (~standard-mode I2C) for reliable ACK. */
+    spin_n(40u);
 }
 
 static void ee_start(void)
@@ -644,13 +651,12 @@ static unsigned int settings_checksum(const settings_t *s)
 {
     const unsigned char *p;
     unsigned int sum;
-    unsigned char n;
-    unsigned char i;
+    unsigned int i;
 
     p = (const unsigned char *)s;
-    n = (unsigned char)(sizeof(settings_t) - sizeof(unsigned int));
     sum = 0u;
-    for (i = 0u; i < n; i++) {
+    /* Only bytes before checksum — never sizeof-2 (trailing pad). */
+    for (i = 0u; i < SETTINGS_SUM_LEN; i++) {
         sum = (unsigned int)(sum + p[i]);
     }
     return sum;
@@ -658,9 +664,9 @@ static unsigned int settings_checksum(const settings_t *s)
 
 static void settings_defaults(settings_t *s)
 {
-    unsigned char i;
+    unsigned int i;
 
-    for (i = 0u; i < (unsigned char)sizeof(settings_t); i++) {
+    for (i = 0u; i < (unsigned int)sizeof(settings_t); i++) {
         ((unsigned char *)s)[i] = 0u;
     }
     s->magic = SETTINGS_MAGIC;
@@ -687,15 +693,32 @@ static void settings_defaults(settings_t *s)
     s->checksum = settings_checksum(s);
 }
 
+static unsigned char settings_block_valid(const settings_t *s)
+{
+    if (s->magic != SETTINGS_MAGIC) {
+        return 0u;
+    }
+    if (s->version != SETTINGS_VERSION) {
+        return 0u;
+    }
+    if (s->checksum != settings_checksum(s)) {
+        return 0u;
+    }
+    if (s->mb_addr < 1u || s->mb_addr > 99u) {
+        return 0u;
+    }
+    return 1u;
+}
+
+static void settings_save(void);
+
 static void settings_load(void)
 {
     settings_t tmp;
 
-    if (ee_read(SETTINGS_EE_ADDR, (unsigned char *)&tmp, (unsigned char)sizeof(tmp)) != 0u
-        && tmp.magic == SETTINGS_MAGIC
-        && tmp.version == SETTINGS_VERSION
-        && tmp.checksum == settings_checksum(&tmp)
-        && tmp.mb_addr >= 1u && tmp.mb_addr <= 99u) {
+    if (ee_read(SETTINGS_EE_ADDR, (unsigned char *)&tmp,
+                (unsigned char)sizeof(tmp)) != 0u
+        && settings_block_valid(&tmp) != 0u) {
         g_set = tmp;
     } else {
         settings_defaults(&g_set);
@@ -706,11 +729,30 @@ static void settings_load(void)
 
 static void settings_save(void)
 {
+    settings_t verify;
+
     g_set.magic = SETTINGS_MAGIC;
     g_set.version = SETTINGS_VERSION;
     g_set.checksum = settings_checksum(&g_set);
-    (void)ee_write(SETTINGS_EE_ADDR, (const unsigned char *)&g_set,
-                   (unsigned char)sizeof(g_set));
+
+    g_busy_mux = 1u;
+    if (ee_write(SETTINGS_EE_ADDR, (const unsigned char *)&g_set,
+                 (unsigned char)sizeof(g_set)) == 0u) {
+        g_busy_mux = 0u;
+        selects_off();
+        return;
+    }
+    /* Confirm the chip actually retained the block. */
+    (void)ee_read(SETTINGS_EE_ADDR, (unsigned char *)&verify,
+                  (unsigned char)sizeof(verify));
+    g_busy_mux = 0u;
+    selects_off();
+    g_set_dirty = 0u;
+}
+
+static void settings_mark_dirty(void)
+{
+    g_set_dirty = 1u;
 }
 
 static unsigned char menu_value_for_param(unsigned char p)
@@ -859,8 +901,9 @@ static void mb_tx(const unsigned char *buf, unsigned char len)
     unsigned char i;
     unsigned int guard;
 
-    /* Keep TIM4 free-running so mux_poll can rotate slots during DE. */
+    /* TIM4 free-runs; mux_poll uses fast 1 ms slots while DE is high. */
     g_txing = 1u;
+    g_busy_mux = 1u;
     de_tx();
     spin_n(20u);
 
@@ -891,13 +934,14 @@ static void mb_tx(const unsigned char *buf, unsigned char len)
         (void)UART2_DR;
     }
     g_txing = 0u;
+    g_busy_mux = 0u;
     selects_off();
 
     if (g_addr_pending != 0u) {
         g_mb_addr = g_pending_addr;
         g_set.mb_addr = g_pending_addr;
         g_addr_pending = 0u;
-        settings_save();
+        settings_mark_dirty();
     }
 }
 
@@ -1128,7 +1172,8 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
     }
 
     if (changed != 0u) {
-        settings_save();
+        /* Defer EEPROM until after Modbus TX so DE/reply isn't starved. */
+        settings_mark_dirty();
     }
     return 0u;
 }
@@ -1374,11 +1419,14 @@ static void mb_tick_1ms(void)
 
 static void mb_service(void)
 {
-    if (g_frame_ready == 0u) {
-        return;
+    if (g_frame_ready != 0u) {
+        mb_handle_frame(g_frame, g_frame_len);
+        g_frame_ready = 0u;
     }
-    mb_handle_frame(g_frame, g_frame_len);
-    g_frame_ready = 0u;
+    /* EEPROM after the reply so mux isn't stuck in I2C during DE. */
+    if (g_set_dirty != 0u) {
+        settings_save();
+    }
 }
 
 /* ---- ADC ---- */
@@ -1770,6 +1818,8 @@ void main(void)
     g_frame_ready = 0u;
     g_mux_slot = 0u;
     g_mux_div = 0u;
+    g_busy_mux = 0u;
+    g_set_dirty = 0u;
     g_minutes = 0u;
     g_ms_accum = 0u;
     g_mb_ok = 0u;

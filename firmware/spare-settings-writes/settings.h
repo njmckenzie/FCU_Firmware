@@ -1,11 +1,18 @@
 /* Shared settings for spare-settings-writes (build step 4).
-   One EEPROM block: magic + version + fields + checksum. */
+   One EEPROM block: magic + version + fields + checksum.
+
+   IMPORTANT: checksum covers only bytes before `checksum`.
+   Do NOT use (sizeof(settings_t) - 2) — the struct has trailing
+   padding after `checksum`, so that formula includes the checksum
+   field itself and boot always rejects the block (no persist). */
 
 #ifndef SETTINGS_H
 #define SETTINGS_H
 
+#include <stddef.h>
+
 #define SETTINGS_MAGIC   0xA5u
-#define SETTINGS_VERSION 1u
+#define SETTINGS_VERSION 2u   /* v2: checksum length = offsetof */
 
 /* EEPROM byte address of the block (AT24C32). */
 #define SETTINGS_EE_ADDR 0x0000u
@@ -38,7 +45,9 @@ typedef struct {
     unsigned char mb_temp_f;     /* 28420: 1=tenths °F */
 
     unsigned char reserved[8];
-    unsigned int checksum;       /* sum of all prior bytes */
+    unsigned int checksum;       /* sum of bytes before this field */
 } settings_t;
+
+#define SETTINGS_SUM_LEN ((unsigned int)offsetof(settings_t, checksum))
 
 #endif

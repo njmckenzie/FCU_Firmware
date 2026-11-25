@@ -6,9 +6,10 @@ Extends the proven Modbus RTU path (RX IRQ, HSE 9600, DE PD4) with:
 - Settings block (magic/version/checksum) load on boot; save on change
 - **FC 06 / 16** holding writes (plus FC 03/04 reads)
 - Panel **settings menu**: hold **M** 10 s
-- **No mux freeze on reply:** Modbus TX runs between display frames; while DE is high, `mux_poll()` keeps the TIM4 2 ms digit/LED rotation alive (fixes flicker when Poll traffic was answering inside a slot hold)
+- **Mux during Modbus/EEPROM:** replies run between display frames; while DE or EEPROM bit-bang is busy, `mux_poll()` uses **1 ms** slots and a faster PE1 settle. EEPROM writes are **deferred until after** the Modbus reply (FC06 no longer blocks DE with a full AT24 page write).
+- **Persist fix (v2.02):** checksum uses `offsetof(checksum)` only — the old `sizeof-2` included the checksum field via trailing struct padding, so boot always rejected the block and reloaded defaults.
 
-FW version input **46901 = 201**. EEPROM write count **46917**.
+FW version input **46901 = 202**. EEPROM write count **46917**.
 
 ## Modbus
 
