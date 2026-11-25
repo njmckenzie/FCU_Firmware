@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       203u   /* 2.03 — AT24C02 1-byte addr + packed blob */
+#define FW_VERSION       204u   /* 2.04 — menu LED4/5 hints + 20 s timeout */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -1635,16 +1635,20 @@ static void refresh_patterns(void)
     int rounded;
     unsigned char whole;
 
-    g_pat_led = LED123_BLUE;
-
     if (g_ui == UI_MENU_PARAM) {
+        /* Index page: LED4 only. */
+        g_pat_led = LED4_WHITE;
         show_two_digits(g_menu_param);
         return;
     }
     if (g_ui == UI_MENU_VALUE) {
+        /* Value page: LED4 + LED5. */
+        g_pat_led = (unsigned char)(LED4_WHITE | LED5_WHITE);
         show_two_digits(g_menu_value);
         return;
     }
+
+    g_pat_led = LED123_BLUE;
 
     if (g_fault_room != 0u) {
         g_pat_d2 = FONT_P;
@@ -1822,8 +1826,10 @@ static void buttons_task_6ms(void)
     }
 
     if (g_ui == UI_MENU_PARAM) {
-        g_menu_idle_ms = 0u;
+        /* Only button edges reset idle — do not clear every tick (that
+           broke the 20 s timeout). */
         if (up != 0u && prev_up == 0u) {
+            g_menu_idle_ms = 0u;
             idx = menu_index_of(g_menu_param);
             if (idx + 1u < MENU_PARAM_COUNT) {
                 g_menu_param = MENU_PARAMS[idx + 1u];
@@ -1831,6 +1837,7 @@ static void buttons_task_6ms(void)
             refresh_patterns();
         }
         if (dn != 0u && prev_dn == 0u) {
+            g_menu_idle_ms = 0u;
             idx = menu_index_of(g_menu_param);
             if (idx > 0u) {
                 g_menu_param = MENU_PARAMS[idx - 1u];
@@ -1838,6 +1845,7 @@ static void buttons_task_6ms(void)
             refresh_patterns();
         }
         if (m != 0u && prev_m == 0u) {
+            g_menu_idle_ms = 0u;
             g_menu_value = menu_value_for_param(g_menu_param);
             g_ui = UI_MENU_VALUE;
             refresh_patterns();
@@ -1846,16 +1854,18 @@ static void buttons_task_6ms(void)
             menu_exit_save();
         }
     } else if (g_ui == UI_MENU_VALUE) {
-        g_menu_idle_ms = 0u;
         if (up != 0u && prev_up == 0u) {
+            g_menu_idle_ms = 0u;
             bump_menu_value(1);
             refresh_patterns();
         }
         if (dn != 0u && prev_dn == 0u) {
+            g_menu_idle_ms = 0u;
             bump_menu_value(-1);
             refresh_patterns();
         }
         if (m != 0u && prev_m == 0u) {
+            g_menu_idle_ms = 0u;
             menu_apply_value(g_menu_param, g_menu_value);
             g_ui = UI_MENU_PARAM;
             refresh_patterns();
