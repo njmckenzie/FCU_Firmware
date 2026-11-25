@@ -1,0 +1,91 @@
+/* Plain STM8S105 register file for the spare-board display walk.
+   Addresses are the bytes in the datasheet register map.
+   This is not the ST peripheral library. */
+
+#ifndef STM8S105_H
+#define STM8S105_H
+
+#define REG(addr) (*(volatile unsigned char *)(addr))
+
+/* Port registers. ODR is the output latch, DDR is direction
+   (1 = output), CR1 is push-pull when the pin is an output
+   (1 = push-pull, 0 = open-drain). CR2 = 1 selects the
+   faster output slope on a push-pull pin. */
+#define PA_ODR REG(0x5000)
+#define PA_DDR REG(0x5002)
+#define PA_CR1 REG(0x5003)
+#define PA_CR2 REG(0x5004)
+
+#define PB_ODR REG(0x5005)
+#define PB_DDR REG(0x5007)
+#define PB_CR1 REG(0x5008)
+#define PB_CR2 REG(0x5009)
+
+#define PC_ODR REG(0x500A)
+#define PC_DDR REG(0x500C)
+#define PC_CR1 REG(0x500D)
+#define PC_CR2 REG(0x500E)
+
+#define PD_ODR REG(0x500F)
+#define PD_DDR REG(0x5011)
+#define PD_CR1 REG(0x5012)
+#define PD_CR2 REG(0x5013)
+
+#define PE_ODR REG(0x5014)
+#define PE_DDR REG(0x5016)
+#define PE_CR1 REG(0x5017)
+#define PE_CR2 REG(0x5018)
+
+#define PG_ODR REG(0x501E)
+#define PG_DDR REG(0x5020)
+#define PG_CR1 REG(0x5021)
+#define PG_CR2 REG(0x5022)
+
+/* Clock. HSE is the 11.0592 MHz crystal. HSI is the 16 MHz RC. */
+#define CLK_ICKR    REG(0x50C0)
+#define CLK_ECKR    REG(0x50C1)
+#define CLK_CMSR    REG(0x50C3)
+#define CLK_SWR     REG(0x50C4)
+#define CLK_SWCR    REG(0x50C5)
+#define CLK_CKDIVR  REG(0x50C6)
+#define CLK_PCKENR1 REG(0x50C7)
+
+#define CLK_ICKR_HSIEN  0x01
+#define CLK_ICKR_HSIRDY 0x02
+#define CLK_ECKR_HSEEN  0x01
+#define CLK_ECKR_HSERDY 0x02
+#define CLK_SOURCE_HSI  0xE1
+#define CLK_SOURCE_HSE  0xB4
+#define CLK_SWCR_SWBSY  0x01
+#define CLK_SWCR_SWEN   0x02
+#define CLK_SWCR_SWIF   0x08
+#define CLK_PCKENR1_TIM4 0x10
+
+/* Beeper. Reset leaves it off. Writing 0 keeps it off. */
+#define BEEP_CSR REG(0x50F3)
+
+/* I2C would claim PE1 (display data) and PE2 (fan tach). */
+#define I2C_CR1 REG(0x5210)
+
+/* Timer output-enable registers. Clearing them leaves the pins
+   as ordinary GPIO. TIM4 has no pin of its own. */
+#define TIM1_CCER1 REG(0x525C)
+#define TIM1_CCER2 REG(0x525D)
+#define TIM1_BKR   REG(0x526D)
+#define TIM2_CCER1 REG(0x5308)
+#define TIM2_CCER2 REG(0x5309)
+#define TIM3_CR1   REG(0x5320)
+#define TIM3_CCER1 REG(0x5327)
+
+#define TIM4_CR1  REG(0x5340)
+#define TIM4_SR   REG(0x5342)
+#define TIM4_EGR  REG(0x5343)
+#define TIM4_CNTR REG(0x5344)
+#define TIM4_PSCR REG(0x5345)
+#define TIM4_ARR  REG(0x5346)
+
+#define TIM4_CR1_CEN 0x01
+#define TIM4_SR_UIF  0x01
+#define TIM4_EGR_UG  0x01
+
+#endif
