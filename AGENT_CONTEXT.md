@@ -82,7 +82,7 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 | Microcontroller | **STM8S105S6T6C** (LQFP44, 32 KB flash, 2 KB RAM, 1 KB data EEPROM) | Everything |
 | Crystal | 11.0592 MHz on pins 2/3 | Divides exactly into 9600 baud |
 | RS-485 transceiver | IC6 "6L8184" (MAX485 pinout) | Modbus |
-| EEPROM | ATMLH032 (AT24C32), I2C address 0x50, WP tied low | Settings |
+| EEPROM | ATMLH032 marking → **AT24C02-class** (256 B, 1-byte addr, 8-byte pages; docs formerly said C32), I2C 0x50, WP tied low | Settings |
 | Relay driver | ULN2003A (inverting sink: MCU high → relay on) | Relays and CN7 outputs |
 | Optocouplers | IC3 (fan speed command out), IC4 (fan tach in), IC8 (NET1 input) | Isolation |
 | Shift register | 74HC164 on the display board (**no output latch**) | Display segments and LEDs |

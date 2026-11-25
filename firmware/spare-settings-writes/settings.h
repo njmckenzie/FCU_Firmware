@@ -1,53 +1,78 @@
-/* Shared settings for spare-settings-writes (build step 4).
-   One EEPROM block: magic + version + fields + checksum.
-
-   IMPORTANT: checksum covers only bytes before `checksum`.
-   Do NOT use (sizeof(settings_t) - 2) — the struct has trailing
-   padding after `checksum`, so that formula includes the checksum
-   field itself and boot always rejects the block (no persist). */
+/* Settings blob for spare-settings-writes (build step 4).
+ *
+ * Board EEPROM marking decodes as AT24C02-class (256 bytes, 1-byte
+ * word address, 8-byte pages) — not AT24C32 (2-byte address).
+ * Store a fixed 32-byte packed image (no C struct padding). */
 
 #ifndef SETTINGS_H
 #define SETTINGS_H
 
-#include <stddef.h>
-
 #define SETTINGS_MAGIC   0xA5u
-#define SETTINGS_VERSION 2u   /* v2: checksum length = offsetof */
+#define SETTINGS_VERSION 3u   /* v3: AT24C02 protocol + packed blob */
 
-/* EEPROM byte address of the block (AT24C32). */
-#define SETTINGS_EE_ADDR 0x0000u
+#define SETTINGS_EE_ADDR 0x00u
+#define SETTINGS_BLOB_LEN 32u
 
+/* Packed layout (byte offsets): */
+#define SET_OFF_MAGIC      0u
+#define SET_OFF_VERSION    1u
+#define SET_OFF_ON         2u
+#define SET_OFF_MODE       3u
+#define SET_OFF_FAN        4u
+#define SET_OFF_SP_HI      5u
+#define SET_OFF_SP_LO      6u
+#define SET_OFF_COOL       7u
+#define SET_OFF_HEAT       8u
+#define SET_OFF_COMFORT    9u
+#define SET_OFF_COOL_STOP  10u
+#define SET_OFF_ULTRA      11u
+#define SET_OFF_VALVE      12u
+#define SET_OFF_UNITS      13u
+#define SET_OFF_ADDR       14u
+#define SET_OFF_ROOM_SRC   15u
+#define SET_OFF_HUMID      16u
+#define SET_OFF_FAN_MIN_LO 17u
+#define SET_OFF_FAN_MIN_HI 18u
+#define SET_OFF_FAN_MAX_LO 19u
+#define SET_OFF_FAN_MAX_HI 20u
+#define SET_OFF_CUSTOM_LO  21u
+#define SET_OFF_CUSTOM_HI  22u
+#define SET_OFF_MB_TEMP_F  23u
+/* 24..29 reserved */
+#define SET_OFF_SUM_LO     30u
+#define SET_OFF_SUM_HI     31u
+#define SETTINGS_SUM_LEN   30u  /* bytes before checksum */
+
+/* Live RAM copy (not the EEPROM image). */
 typedef struct {
-    unsigned char magic;
-    unsigned char version;
-
-    unsigned char on_off;       /* 0/1 */
-    unsigned char mode;         /* 0 auto … 4 heat */
-    unsigned char fan;          /* 2/3/4/6/7 */
-
-    unsigned char sp_hi_f;      /* whole °F */
+    unsigned char on_off;
+    unsigned char mode;
+    unsigned char fan;
+    unsigned char sp_hi_f;
     unsigned char sp_lo_f;
-    unsigned char cool_sp_f;    /* whole °F (Modbus tenths derived) */
+    unsigned char cool_sp_f;
     unsigned char heat_sp_f;
-
-    unsigned char comfort_floor; /* param 07 */
-    unsigned char cool_stop;     /* param 08 */
-    unsigned char ultra_low;     /* param 09 */
-    unsigned char valve_fitted;  /* param 10 */
-    unsigned char units_f;       /* param 12: 1=°F */
-    unsigned char mb_addr;       /* param 14: 1–99 */
-    unsigned char room_src;      /* param 21 */
-    unsigned char humid_tgt;     /* param 22 */
-
-    unsigned int fan_min_rpm;    /* 28405 */
-    unsigned int fan_max_rpm;    /* 28406 */
-    unsigned int custom_rpm;     /* 28407 */
-    unsigned char mb_temp_f;     /* 28420: 1=tenths °F */
-
-    unsigned char reserved[8];
-    unsigned int checksum;       /* sum of bytes before this field */
+    unsigned char comfort_floor;
+    unsigned char cool_stop;
+    unsigned char ultra_low;
+    unsigned char valve_fitted;
+    unsigned char units_f;
+    unsigned char mb_addr;
+    unsigned char room_src;
+    unsigned char humid_tgt;
+    unsigned int  fan_min_rpm;
+    unsigned int  fan_max_rpm;
+    unsigned int  custom_rpm;
+    unsigned char mb_temp_f;
 } settings_t;
 
-#define SETTINGS_SUM_LEN ((unsigned int)offsetof(settings_t, checksum))
+/* EEPROM driver errors (46918). */
+#define EE_ERR_NONE        0u
+#define EE_ERR_READY       1u
+#define EE_ERR_ADDR_NACK   2u
+#define EE_ERR_DATA_NACK   3u
+#define EE_ERR_READ        4u
+#define EE_ERR_VERIFY      5u
+#define EE_ERR_LOAD_BAD    6u
 
 #endif

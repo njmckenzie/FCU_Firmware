@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       202u   /* 2.02 — EEPROM checksum persist fix */
+#define FW_VERSION       203u   /* 2.03 — AT24C02 1-byte addr + packed blob */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -48,8 +48,9 @@
 #define BTN_HOLD_MS    10000u
 #define MENU_TO_MS     20000u
 
+/* Board marking → AT24C02-class: 256 B, 1-byte word addr, 8-byte pages. */
 #define EE_ADDR_7BIT   0x50u
-#define EE_PAGE_SIZE   32u
+#define EE_PAGE_SIZE   8u
 
 #define BIT_SET(reg, mask) \
     ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
@@ -72,6 +73,8 @@ static unsigned int  g_ms_accum;
 static unsigned int  g_mb_ok;
 static unsigned int  g_mb_crc_err;
 static unsigned int  g_ee_writes;
+static unsigned char g_ee_err;       /* last EEPROM error → 46918 */
+static unsigned char g_ee_load;      /* 0=from EE, 1=defaults → 46919 */
 
 static settings_t    g_set;
 static unsigned char g_mb_addr;       /* live slave address */
@@ -439,7 +442,8 @@ unsigned char __sdcc_external_startup(void)
     return 0;
 }
 
-/* ---- AT24C32 bit-bang (PB5 SCL, PB6 SDA) ---- */
+/* ---- AT24C02 bit-bang (PB5 SCL, PB6 SDA, addr 0x50) ----
+   1-byte word address, 8-byte pages. WP tied low on board. */
 
 static void ee_scl_hi(void)
 {
@@ -469,31 +473,30 @@ static unsigned char ee_sda_read(void)
     return ((PB_IDR & (1u << 6)) != 0u) ? 1u : 0u;
 }
 
-static void ee_delay(void)
+/* Bit-time delay — no mux here (keep SCL edges clean). */
+static void ee_bit_delay(void)
 {
-    mux_poll();
-    /* Slower bit-bang (~standard-mode I2C) for reliable ACK. */
-    spin_n(40u);
+    spin_n(60u);
 }
 
 static void ee_start(void)
 {
     ee_sda_hi();
     ee_scl_hi();
-    ee_delay();
+    ee_bit_delay();
     ee_sda_lo();
-    ee_delay();
+    ee_bit_delay();
     ee_scl_lo();
 }
 
 static void ee_stop(void)
 {
     ee_sda_lo();
-    ee_delay();
+    ee_bit_delay();
     ee_scl_hi();
-    ee_delay();
+    ee_bit_delay();
     ee_sda_hi();
-    ee_delay();
+    ee_bit_delay();
 }
 
 static unsigned char ee_write_byte(unsigned char b)
@@ -507,22 +510,22 @@ static unsigned char ee_write_byte(unsigned char b)
         } else {
             ee_sda_lo();
         }
-        ee_delay();
+        ee_bit_delay();
         ee_scl_hi();
-        ee_delay();
+        ee_bit_delay();
         ee_scl_lo();
         b = (unsigned char)(b << 1);
     }
     ee_sda_hi();
-    ee_delay();
+    ee_bit_delay();
     ee_scl_hi();
-    ee_delay();
+    ee_bit_delay();
     ack = ee_sda_read() ? 0u : 1u;
     ee_scl_lo();
     return ack;
 }
 
-static unsigned char ee_read_byte(unsigned char ack)
+static unsigned char ee_read_byte(unsigned char do_ack)
 {
     unsigned char i;
     unsigned char b;
@@ -531,22 +534,22 @@ static unsigned char ee_read_byte(unsigned char ack)
     ee_sda_hi();
     for (i = 0u; i < 8u; i++) {
         b = (unsigned char)(b << 1);
-        ee_delay();
+        ee_bit_delay();
         ee_scl_hi();
-        ee_delay();
+        ee_bit_delay();
         if (ee_sda_read() != 0u) {
             b = (unsigned char)(b | 1u);
         }
         ee_scl_lo();
     }
-    if (ack != 0u) {
+    if (do_ack != 0u) {
         ee_sda_lo();
     } else {
         ee_sda_hi();
     }
-    ee_delay();
+    ee_bit_delay();
     ee_scl_hi();
-    ee_delay();
+    ee_bit_delay();
     ee_scl_lo();
     ee_sda_hi();
     return b;
@@ -556,21 +559,24 @@ static unsigned char ee_wait_ready(void)
 {
     unsigned int guard;
 
-    guard = 4000u;
+    guard = 8000u;
     while (guard != 0u) {
+        mux_poll();
         ee_start();
         if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) != 0u) {
             ee_stop();
             return 1u;
         }
         ee_stop();
-        spin_n(50u);
+        spin_n(80u);
         guard--;
     }
+    g_ee_err = EE_ERR_READY;
     return 0u;
 }
 
-static unsigned char ee_read(unsigned int addr, unsigned char *buf, unsigned char len)
+/* AT24C02: device + 1-byte word address (NOT 2-byte C32 addressing). */
+static unsigned char ee_read(unsigned char addr, unsigned char *buf, unsigned char len)
 {
     unsigned char i;
 
@@ -580,38 +586,38 @@ static unsigned char ee_read(unsigned int addr, unsigned char *buf, unsigned cha
     ee_start();
     if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u) {
         ee_stop();
+        g_ee_err = EE_ERR_ADDR_NACK;
         return 0u;
     }
-    if (ee_write_byte((unsigned char)(addr >> 8)) == 0u) {
+    if (ee_write_byte(addr) == 0u) {
         ee_stop();
-        return 0u;
-    }
-    if (ee_write_byte((unsigned char)(addr & 0xFFu)) == 0u) {
-        ee_stop();
+        g_ee_err = EE_ERR_ADDR_NACK;
         return 0u;
     }
     ee_start();
     if (ee_write_byte((unsigned char)((EE_ADDR_7BIT << 1) | 1u)) == 0u) {
         ee_stop();
+        g_ee_err = EE_ERR_ADDR_NACK;
         return 0u;
     }
     for (i = 0u; i < len; i++) {
         buf[i] = ee_read_byte((i + 1u) < len ? 1u : 0u);
+        mux_poll();
     }
     ee_stop();
     return 1u;
 }
 
-static unsigned char ee_write(unsigned int addr, const unsigned char *buf, unsigned char len)
+static unsigned char ee_write(unsigned char addr, const unsigned char *buf, unsigned char len)
 {
     unsigned char i;
     unsigned char chunk;
     unsigned char off;
-    unsigned int a;
+    unsigned char a;
 
     off = 0u;
     while (off < len) {
-        a = (unsigned int)(addr + off);
+        a = (unsigned char)(addr + off);
         chunk = (unsigned char)(EE_PAGE_SIZE - (a % EE_PAGE_SIZE));
         if (chunk > (unsigned char)(len - off)) {
             chunk = (unsigned char)(len - off);
@@ -622,58 +628,135 @@ static unsigned char ee_write(unsigned int addr, const unsigned char *buf, unsig
         ee_start();
         if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u) {
             ee_stop();
+            g_ee_err = EE_ERR_ADDR_NACK;
             return 0u;
         }
-        if (ee_write_byte((unsigned char)(a >> 8)) == 0u) {
+        if (ee_write_byte(a) == 0u) {
             ee_stop();
-            return 0u;
-        }
-        if (ee_write_byte((unsigned char)(a & 0xFFu)) == 0u) {
-            ee_stop();
+            g_ee_err = EE_ERR_ADDR_NACK;
             return 0u;
         }
         for (i = 0u; i < chunk; i++) {
             if (ee_write_byte(buf[off + i]) == 0u) {
                 ee_stop();
+                g_ee_err = EE_ERR_DATA_NACK;
                 return 0u;
             }
         }
         ee_stop();
-        off = (unsigned char)(off + chunk);
+        /* Internal write cycle (~5 ms); poll ACK before next page. */
         g_ee_writes++;
+        off = (unsigned char)(off + chunk);
+        mux_poll();
+    }
+    if (ee_wait_ready() == 0u) {
+        return 0u;
     }
     return 1u;
 }
 
-/* ---- settings ---- */
+/* ---- settings (packed 32-byte EEPROM image) ---- */
 
-static unsigned int settings_checksum(const settings_t *s)
+static unsigned int blob_checksum(const unsigned char *b)
 {
-    const unsigned char *p;
     unsigned int sum;
-    unsigned int i;
+    unsigned char i;
 
-    p = (const unsigned char *)s;
     sum = 0u;
-    /* Only bytes before checksum — never sizeof-2 (trailing pad). */
     for (i = 0u; i < SETTINGS_SUM_LEN; i++) {
-        sum = (unsigned int)(sum + p[i]);
+        sum = (unsigned int)(sum + b[i]);
     }
     return sum;
 }
 
+static void settings_pack(unsigned char *b, const settings_t *s)
+{
+    unsigned char i;
+    unsigned int sum;
+
+    for (i = 0u; i < SETTINGS_BLOB_LEN; i++) {
+        b[i] = 0u;
+    }
+    b[SET_OFF_MAGIC] = SETTINGS_MAGIC;
+    b[SET_OFF_VERSION] = SETTINGS_VERSION;
+    b[SET_OFF_ON] = s->on_off;
+    b[SET_OFF_MODE] = s->mode;
+    b[SET_OFF_FAN] = s->fan;
+    b[SET_OFF_SP_HI] = s->sp_hi_f;
+    b[SET_OFF_SP_LO] = s->sp_lo_f;
+    b[SET_OFF_COOL] = s->cool_sp_f;
+    b[SET_OFF_HEAT] = s->heat_sp_f;
+    b[SET_OFF_COMFORT] = s->comfort_floor;
+    b[SET_OFF_COOL_STOP] = s->cool_stop;
+    b[SET_OFF_ULTRA] = s->ultra_low;
+    b[SET_OFF_VALVE] = s->valve_fitted;
+    b[SET_OFF_UNITS] = s->units_f;
+    b[SET_OFF_ADDR] = s->mb_addr;
+    b[SET_OFF_ROOM_SRC] = s->room_src;
+    b[SET_OFF_HUMID] = s->humid_tgt;
+    b[SET_OFF_FAN_MIN_LO] = (unsigned char)(s->fan_min_rpm & 0xFFu);
+    b[SET_OFF_FAN_MIN_HI] = (unsigned char)(s->fan_min_rpm >> 8);
+    b[SET_OFF_FAN_MAX_LO] = (unsigned char)(s->fan_max_rpm & 0xFFu);
+    b[SET_OFF_FAN_MAX_HI] = (unsigned char)(s->fan_max_rpm >> 8);
+    b[SET_OFF_CUSTOM_LO] = (unsigned char)(s->custom_rpm & 0xFFu);
+    b[SET_OFF_CUSTOM_HI] = (unsigned char)(s->custom_rpm >> 8);
+    b[SET_OFF_MB_TEMP_F] = s->mb_temp_f;
+    sum = blob_checksum(b);
+    b[SET_OFF_SUM_LO] = (unsigned char)(sum & 0xFFu);
+    b[SET_OFF_SUM_HI] = (unsigned char)(sum >> 8);
+}
+
+static unsigned char settings_unpack(settings_t *s, const unsigned char *b)
+{
+    unsigned int sum;
+    unsigned int got;
+
+    if (b[SET_OFF_MAGIC] != SETTINGS_MAGIC) {
+        return 0u;
+    }
+    if (b[SET_OFF_VERSION] != SETTINGS_VERSION) {
+        return 0u;
+    }
+    sum = blob_checksum(b);
+    got = (unsigned int)b[SET_OFF_SUM_LO]
+        | ((unsigned int)b[SET_OFF_SUM_HI] << 8);
+    if (sum != got) {
+        return 0u;
+    }
+    if (b[SET_OFF_ADDR] < 1u || b[SET_OFF_ADDR] > 99u) {
+        return 0u;
+    }
+
+    s->on_off = b[SET_OFF_ON];
+    s->mode = b[SET_OFF_MODE];
+    s->fan = b[SET_OFF_FAN];
+    s->sp_hi_f = b[SET_OFF_SP_HI];
+    s->sp_lo_f = b[SET_OFF_SP_LO];
+    s->cool_sp_f = b[SET_OFF_COOL];
+    s->heat_sp_f = b[SET_OFF_HEAT];
+    s->comfort_floor = b[SET_OFF_COMFORT];
+    s->cool_stop = b[SET_OFF_COOL_STOP];
+    s->ultra_low = b[SET_OFF_ULTRA];
+    s->valve_fitted = b[SET_OFF_VALVE];
+    s->units_f = b[SET_OFF_UNITS];
+    s->mb_addr = b[SET_OFF_ADDR];
+    s->room_src = b[SET_OFF_ROOM_SRC];
+    s->humid_tgt = b[SET_OFF_HUMID];
+    s->fan_min_rpm = (unsigned int)b[SET_OFF_FAN_MIN_LO]
+                   | ((unsigned int)b[SET_OFF_FAN_MIN_HI] << 8);
+    s->fan_max_rpm = (unsigned int)b[SET_OFF_FAN_MAX_LO]
+                   | ((unsigned int)b[SET_OFF_FAN_MAX_HI] << 8);
+    s->custom_rpm = (unsigned int)b[SET_OFF_CUSTOM_LO]
+                  | ((unsigned int)b[SET_OFF_CUSTOM_HI] << 8);
+    s->mb_temp_f = b[SET_OFF_MB_TEMP_F];
+    return 1u;
+}
+
 static void settings_defaults(settings_t *s)
 {
-    unsigned int i;
-
-    for (i = 0u; i < (unsigned int)sizeof(settings_t); i++) {
-        ((unsigned char *)s)[i] = 0u;
-    }
-    s->magic = SETTINGS_MAGIC;
-    s->version = SETTINGS_VERSION;
     s->on_off = 1u;
-    s->mode = 1u;           /* cool */
-    s->fan = 6u;            /* auto */
+    s->mode = 1u;
+    s->fan = 6u;
     s->sp_hi_f = 86u;
     s->sp_lo_f = 46u;
     s->cool_sp_f = 78u;
@@ -690,37 +773,21 @@ static void settings_defaults(settings_t *s)
     s->fan_max_rpm = 1600u;
     s->custom_rpm = 800u;
     s->mb_temp_f = 1u;
-    s->checksum = settings_checksum(s);
-}
-
-static unsigned char settings_block_valid(const settings_t *s)
-{
-    if (s->magic != SETTINGS_MAGIC) {
-        return 0u;
-    }
-    if (s->version != SETTINGS_VERSION) {
-        return 0u;
-    }
-    if (s->checksum != settings_checksum(s)) {
-        return 0u;
-    }
-    if (s->mb_addr < 1u || s->mb_addr > 99u) {
-        return 0u;
-    }
-    return 1u;
 }
 
 static void settings_save(void);
 
 static void settings_load(void)
 {
-    settings_t tmp;
+    unsigned char blob[SETTINGS_BLOB_LEN];
 
-    if (ee_read(SETTINGS_EE_ADDR, (unsigned char *)&tmp,
-                (unsigned char)sizeof(tmp)) != 0u
-        && settings_block_valid(&tmp) != 0u) {
-        g_set = tmp;
+    g_ee_err = EE_ERR_NONE;
+    if (ee_read(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) != 0u
+        && settings_unpack(&g_set, blob) != 0u) {
+        g_ee_load = 0u;
     } else {
+        g_ee_err = EE_ERR_LOAD_BAD;
+        g_ee_load = 1u;
         settings_defaults(&g_set);
         settings_save();
     }
@@ -729,25 +796,39 @@ static void settings_load(void)
 
 static void settings_save(void)
 {
-    settings_t verify;
+    unsigned char blob[SETTINGS_BLOB_LEN];
+    unsigned char verify[SETTINGS_BLOB_LEN];
+    unsigned char i;
+    unsigned char ok;
 
-    g_set.magic = SETTINGS_MAGIC;
-    g_set.version = SETTINGS_VERSION;
-    g_set.checksum = settings_checksum(&g_set);
-
+    settings_pack(blob, &g_set);
     g_busy_mux = 1u;
-    if (ee_write(SETTINGS_EE_ADDR, (const unsigned char *)&g_set,
-                 (unsigned char)sizeof(g_set)) == 0u) {
+    g_ee_err = EE_ERR_NONE;
+    if (ee_write(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) == 0u) {
         g_busy_mux = 0u;
         selects_off();
         return;
     }
-    /* Confirm the chip actually retained the block. */
-    (void)ee_read(SETTINGS_EE_ADDR, (unsigned char *)&verify,
-                  (unsigned char)sizeof(verify));
+    if (ee_read(SETTINGS_EE_ADDR, verify, SETTINGS_BLOB_LEN) == 0u) {
+        g_ee_err = EE_ERR_READ;
+        g_busy_mux = 0u;
+        selects_off();
+        return;
+    }
+    ok = 1u;
+    for (i = 0u; i < SETTINGS_BLOB_LEN; i++) {
+        if (verify[i] != blob[i]) {
+            ok = 0u;
+            break;
+        }
+    }
+    if (ok == 0u) {
+        g_ee_err = EE_ERR_VERIFY;
+    } else {
+        g_set_dirty = 0u;
+    }
     g_busy_mux = 0u;
     selects_off();
-    g_set_dirty = 0u;
 }
 
 static void settings_mark_dirty(void)
@@ -1208,6 +1289,8 @@ static unsigned int input_get(unsigned int addr)
     case 46915u: return g_mb_ok;
     case 46916u: return g_mb_crc_err;
     case 46917u: return g_ee_writes;
+    case 46918u: return (unsigned int)g_ee_err;  /* last EEPROM error */
+    case 46919u: return (unsigned int)g_ee_load; /* 0=EE ok, 1=defaults */
     default:
         return 0xFFFFu;
     }
@@ -1825,6 +1908,8 @@ void main(void)
     g_mb_ok = 0u;
     g_mb_crc_err = 0u;
     g_ee_writes = 0u;
+    g_ee_err = EE_ERR_NONE;
+    g_ee_load = 1u;
     g_pending_addr = 0u;
     g_addr_pending = 0u;
     g_ui = UI_MAIN;
