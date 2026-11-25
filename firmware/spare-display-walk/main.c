@@ -7,11 +7,19 @@
      2. Shift 0xFF into the 74HC164 and pull each select LOW in
         turn so every segment/LED that is wired should light.
 
+   SWIM note: stm8flash read/write can leave the CPU halted under
+   SWIM even when NRST is high (~4 V). After every flash or verify,
+   run: stm8flash -c stlinkv2 -p 'stm8s105?6' -R
+   or power-cycle PROG1 +5 V. Without that, PB7 stays dead.
+
    Clock: HSI only at 16 MHz. The crystal is not used, so a dead
    HSE cannot hang or confuse timing.
 
    Timing uses a CPU busy-wait, not TIM4, so a stopped timer
    cannot freeze the loop in the dark.
+
+   Earliest proof: __sdcc_external_startup() wiggles PB7 before
+   any other init, then returns into the normal blast loop.
 
    Pin setup (checked against STM8S105 + AGENT_CONTEXT):
      PE1 pin 35  '164 data   true open-drain: DDR=1, CR1=0,
@@ -150,8 +158,43 @@ static void outputs_safe(void)
     BIT_SET(PG_DDR, (1u << 0) | (1u << 1));
 }
 
+/* Busy-wait that works at reset clock (HSI/8 ≈ 2 MHz) or later. */
+static void spin_delay(unsigned int loops)
+{
+    while (loops != 0u) {
+        volatile unsigned char inner;
+
+        inner = 200u;
+        while (inner != 0u) {
+            inner--;
+        }
+        loops--;
+    }
+}
+
+/* First GPIO activity after reset: PB7 only. Runs from crt before
+   data init and before main(). If this never shows on a scope, the
+   chip is not executing (halted under SWIM, wrong image, etc.). */
+static void pb7_earliest_blink(void)
+{
+    unsigned char n;
+
+    BIT_CLR(PB_ODR, 1u << 7);
+    BIT_SET(PB_CR1, 1u << 7);
+    BIT_SET(PB_DDR, 1u << 7);
+
+    /* ~10 edges at a visible rate on the reset clock. */
+    for (n = 0u; n < 10u; n++) {
+        BIT_SET(PB_ODR, 1u << 7);
+        spin_delay(80u);
+        BIT_CLR(PB_ODR, 1u << 7);
+        spin_delay(80u);
+    }
+}
+
 unsigned char __sdcc_external_startup(void)
 {
+    pb7_earliest_blink();
     outputs_safe();
     return 0;
 }
