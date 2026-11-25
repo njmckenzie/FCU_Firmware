@@ -173,8 +173,8 @@ The display board is a separate panel (PCB MXLK04-D10, label 82300061, 2020-08-0
 | 1 | 36 (PE0) | IR receiver output (REC1, via R43) |
 | 2 | 35 (PE1) | 74HC164 data (19.5 kΩ pull-up on the display board) |
 | 3 | 37 (PD0) | 74HC164 clock |
-| 4 | 32 (PG0) | Digit 1 select (Q3) |
-| 5 | 31 (PC7) | Digit 2 select (Q6) |
+| 4 | 32 (PG0) | Digit 1 select (Q3) — **right** |
+| 5 | 31 (PC7) | Digit 2 select (Q6) — **left** |
 | 6 | 30 (PC6) | LED group select (Q5) |
 | 7 | 27 (PC5) | Button SW3 (pressed = low) |
 | 8 | 26 (PC3) | Button SW2, Down |

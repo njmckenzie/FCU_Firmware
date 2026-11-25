@@ -1,9 +1,9 @@
 /* Spare-board segment finder — button-stepped Q/slot walk.
 
    24 steps (wrap at ends):
-     0–7:   Digit 1, Q0–Q7
+     0–7:   Digit 1 (RIGHT/PG0), Q0–Q7
      8–15:  LED group, Q0–Q7
-     16–23: Digit 2, Q0–Q7
+     16–23: Digit 2 (LEFT/PC7), Q0–Q7
 
    Buttons (active low):
      Up (PC2)   = next step
@@ -162,7 +162,7 @@ static void select_slot(unsigned char slot)
     BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
 
     if (slot == SLOT_DIGIT_1) {
-        BIT_CLR(PG_ODR, 1u << 0); /* CN8 pin 4 / PG0 */
+        BIT_CLR(PG_ODR, 1u << 0); /* CN8 pin 4 / PG0 — Digit 1 RIGHT */
         BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
     } else if (slot == SLOT_LED_GROUP) {
         BIT_SET(PG_ODR, 1u << 0);
@@ -171,7 +171,7 @@ static void select_slot(unsigned char slot)
     } else {
         BIT_SET(PG_ODR, 1u << 0);
         BIT_SET(PC_ODR, 1u << 6);
-        BIT_CLR(PC_ODR, 1u << 7); /* CN8 pin 5 / PC7 */
+        BIT_CLR(PC_ODR, 1u << 7); /* CN8 pin 5 / PC7 — Digit 2 LEFT */
     }
 }
 

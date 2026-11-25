@@ -1,6 +1,8 @@
 /* Segment / LED map from spare-board segment-finder walk.
    Nate: pressed M once (active-low), then all 24 steps
-   (2026-11-25). Digit 1 and digit 2 share the same Q map.
+   (2026-11-25). Digit 1 (RIGHT/PG0) and Digit 2 (LEFT/PC7)
+   share the same Q map. Tens = left; ones = right.
+
    Full write-up: docs/segment-finder-map.md (Project store) and
    SEGMENT_MAP.md in this folder.
 
@@ -21,7 +23,7 @@
 /* Select re-assert / button poll period while holding one lamp. */
 #define SLOT_HOLD_MS 2
 
-/* ---- Digit segments (both digit 1 and digit 2) ----
+/* ---- Digit segments (Digit 1 right + Digit 2 left) ----
    Q0=g  Q1=f  Q2=a  Q3=b  Q4=d  Q5=dp  Q6=e  Q7=c
 */
 #define SEG_A_Q  2

@@ -4,7 +4,14 @@ Canonical Project-store note: use the FCU Project `docs/segment-finder-map.md` w
 
 **Source:** Nate, 2026-11-25 — M once, then 24-step walk. Working polarity = **active-low**.
 
-## Digits (both identical)
+## Digit positions
+
+| Name | Select | Panel |
+|------|--------|-------|
+| **Digit 2** | PC7 / CN8 pin 5 | **Left** (tens) |
+| **Digit 1** | PG0 / CN8 pin 4 | **Right** (ones) |
+
+## Digits (both identical Q map)
 
 | Q | Seg | Mask |
 |---|-----|------|

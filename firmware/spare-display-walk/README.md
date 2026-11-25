@@ -19,9 +19,11 @@ Lights **exactly one** '164 output in **one** select slot. 24 steps, wrapping at
 
 | Steps | Mux slot | Outputs |
 |---|---|---|
-| 0–7 | Digit 1 (PG0 / CN8 pin 4) | Q0 → Q7 |
+| 0–7 | **Digit 1 right** (PG0 / CN8 pin 4) | Q0 → Q7 |
 | 8–15 | LED group (PC6 / CN8 pin 6) | Q0 → Q7 |
-| 16–23 | Digit 2 (PC7 / CN8 pin 5) | Q0 → Q7 |
+| 16–23 | **Digit 2 left** (PC7 / CN8 pin 5) | Q0 → Q7 |
+
+**Digit positions:** Digit 2 (PC7) = **left**; Digit 1 (PG0) = **right**.
 
 Drive path (proven solid-0xFF / sensor-display path — **no TIM4**):
 
