@@ -8,6 +8,7 @@ Owner: Nate. He is an engineer (naval architecture, PE) but not a firmware speci
 - Plain-English explanations.
 - Line breaks between items, so it is clear where one item ends and the next begins.
 - Bench instructions as numbered steps, each naming the exact pin or connector.
+- Always pair **port names with package pin numbers** in Nate-facing notes (e.g. **PE2 / pin 34**, **PD2 / pin 39**), not port alone.
 
 ---
 
@@ -57,9 +58,10 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-count-test` — 0–99 count (~1 s/step); even = heat + DP on digit 1; odd = cool + DP on digit 2.
 - `firmware/spare-sensor-display` — room (PB2) / coil (PB3) °F on the digits; room↔coil alternate; Fan toggles; on **main** (PR #20).
 - `firmware/spare-modbus-reads` — UART2 RS-485 Modbus RTU slave (addr 15, 9600 8N1): FC 03/04 reads; RX IRQ + HSE; on **main** (PR #22).
-- `firmware/spare-settings-writes` — step 4: AT24C32 EEPROM (PB5/PB6), settings menu, FC 06/16 writes; keeps Modbus RX IRQ + HSE; **PR pending / not flashed** until Nate OK.
+- `firmware/spare-settings-writes` — step 4: AT24C02-class EEPROM (PB5/PB6), settings menu, FC 06/16 writes; on **main** (PR #23/#24, FW 205).
+- `firmware/spare-fan-loop` — step 5: TIM3 PD2 / pin 39 PWM (active low), PE2 / pin 34 tach **poll-only**, PI rpm loop, E0; FW **310** (46912 duty PI fix; contiguous 46801–46919; flash when Nate OK).
 
-**Still ahead:** fan closed-loop / PWM, valve, DHT22, full control logic (sections 5–8).
+**Still ahead:** valve, DHT22, full control logic (sections 6–8).
 
 **Safety (do not skip):**
 - Unlock and flash **only with Nate’s explicit OK**, and only on the named board (spare until he says otherwise). Unlock erases the chip.
