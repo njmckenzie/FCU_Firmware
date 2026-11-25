@@ -2,16 +2,21 @@
 
 Counts **0 → 99 → 0**, **1.0 s** wall time per value (TIM4 2 ms slots × 500).
 
+## Digit positions
+
+| Name | Select | Panel |
+|------|--------|-------|
+| **Digit 2** | PC7 / CN8 pin 5 | **Left** (tens) |
+| **Digit 1** | PG0 / CN8 pin 4 | **Right** (ones) |
+
 ## What you should see
 
 Both digits and the mode LED appear **lit together** (fast ~6 ms mux / persistence of vision).
 
 | Value | LED | Decimal points |
 |---|---|---|
-| **Even** | **LED9 heat** | Digit **1** (PG0, physical **right**) DP on |
-| **Odd** | **LED7 cool** | Digit **2** (PC7, physical **left**) DP on |
-
-**Digit order:** left = tens (digit 2 / PC7), right = ones (digit 1 / PG0).
+| **Even** | **LED9 heat** | Digit **1** (right) DP on |
+| **Odd** | **LED7 cool** | Digit **2** (left) DP on |
 
 ## Drive
 

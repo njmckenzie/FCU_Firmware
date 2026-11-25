@@ -16,7 +16,7 @@ Read the two NTC thermistors and show temperatures on the two-digit display so t
 - Both are 5 kΩ @ 25 °C NTCs (manual resistance chart; β ≈ 3470).
 - Divider: ~5.1 kΩ pull-up to VDDA, 33 kΩ series into the ADC.
 - Display map: use `spare-display-walk/display_map.h` (Light Test measured Q0–Q7).
-- Selects: digit 1 = PG0, digit 2 = PC7, LED group = PC6 (active-low).
+- Selects: **Digit 1 = PG0 = right**, **Digit 2 = PC7 = left**, LED group = PC6 (active-low).
 - Segments via PE1/PE2 → 74HC164 (open-drain data, settle before clock).
 
 ## Firmware sketch (next PR, not this note)

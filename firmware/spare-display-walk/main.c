@@ -115,11 +115,11 @@ static void select_slot(unsigned char slot)
     shift_bus_idle_ones();
 
     if (slot == SLOT_DIGIT_1) {
-        BIT_CLR(PG_ODR, 1u << 0); /* CN8 pin 4 / PG0 */
+        BIT_CLR(PG_ODR, 1u << 0); /* CN8 pin 4 / PG0 — Digit 1 RIGHT */
     } else if (slot == SLOT_LED_GROUP) {
         BIT_CLR(PC_ODR, 1u << 6); /* CN8 pin 6 / PC6 */
     } else {
-        BIT_CLR(PC_ODR, 1u << 7); /* CN8 pin 5 / PC7 */
+        BIT_CLR(PC_ODR, 1u << 7); /* CN8 pin 5 / PC7 — Digit 2 LEFT */
     }
 }
 

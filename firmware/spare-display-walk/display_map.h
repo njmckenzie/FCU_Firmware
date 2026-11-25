@@ -1,6 +1,6 @@
 /* Measured from Light Test.mp4 (Nate approved). Walk: one Q at a
-   time, digit 1 → LED group → digit 2. Digits share Q0–Q6 for
-   a–g. Digit 2 on Q7 lights segment c, not dp — measured quirk.
+   time, digit 1 (RIGHT/PG0) → LED → digit 2 (LEFT/PC7). Digits
+   share Q0–Q6 for a–g. Digit 2 on Q7 lights segment c, not dp.
 
    LED group: each Q below is the alone-lit output. On Q0–Q3 the
    walk also co-lit the white/heat partner (LED4/5/6/7 with

@@ -18,9 +18,9 @@ Building this folder does not write the chip. Flash only with Nate’s OK on whi
 2. For **Q0** through **Q7**:
    - PB7 blinks `(Q+1)` times (optional place-keeper on a scope or LED on pin 14).
    - Shift that single bit (PE1 open-drain with settle; blank first).
-   - **Digit 1** select low ~1 s (PG0 / CN8 pin 4).
+   - **Digit 1** (**right**) select low ~1 s (PG0 / CN8 pin 4).
    - **LED group** select low ~1 s (PC6 / CN8 pin 6).
-   - **Digit 2** select low ~1 s (PC7 / CN8 pin 5).
+   - **Digit 2** (**left**) select low ~1 s (PC7 / CN8 pin 5).
 3. Repeat from the dark pause.
 
 Selects are never left stuck high while a lamp should be on: blank → shift → one select low → blank again.
