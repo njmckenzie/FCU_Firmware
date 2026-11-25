@@ -9,7 +9,7 @@ Extends settings + Modbus writes with:
 - Fan button (PC1) cycles ultra-low → low → medium → high → auto
 - Power button (PE5) toggles on/off on the main screen
 
-FW **46901 = 305**. Tach period from TIM4 `g_ms` (not TIM2). **46911** = live PE2 level. Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue.
+FW **46901 = 306** (305 tach OK on bench; 306 fixes 46914 saturating into the illegal-address sentinel). **46911** = live PE2. Bench: 3 V square → 470 Ω–1 kΩ → IC4 pin 1, gen GND on CN2 blue.
 
 ## Modbus — tach / E0 / rpm (FC03 **or** FC04)
 
@@ -24,11 +24,11 @@ Debug regs are implemented as **input** registers and also mirrored on **holding
 | 46804 | Measured rpm (= Hz × 5) |
 | 46808 | E0 fan feedback fault |
 | 46815 | Target rpm |
-| 46901 | Firmware version (**305**) |
-| 46911 | Live PE2 level (0/1) — should flip if IDR sees tach |
+| 46901 | Firmware version (**306**) |
+| 46911 | Live PE2 level (0/1) |
 | 46912 | PWM duty tenths % |
 | 46913 | Tach Hz × 10 (199 Hz → ~2000) |
-| 46914 | PE2 transitions seen |
+| 46914 | PE2 transitions seen (FC03+FC04; capped at 65534) |
 | 46915 | Modbus OK count |
 | 46903 | 1 = HSE clock |
 

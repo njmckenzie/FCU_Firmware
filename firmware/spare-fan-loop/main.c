@@ -18,7 +18,7 @@
 #include "therm_table.h"
 #include "settings.h"
 
-#define FW_VERSION       305u   /* 3.05 — tach period from g_ms; live PE2 on 46911 */
+#define FW_VERSION       306u   /* 3.06 — 46914 never returns 0xFFFF sentinel */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -1144,6 +1144,13 @@ static unsigned int holding_get(unsigned int addr)
     case 28501u:
     case 28502u:
     case 28503u: return 0u;
+    /* Explicit tach debug holdings (also covered by the range below). */
+    case 46911u: return (unsigned int)g_pe2_live;
+    case 46912u: return g_fan_duty_t;
+    case 46913u: return g_tach_hz_x10;
+    case 46914u:
+        /* Cap at 0xFFFE — mb_reply treats 0xFFFF as illegal address. */
+        return (g_tach_edges >= 0xFFFFu) ? 0xFFFEu : g_tach_edges;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
         if (addr >= 46801u && addr <= 46919u) {
@@ -1377,7 +1384,9 @@ static unsigned int input_get(unsigned int addr)
     case 46911u: return (unsigned int)g_pe2_live; /* live PE2 level 0/1 */
     case 46912u: return g_fan_duty_t;
     case 46913u: return g_tach_hz_x10;
-    case 46914u: return g_tach_edges; /* PE2 transitions seen */
+    case 46914u:
+        /* Never return 0xFFFF — that is the illegal-address sentinel in mb_reply. */
+        return (g_tach_edges >= 0xFFFFu) ? 0xFFFEu : g_tach_edges;
     case 46915u: return g_mb_ok;
     case 46916u: return g_mb_crc_err;
     case 46917u: return g_ee_writes;
@@ -1900,7 +1909,7 @@ static void tach_on_pe2_level(unsigned char lvl)
         return;
     }
     g_tach_lvl = lvl;
-    if (g_tach_edges < 65535u) {
+    if (g_tach_edges < 0xFFFEu) {
         g_tach_edges++;
     }
     now_ms = g_ms;
