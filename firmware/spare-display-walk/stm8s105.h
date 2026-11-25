@@ -34,15 +34,19 @@
 #define PG_DDR REG(0x5020)
 #define PG_CR1 REG(0x5021)
 
-/* Clock. HSE is the 11.0592 MHz crystal. */
+/* Clock. HSE is the 11.0592 MHz crystal. HSI is the 16 MHz RC. */
+#define CLK_ICKR   REG(0x50C0)
 #define CLK_ECKR   REG(0x50C1)
 #define CLK_CMSR   REG(0x50C3)
 #define CLK_SWR    REG(0x50C4)
 #define CLK_SWCR   REG(0x50C5)
 #define CLK_CKDIVR REG(0x50C6)
 
+#define CLK_ICKR_HSIEN  0x01
+#define CLK_ICKR_HSIRDY 0x02
 #define CLK_ECKR_HSEEN  0x01
 #define CLK_ECKR_HSERDY 0x02
+#define CLK_SOURCE_HSI  0xE1
 #define CLK_SOURCE_HSE  0xB4
 #define CLK_SWCR_SWBSY  0x01
 #define CLK_SWCR_SWEN   0x02
