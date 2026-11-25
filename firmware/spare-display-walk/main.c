@@ -1,45 +1,29 @@
 /* Spare-board display blast + heartbeat.
 
-   Bench diagnostic after a blank display with the segment walk.
-   Goals:
-     1. Toggle PB7 (package pin 14) at about 1 Hz so a meter or
-        scope can prove the MCU is running.
-     2. Shift 0xFF into the 74HC164 and pull each select LOW in
-        turn so every segment/LED that is wired should light.
+   Bench note: Nate saw CN8 pin 4 fluctuate with no lamps, but a
+   scope on pin 4 made a digit light for ~1 s. Probe loading was
+   changing settle/crosstalk. This build:
+     - drives selects as strong push-pull (CR1 + CR2)
+     - settles long after the '164 shift before enabling a select
+     - leaves PE1 released (pull-up high) while a select is on, so
+       a spurious clock still shifts in 1s
+     - holds each select low for several seconds with 0xFF loaded
 
-   SWIM note: stm8flash read/write can leave the CPU halted under
-   SWIM even when NRST is high (~4 V). After every flash or verify,
-   run: stm8flash -c stlinkv2 -p 'stm8s105?6' -R
-   or power-cycle PROG1 +5 V. Without that, PB7 stays dead.
+   SWIM: after flash/verify always
+     stm8flash -c stlinkv2 -p 'stm8s105?6' -R
 
-   Clock: HSI only at 16 MHz. The crystal is not used, so a dead
-   HSE cannot hang or confuse timing.
+   Clock: HSI 16 MHz only. Busy-wait timing (no TIM4).
 
-   Timing uses a CPU busy-wait, not TIM4, so a stopped timer
-   cannot freeze the loop in the dark.
-
-   Earliest proof: __sdcc_external_startup() wiggles PB7 before
-   any other init, then returns into the normal blast loop.
-
-   Pin setup (checked against STM8S105 + AGENT_CONTEXT):
-     PE1 pin 35  '164 data   true open-drain: DDR=1, CR1=0,
-                 ODR=0 pulls low, ODR=1 releases (board pull-up)
-     PD0 pin 37  '164 clock  push-pull, idle low, rising edge
-     PG0 pin 32  digit 1 select     active low, push-pull
-     PC6 pin 30  LED-group select   active low, push-pull
-     PC7 pin 31  digit 2 select     active low, push-pull
+   Pins:
+     PE1 pin 35  '164 data   true OD: DDR=1 CR1=0;
+                 ODR=0 low, ODR=1 release (19.5 k pull-up)
+     PD0 pin 37  '164 clock  push-pull, idle low, rising sample
+     PG0 pin 32  digit 1 select     active low push-pull
+     PC6 pin 30  LED-group select   active low push-pull
+     PC7 pin 31  digit 2 select     active low push-pull
      PB7 pin 14  debug heartbeat    push-pull
 
-   '164: first bit clocked ends in Q7, last bit ends in Q0.
-   For 0xFF every bit is 1, so shift order does not matter.
-
-   PE1 is true open-drain with only a ~19.5 k pull-up on the
-   display board. A microsecond pause is not enough for that
-   line to rise through the CN1 cable before the clock edge, so
-   a fast 0xFF shift can clock in zeros and leave every lamp
-   dark while the selects still look fine. This build holds
-   data and clock for hundreds of ms so a meter can see them
-   and the pull-up has time to rise.
+   '164: MSB (bit 7) is clocked first and ends in Q7.
 */
 
 #include "stm8s105.h"
@@ -67,10 +51,6 @@ typedef char map_q_check[(
     MAP_Q_OK(LED7_BLUE_Q) && MAP_Q_OK(LED9_RED_HEAT_Q)
 ) ? 1 : -1];
 
-/*
-   Busy-wait about 1 ms at 16 MHz HSI. Not scope-calibrated.
-   Declared early so the slow '164 shift can call it.
-*/
 static void wait_ms(unsigned int ms)
 {
     while (ms != 0u) {
@@ -84,15 +64,22 @@ static void wait_ms(unsigned int ms)
     }
 }
 
-/* How long each '164 data level and clock phase is held.
-   Long enough for a DMM to show CN8 pin 2 / pin 3 moving, and
-   for the 19.5 k PE1 pull-up to finish rising before the clock. */
-#define SHIFT_PHASE_MS 200u
+/* Slow phases: OD pull-up rise + meter-visible edges. */
+#define SHIFT_PHASE_MS   200u
+/* Quiet time after last clock before touching a select. */
+#define POST_SHIFT_MS    100u
+/* Hold one select low with 0xFF still in the '164. */
+#define SELECT_HOLD_MS   5000u
 
-/* Bit 7 first → Q7, bit 0 last → Q0.
-   PE1: ODR=1 releases (pull-up = 1); ODR=0 pulls low. Never
-   push-pull high (CR1 stays 0 on this true open-drain pin).
-   PD0: rising edge samples data. Clock idles low between bits. */
+/* Keep clock idle low and data released high so a cable glitch
+   on PD0 clocks another 1, not a 0. */
+static void shift_bus_idle_ones(void)
+{
+    BIT_CLR(PD_ODR, 1u << 0);
+    BIT_SET(PE_ODR, 1u << 1);
+}
+
+/* Bit 7 first → Q7. Long settle before each rising clock. */
 static void shift_pattern(unsigned char pattern)
 {
     unsigned char mask;
@@ -104,24 +91,36 @@ static void shift_pattern(unsigned char pattern)
         } else {
             BIT_CLR(PE_ODR, 1u << 1);
         }
-        /* Data setup (and OD rise) before the rising clock. */
         wait_ms(SHIFT_PHASE_MS);
         BIT_SET(PD_ODR, 1u << 0);
         wait_ms(SHIFT_PHASE_MS);
         BIT_CLR(PD_ODR, 1u << 0);
         wait_ms(SHIFT_PHASE_MS);
     }
+    shift_bus_idle_ones();
+    wait_ms(POST_SHIFT_MS);
 }
 
 static void selects_off(void)
 {
+    /* Re-assert strong push-pull high (off). */
+    BIT_SET(PG_CR1, 1u << 0);
+    BIT_SET(PG_CR2, 1u << 0);
+    BIT_SET(PG_DDR, 1u << 0);
     BIT_SET(PG_ODR, 1u << 0);
+
+    BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
+    BIT_SET(PC_CR2, (1u << 6) | (1u << 7));
+    BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
 }
 
 static void select_slot(unsigned char slot)
 {
     selects_off();
+    wait_ms(20);
+    shift_bus_idle_ones();
+
     if (slot == SLOT_DIGIT_1) {
         BIT_CLR(PG_ODR, 1u << 0);
     } else if (slot == SLOT_LED_GROUP) {
@@ -131,7 +130,6 @@ static void select_slot(unsigned char slot)
     }
 }
 
-/* Off / safe levels, then display + debug pins as outputs. */
 static void outputs_safe(void)
 {
     I2C_CR1 = 0x00;
@@ -148,38 +146,37 @@ static void outputs_safe(void)
     BIT_SET(PA_CR1, (1u << 4) | (1u << 6));
     BIT_SET(PA_DDR, (1u << 4) | (1u << 6));
 
-    /* PB7 pin 14: debug heartbeat, start low.
-       PB4 / PB1: ULN off. */
     BIT_CLR(PB_ODR, (1u << 1) | (1u << 4) | (1u << 7));
     BIT_SET(PB_CR1, (1u << 1) | (1u << 4) | (1u << 7));
+    BIT_SET(PB_CR2, 1u << 7);
     BIT_SET(PB_DDR, (1u << 1) | (1u << 4) | (1u << 7));
 
-    /* PC6 / PC7: selects off (high), push-pull. */
+    /* Selects: push-pull, fast slope, off = high. */
     BIT_SET(PC_ODR, (1u << 6) | (1u << 7));
     BIT_SET(PC_CR1, (1u << 6) | (1u << 7));
+    BIT_SET(PC_CR2, (1u << 6) | (1u << 7));
     BIT_SET(PC_DDR, (1u << 6) | (1u << 7));
 
-    /* PD0: '164 clock push-pull idle low.
-       PD2: fan PWM held high (off). */
+    /* PD0 clock: push-pull fast, idle low. */
     BIT_CLR(PD_ODR, (1u << 0) | (1u << 3) | (1u << 4) | (1u << 7));
     BIT_SET(PD_ODR, 1u << 2);
     BIT_SET(PD_CR1, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7));
+    BIT_SET(PD_CR2, 1u << 0);
     BIT_SET(PD_DDR, (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 7));
 
-    /* PE1: true open-drain data. CR1 cleared (not push-pull).
-       ODR high = released. I2C left off above. */
+    /* PE1 true open-drain data, released. */
     BIT_SET(PE_ODR, 1u << 1);
     BIT_CLR(PE_CR1, 1u << 1);
+    BIT_CLR(PE_CR2, 1u << 1);
     BIT_SET(PE_DDR, 1u << 1);
 
-    /* PG0: digit 1 select off (high), push-pull. */
     BIT_SET(PG_ODR, 1u << 0);
     BIT_CLR(PG_ODR, 1u << 1);
     BIT_SET(PG_CR1, (1u << 0) | (1u << 1));
+    BIT_SET(PG_CR2, 1u << 0);
     BIT_SET(PG_DDR, (1u << 0) | (1u << 1));
 }
 
-/* Busy-wait that works at reset clock (HSI/8 ≈ 2 MHz) or later. */
 static void spin_delay(unsigned int loops)
 {
     while (loops != 0u) {
@@ -193,9 +190,6 @@ static void spin_delay(unsigned int loops)
     }
 }
 
-/* First GPIO activity after reset: PB7 only. Runs from crt before
-   data init and before main(). If this never shows on a scope, the
-   chip is not executing (halted under SWIM, wrong image, etc.). */
 static void pb7_earliest_blink(void)
 {
     unsigned char n;
@@ -204,7 +198,6 @@ static void pb7_earliest_blink(void)
     BIT_SET(PB_CR1, 1u << 7);
     BIT_SET(PB_DDR, 1u << 7);
 
-    /* ~10 edges at a visible rate on the reset clock. */
     for (n = 0u; n < 10u; n++) {
         BIT_SET(PB_ODR, 1u << 7);
         spin_delay(80u);
@@ -220,16 +213,13 @@ unsigned char __sdcc_external_startup(void)
     return 0;
 }
 
-/* Stay on HSI at 16 MHz. Do not touch HSE. */
 static void clock_hsi_16mhz(void)
 {
     CLK_ECKR = (unsigned char)(CLK_ECKR & (unsigned char)~CLK_ECKR_HSEEN);
     CLK_SWCR = 0x00;
     CLK_SWR = CLK_SOURCE_HSI;
     CLK_ICKR = (unsigned char)(CLK_ICKR | CLK_ICKR_HSIEN);
-    /* HSIDIV /1, CPUDIV /1 → 16 MHz. */
     CLK_CKDIVR = 0x00;
-    /* Keep peripheral clocks on (TIM4 bit included; unused here). */
     CLK_PCKENR1 = 0xFF;
 }
 
@@ -251,32 +241,31 @@ void main(void)
     outputs_safe();
     clock_hsi_16mhz();
 
-    /* Immediate proof-of-life edge before the long loop. */
     BIT_SET(PB_ODR, 1u << 7);
     wait_ms(10);
     BIT_CLR(PB_ODR, 1u << 7);
 
     for (;;) {
-        /*
-           Slow-shift 0xFF (all Q high). During the shift, meter
-           CN8 pin 2 (data) stuck high via pull-up and pin 3
-           (clock) pulsing low→high→low eight times.
-           Then leave Q high and cycle selects so a full digit
-           or LED group should light.
-        */
+        /* Load all ones once. Do not re-shift between selects. */
         selects_off();
         shift_pattern(0xFFu);
+        /* shift_pattern already idles PE1 released + PD0 low and
+           waits POST_SHIFT_MS. */
 
         for (slot = 0; slot < SLOT_COUNT; slot++) {
             select_slot(slot);
             pb7_toggle();
-            wait_ms(1000);
+            /* Hold for seconds with no probe needed to see lamps. */
+            wait_ms(SELECT_HOLD_MS);
+            /* Re-assert idle ones in case of cable glitches. */
+            shift_bus_idle_ones();
         }
 
-        /* Dark: shift zeros, all selects off. Pin 2 should go
-           low for each bit; pin 3 still pulses eight times. */
         selects_off();
         shift_pattern(0x00u);
+        /* After zeros, leave data low; still park clock low. */
+        BIT_CLR(PD_ODR, 1u << 0);
+        BIT_CLR(PE_ODR, 1u << 1);
         pb7_toggle();
         wait_ms(1000);
     }
