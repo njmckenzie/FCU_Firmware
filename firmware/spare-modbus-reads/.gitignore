@@ -1,0 +1,11 @@
+build/
+*.asm
+*.lst
+*.rel
+*.sym
+*.map
+*.lk
+*.rst
+*.cdb
+*.adb
+*.ihx
