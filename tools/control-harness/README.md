@@ -1,0 +1,31 @@
+# PC control harness (build steps 6–7)
+
+Runs the same `firmware/control` + `dht22` decision/decode code on a host PC
+**before** flashing the spare board. No STM8, no ST-LINK, no Korad needed.
+
+## Build / run
+
+```
+cd tools/control-harness
+make run
+```
+
+Exit code 0 = all unit tests passed. CSVs land in `build/scenarios/`.
+
+## What it checks
+
+Unit tests (fast):
+
+- Cooling / heating valve thresholds, min on/off, freeze guard, coil fault
+- Override vs freeze; fan-only; why-codes
+- **DHT22 decode** (checksum, sign-magnitude temp, bits→bytes)
+- **Dew point** (~1 °F of Magnus reference)
+- **Dehumidify** valve open/close, dew-point fan gate, DHT fault → valve closed
+
+Scenarios (CSV): cold morning, mild day, setpoint step, stuck valve,
+unplugged coil, near freeze, **humid dehumidify**.
+
+## Follow-ups
+
+- Full wax-valve lag room model polish
+- Gain scheduling / PID step-test tooling

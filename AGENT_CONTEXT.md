@@ -60,9 +60,10 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-modbus-reads` — UART2 RS-485 Modbus RTU slave (addr 15, 9600 8N1): FC 03/04 reads; RX IRQ + HSE; on **main** (PR #22).
 - `firmware/spare-settings-writes` — step 4: AT24C02-class EEPROM (PB5/PB6), settings menu, FC 06/16 writes; on **main** (PR #23/#24, FW 205).
 - `firmware/spare-fan-loop` — step 5: TIM3 PD2 / pin 39 PWM (active low), PE2 / pin 34 tach **poll-only**, PI rpm loop, E0; FW **310** on **main** (PR #25).
-- `firmware/spare-valve-relay` — step 6 (partial): **PB4 / pin 17** → ULN IN3 → **RLY1** valve; Modbus **46805**; bench override **28501/28502** (30 min auto-clear); FW **401**; **not flashed** until Nate OK. Climate open/close logic still ahead.
+- `firmware/spare-valve-relay` — step 6 (partial): **PB4 / pin 17** → ULN IN3 → **RLY1** valve; Modbus **46805**; bench override **28501/28502** (30 min auto-clear); FW **401**; on **main** (PR #26). Hardware-only; no climate logic.
+- `firmware/spare-control-logic` — step 6–7 (climate + DHT22): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; FW **406** (TIM2 poll capture); **not flashed** until Nate OK. (Step 6 climate = PR #27 / FW 403.)
 
-**Still ahead:** valve climate logic (thresholds / min times / freeze), DHT22, full control (sections 5–8).
+**Still ahead:** IR remote, EEPROM save of 284xx tuning, PID step test in the unit, full control polish (sections 5–8).
 
 **Safety (do not skip):**
 - Unlock and flash **only with Nate’s explicit OK**, and only on the named board (spare until he says otherwise). Unlock erases the chip.
@@ -444,13 +445,19 @@ These are lowest priority, and the IR protocol still needs a scope capture.
 
 ### Bench override (holding, not saved)
 
+Plain English for Nate:
+
+- **28501** = override enable (0/1). Auto-clears after **30 min** or on restart. Not saved to EEPROM. **New in our firmware** (not original Chiltrix).
+- **28502** = forced valve state (0/1) while override is on. Min on/off times (**28411/28412**) still apply.
+- **28504** = status verbosity (0 = compact why-codes only, 1 = also fill 46924–46929). Not saved.
+- Freeze guard and sensor faults **still apply** during override (safety wins). Also used for the PID step test.
+
 | Addr | Content | Notes |
 |---|---|---|
 | 28501 | Override enable (0/1) | Turns itself off after 30 min or on restart |
 | 28502 | Forced valve (0/1) | Minimum on/off times still apply |
 | 28503 | Forced fan rpm (0 = off) | |
-
-The freeze guard and sensor faults still apply during an override. It is also used for the PID step test.
+| 28504 | Status verbosity (0/1) | 0 compact; 1 extra 46924–46929 |
 
 ### Input registers (04 read)
 
@@ -494,6 +501,11 @@ The freeze guard and sensor faults still apply during an override. It is also us
 | 46915 | Modbus messages received for this unit |
 | 46916 | Modbus CRC errors |
 | 46917 | EEPROM writes since start |
+| 46920 | valve_why code (see `firmware/spare-control-logic/README.md`) |
+| 46921 | fan_why code |
+| 46922 | status_bits (valve/ovrd/freeze/want/fan/hold_I/hunt/safety) |
+| 46923 | effective mode |
+| 46924–46929 | High-verbosity extras when **28504=1** (demand, wants, timers); else 0 |
 
 ---
 
@@ -558,6 +570,7 @@ The freeze guard and sensor faults still apply during an override. It is also us
 9. **First run in the unit:** dim-bulb tester, then normal operation, then the PID step test.
 
 **PC test harness** (gcc, Linux or Windows):
+- **Code:** `firmware/control/` (shared with MCU) + `tools/control-harness/` (`make run`).
 - **Simulated room:**
   - Heat from the coil ∝ fan × (coil − room).
   - Loss to outdoors.
@@ -570,10 +583,11 @@ The freeze guard and sensor faults still apply during an override. It is also us
   - sun warming the room
   - a stuck valve
   - an unplugged sensor
-  - a humid day in dehumidify
+  - a humid day in dehumidify (follow-up with DHT22)
   - a coil nearing freezing
-- **Output:** a CSV per scenario.
-- **Unit tests:**
+- **Output:** a CSV per scenario under `tools/control-harness/build/scenarios/`.
+- **Unit tests (landed):** valve open/close, min on/off, freeze guard, coil fault, override vs freeze.
+- **Unit tests (still ahead):**
   - Modbus messages and CRC
   - °C/°F conversion and rounding
   - thermistor table against the manual's chart
@@ -613,6 +627,8 @@ The freeze guard and sensor faults still apply during an override. It is also us
 - `AGENT_CONTEXT.md`: this file.
 - `docs\Thermistor Table.xlsx`: the manual's resistance chart, with the voltage and ADC columns.
 - `tools\therm.py`: the script that builds the thermistor table.
+- `tools\control-harness\`: PC host tests for `firmware/control` (run before flashing climate logic).
+- `firmware\control\`: hardware-independent valve / PI fan decision code (STM8 + PC).
 - `reference\Chiltrix-CXI-manual.pdf`: the unit manual. Parameters are on pp. 29–31, troubleshooting on p. 37, and the resistance chart on p. 38.
 - `reference\Chiltrix-Modbus-protocol.md`: the original Modbus document.
 - `docs\`: Nate may add Markdown exports of the three design docs (firmware spec, board guide, test checklist). This file already contains their firmware-relevant content.
