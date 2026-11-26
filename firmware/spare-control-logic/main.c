@@ -1,14 +1,12 @@
-/* Spare-board control logic + valve + fan (build step 6 / FF-23).
+/* Spare-board control logic + valve + fan + DHT22 (build step 7 / FF-24).
 
    Keeps proven path: display mux, Modbus RX IRQ + HSE 9600, EEPROM
    settings, menu, TIM3 fan PWM / PE2 tach PI, PB4 / pin 17 → RLY1.
-   Adds climate valve rules + PI fan target via firmware/control
-   (same code the PC harness runs):
-     Room/coil temps, mode, setpoints, 28408/28409 thresholds,
-     28411/28412 min times, freeze guard, sensor-fault safe,
-     coil usefulness, auto fan PI → 46815 target.
-     Bench override 28501/28502 — freeze + faults still win.
-     Why-codes 46920–46923; verbosity 28504 → extras 46924–46929.
+   Climate via firmware/control + DHT22 on CN6:
+     PB0 / package pin 21 ← CN6 pin 2 (data); CN6 pin 1 = GND;
+     +5 V from PROG1 header (do not put VCC on the data pin).
+     Humidity/temp → 46811/46812; fault → 46813; dew → 46816.
+     Dehumidify valve/fan + dew-point gate; DHT fail → cool + flag.
 
    Flash only with Nate OK. Korad 12 V on EC6+; ST-LINK SWIM/GND/RST.
 */
@@ -18,8 +16,9 @@
 #include "therm_table.h"
 #include "settings.h"
 #include "control.h"
+#include "dht22.h"
 
-#define FW_VERSION       403u   /* 4.03 — control why-codes + verbosity */
+#define FW_VERSION       404u   /* 4.04 — DHT22 + dehumidify */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -134,6 +133,44 @@ static unsigned int  g_fan_min_run_s;     /* 28419 */
 static unsigned int  g_ctrl_last_ms;      /* 1 s control tick */
 static unsigned char g_pe2_live_shadow;   /* PE2 level; was 46911 pre-climate */
 static unsigned char g_verbosity;         /* 28504: 0=compact, 1=extra 46924–46929 */
+static unsigned char g_humid_band;        /* 28413 % RH */
+static unsigned char g_dehum_floor_f;     /* 28414 whole °F */
+static unsigned int  g_dew_margin_tf;     /* 28418 tenths °F */
+
+/* ---- DHT22 on CN6 pin 2 → PB0 / package pin 21 ---- */
+#define DHT_INTERVAL_MS   2000u
+#define DHT_START_MS      2u      /* host start pulse ≥ 1 ms */
+#define DHT_TIMEOUT_MS    10u
+#define DHT_FAULT_STREAK  3u
+/* TIM2 @ HSE/16 ≈ 1.45 µs/tick; mid between ~28 µs (0) and ~70 µs (1). */
+#define DHT_BIT1_TICKS    35u
+
+#define DHT_ST_IDLE       0u
+#define DHT_ST_START_LOW  1u
+#define DHT_ST_CAPTURE    2u
+#define DHT_ST_DONE       3u
+#define DHT_ST_ERROR      4u
+
+static unsigned int  g_dht_last_ms;
+static unsigned int  g_dht_phase_ms;
+static unsigned char g_dht_state;
+static unsigned char g_dht_fault;         /* 46813 sticky until good streak */
+static unsigned char g_dht_fail_streak;
+static unsigned int  g_dht_fail_count;    /* 46914 cumulative fails */
+static unsigned int  g_dht_humid_x10;     /* 46811 */
+static int           g_dht_temp_tf;       /* 46812 tenths °F */
+static int           g_dht_dew_tf;        /* 46816 */
+static unsigned char g_dht_valid;         /* last sample OK */
+static int           g_therm_room_tf;     /* raw thermistor room */
+
+static volatile unsigned char g_dht_bit_i;
+static volatile unsigned char g_dht_phase; /* 0 wait resp fall, 1 resp rise,
+                                             2 bit-rise, 3 bit-fall */
+static volatile unsigned int  g_dht_rise_t;
+static volatile unsigned char g_dht_hi_one[40];
+static volatile unsigned char g_dht_isr_done;
+static volatile unsigned char g_dht_isr_err;
+static volatile unsigned char g_dht_prev_pb0;
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -194,6 +231,10 @@ static void ctrl_apply_outputs(void);
 static void valve_init(void);
 static void control_tick(void);
 static unsigned int input_get(unsigned int addr);
+static void dht22_init(void);
+static void dht22_poll(void);
+static void mode_cycle_next(void);
+static unsigned char dht_ok_for_dehum(void);
 
 /* Editable panel params (numbers shown on digits). */
 static const unsigned char MENU_PARAMS[] = {
@@ -1174,8 +1215,11 @@ static unsigned int holding_get(unsigned int addr)
     case 28410u: return g_close_delay_s;
     case 28411u: return g_valve_min_on_s;
     case 28412u: return g_valve_min_off_s;
+    case 28413u: return (unsigned int)g_humid_band;
+    case 28414u: return (unsigned int)g_dehum_floor_f;
     case 28416u: return (unsigned int)g_coil_on_f;
     case 28417u: return (unsigned int)g_coil_off_f;
+    case 28418u: return g_dew_margin_tf;
     case 28419u: return g_fan_min_run_s;
     case 28420u: return (unsigned int)g_set.mb_temp_f;
     case 28501u: return (unsigned int)g_ovrd_en;
@@ -1215,6 +1259,10 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         break;
     case 28302u:
         if (val > 4u) {
+            return 3u;
+        }
+        /* Dehumidify only while DHT22 is healthy — else exception 03. */
+        if (val == (unsigned int)CTRL_MODE_DEHUM && dht_ok_for_dehum() == 0u) {
             return 3u;
         }
         if (g_set.mode != (unsigned char)val) {
@@ -1384,6 +1432,18 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
     case 28412u:
         g_valve_min_off_s = val;
         break;
+    case 28413u:
+        if (val > 20u) {
+            return 3u;
+        }
+        g_humid_band = (unsigned char)val;
+        break;
+    case 28414u:
+        if (val > 99u) {
+            return 3u;
+        }
+        g_dehum_floor_f = (unsigned char)val;
+        break;
     case 28416u:
         if (val > 99u) {
             return 3u;
@@ -1395,6 +1455,12 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             return 3u;
         }
         g_coil_off_f = (unsigned char)val;
+        break;
+    case 28418u:
+        if (val > 100u) {
+            return 3u;
+        }
+        g_dew_margin_tf = val;
         break;
     case 28419u:
         g_fan_min_run_s = val;
@@ -1475,12 +1541,15 @@ static unsigned int input_get(unsigned int addr)
     case 46808u: return g_fan_e0 ? 1u : 0u;
     case 46809u: return g_fault_room ? 1u : 0u;
     case 46810u: return g_fault_coil ? 1u : 0u;
-    case 46811u: return 0u;           /* humidity stub */
-    case 46812u: return 32767u;       /* DHT22 temp stub */
-    case 46813u: return 1u;           /* DHT22 fault stub (not fitted) */
+    case 46811u:
+        return g_dht_valid ? reg_u16(g_dht_humid_x10) : 0u;
+    case 46812u:
+        return g_dht_valid ? reg_u16((unsigned int)g_dht_temp_tf) : 32767u;
+    case 46813u: return g_dht_fault ? 1u : 0u;
     case 46814u: return reg_u16(g_ctrl.pid_out_pct);
     case 46815u: return reg_u16(g_fan_target_rpm);
-    case 46816u: return 32767u;       /* dew point stub */
+    case 46816u:
+        return g_dht_valid ? reg_u16((unsigned int)g_dht_dew_tf) : 32767u;
     case 46901u: return (unsigned int)FW_VERSION;
     case 46902u: return reg_u16(g_minutes);
     case 46903u: return (unsigned int)g_clk_hse; /* 1 = HSE (spare uses as clock flag) */
@@ -1499,7 +1568,7 @@ static unsigned int input_get(unsigned int addr)
     case 46911u: return (unsigned int)g_ctrl.blocked; /* fan-blocked flags */
     case 46912u: return reg_u16(g_fan_duty_t);
     case 46913u: return reg_u16(g_tach_hz_x10);
-    case 46914u: return reg_u16(g_tach_edges);
+    case 46914u: return reg_u16(g_dht_fail_count); /* DHT22 failed readings */
     case 46915u: return reg_u16(g_mb_ok);
     case 46916u: return reg_u16(g_mb_crc_err);
     case 46917u: return reg_u16(g_ee_writes);
@@ -1940,6 +2009,257 @@ static void refresh_patterns(void)
     show_two_digits(whole);
 }
 
+/* ---- DHT22 (AM2302): CN6 pin 2 → PB0 / pin 21; CN6 pin 1 = GND;
+   +5 V from PROG1. Edge times via Port-B EXTI + TIM2 (IRQs stay on). ---- */
+
+static unsigned int tim2_cnt(void)
+{
+    unsigned char h1;
+    unsigned char h2;
+    unsigned char lo;
+
+    do {
+        h1 = TIM2_CNTRH;
+        lo = TIM2_CNTRL;
+        h2 = TIM2_CNTRH;
+    } while (h1 != h2);
+    return (unsigned int)(((unsigned int)h1 << 8) | (unsigned int)lo);
+}
+
+static void dht_line_release(void)
+{
+    /* Floating input; external 10 kΩ pull-up on CN6 side. */
+    BIT_CLR(PB_DDR, 1u << 0);
+    BIT_CLR(PB_CR1, 1u << 0); /* no internal pull-up */
+    BIT_CLR(PB_ODR, 1u << 0);
+}
+
+static void dht_line_drive_low(void)
+{
+    BIT_CLR(PB_ODR, 1u << 0);
+    BIT_SET(PB_CR1, 1u << 0); /* push-pull */
+    BIT_SET(PB_DDR, 1u << 0);
+    BIT_CLR(PB_CR2, 1u << 0); /* no EXTI while driving */
+}
+
+static void dht_exti_enable(void)
+{
+    g_dht_prev_pb0 = (unsigned char)((PB_IDR >> 0) & 1u);
+    /* Port B both edges (EXTI_CR1 bits 3:2). */
+    EXTI_CR1 = (unsigned char)((EXTI_CR1 & (unsigned char)~EXTI_CR1_P1IS_MASK)
+                               | EXTI_CR1_P1IS_BOTH);
+    BIT_SET(PB_CR2, 1u << 0); /* input interrupt enable */
+}
+
+static void dht_exti_disable(void)
+{
+    BIT_CLR(PB_CR2, 1u << 0);
+}
+
+void portb_exti_isr(void) __interrupt(PORTB_IRQ)
+{
+    unsigned char lvl;
+    unsigned int now;
+    unsigned int hi;
+
+    lvl = (unsigned char)((PB_IDR >> 0) & 1u);
+    if (lvl == g_dht_prev_pb0) {
+        return; /* not PB0 (or glitch) */
+    }
+    g_dht_prev_pb0 = lvl;
+    if (g_dht_state != DHT_ST_CAPTURE) {
+        return;
+    }
+
+    now = tim2_cnt();
+
+    if (g_dht_phase == 0u) {
+        /* Wait for sensor response falling edge. */
+        if (lvl == 0u) {
+            g_dht_phase = 1u;
+        }
+        return;
+    }
+    if (g_dht_phase == 1u) {
+        /* Response rising — next falling starts bit lows; then rising=bit. */
+        if (lvl != 0u) {
+            g_dht_phase = 2u;
+        }
+        return;
+    }
+    if (g_dht_phase == 2u) {
+        /* Rising edge of bit high-pulse. */
+        if (lvl != 0u) {
+            g_dht_rise_t = now;
+            g_dht_phase = 3u;
+        }
+        return;
+    }
+    /* phase 3: falling edge ends high-pulse → bit value */
+    if (lvl == 0u) {
+        hi = (unsigned int)(now - g_dht_rise_t);
+        if (g_dht_bit_i < 40u) {
+            g_dht_hi_one[g_dht_bit_i] =
+                (hi >= (unsigned int)DHT_BIT1_TICKS) ? 1u : 0u;
+            g_dht_bit_i++;
+            if (g_dht_bit_i >= 40u) {
+                g_dht_isr_done = 1u;
+                dht_exti_disable();
+            }
+        }
+        g_dht_phase = 2u;
+    }
+}
+
+static void dht22_init(void)
+{
+    /* TIM2 free-running: HSE 11.0592 MHz / 16 ≈ 691 kHz (~1.45 µs). */
+    TIM2_CR1 = 0x00;
+    TIM2_PSCR = 4u;
+    TIM2_ARRH = 0xFFu;
+    TIM2_ARRL = 0xFFu;
+    TIM2_CNTRH = 0x00;
+    TIM2_CNTRL = 0x00;
+    TIM2_EGR = TIM2_EGR_UG;
+    TIM2_CR1 = TIM2_CR1_CEN;
+
+    dht_line_release();
+    dht_exti_disable();
+
+    g_dht_state = DHT_ST_IDLE;
+    g_dht_last_ms = g_ms;
+    g_dht_phase_ms = g_ms;
+    g_dht_fault = 1u; /* until first good read */
+    g_dht_fail_streak = 0u;
+    g_dht_fail_count = 0u;
+    g_dht_humid_x10 = 0u;
+    g_dht_temp_tf = 0;
+    g_dht_dew_tf = 0;
+    g_dht_valid = 0u;
+    g_dht_isr_done = 0u;
+    g_dht_isr_err = 0u;
+}
+
+static void dht22_on_fail(void)
+{
+    if (g_dht_fail_count < 65535u) {
+        g_dht_fail_count++;
+    }
+    if (g_dht_fail_streak < 255u) {
+        g_dht_fail_streak++;
+    }
+    if (g_dht_fail_streak >= DHT_FAULT_STREAK) {
+        g_dht_fault = 1u;
+        g_dht_valid = 0u;
+        /* Spec: fail during dehumidify → cool + flag. */
+        if (g_set.mode == CTRL_MODE_DEHUM) {
+            g_set.mode = CTRL_MODE_COOL;
+            settings_mark_dirty();
+        }
+    }
+    g_dht_state = DHT_ST_IDLE;
+    dht_exti_disable();
+    dht_line_release();
+}
+
+static void dht22_on_ok(const dht22_sample_t *s)
+{
+    g_dht_humid_x10 = s->humid_x10;
+    g_dht_temp_tf = s->temp_tf;
+    g_dht_dew_tf = dht22_dewpoint_tf(s->temp_tf, s->humid_x10);
+    g_dht_valid = 1u;
+    g_dht_fail_streak = 0u;
+    g_dht_fault = 0u;
+    g_dht_state = DHT_ST_IDLE;
+    dht_exti_disable();
+    dht_line_release();
+}
+
+static void dht22_poll(void)
+{
+    unsigned int now;
+    unsigned char bytes[5];
+    unsigned char bits[40];
+    unsigned char i;
+    dht22_sample_t sample;
+    unsigned char rc;
+
+    now = g_ms;
+
+    if (g_dht_state == DHT_ST_IDLE) {
+        if ((unsigned int)(now - g_dht_last_ms) < DHT_INTERVAL_MS) {
+            return;
+        }
+        g_dht_last_ms = now;
+        g_dht_phase_ms = now;
+        g_dht_bit_i = 0u;
+        g_dht_phase = 0u;
+        g_dht_isr_done = 0u;
+        g_dht_isr_err = 0u;
+        dht_line_drive_low();
+        g_dht_state = DHT_ST_START_LOW;
+        return;
+    }
+
+    if (g_dht_state == DHT_ST_START_LOW) {
+        if ((unsigned int)(now - g_dht_phase_ms) < DHT_START_MS) {
+            return;
+        }
+        dht_line_release();
+        g_dht_phase_ms = now;
+        g_dht_phase = 0u;
+        g_dht_bit_i = 0u;
+        dht_exti_enable();
+        g_dht_state = DHT_ST_CAPTURE;
+        return;
+    }
+
+    if (g_dht_state == DHT_ST_CAPTURE) {
+        if (g_dht_isr_done != 0u) {
+            for (i = 0u; i < 40u; i++) {
+                bits[i] = g_dht_hi_one[i];
+            }
+            dht22_bits_to_bytes(bits, bytes);
+            rc = dht22_decode(bytes, &sample);
+            if (rc == DHT22_OK) {
+                dht22_on_ok(&sample);
+            } else {
+                dht22_on_fail();
+            }
+            return;
+        }
+        if ((unsigned int)(now - g_dht_phase_ms) >= DHT_TIMEOUT_MS) {
+            dht22_on_fail();
+        }
+        return;
+    }
+
+    g_dht_state = DHT_ST_IDLE;
+}
+
+static unsigned char dht_ok_for_dehum(void)
+{
+    return (g_dht_fault == 0u && g_dht_valid != 0u) ? 1u : 0u;
+}
+
+static void mode_cycle_next(void)
+{
+    unsigned char m;
+
+    m = g_set.mode;
+    for (;;) {
+        m = (unsigned char)((m + 1u) % 5u);
+        if (m == CTRL_MODE_DEHUM && dht_ok_for_dehum() == 0u) {
+            continue; /* M skips dehumidify without valid DHT22 */
+        }
+        break;
+    }
+    if (g_set.mode != m) {
+        g_set.mode = m;
+        settings_mark_dirty();
+    }
+}
+
 /* ---- Valve relay: PB4 / package pin 17 → ULN IN3 → RLY1 ----
    ULN2003A sinks the coil: MCU high → relay on → valve powered.
    Climate open/close + freeze/faults live in firmware/control. */
@@ -1983,6 +2303,14 @@ static void ctrl_fill_in(ctrl_in_t *in)
     in->coil_on_f = g_coil_on_f;
     in->coil_off_f = g_coil_off_f;
     in->fan_min_run_s = g_fan_min_run_s;
+    in->humid_x10 = g_dht_humid_x10;
+    in->humid_tgt = g_set.humid_tgt;
+    in->humid_band = g_humid_band;
+    in->dehum_floor_f = g_dehum_floor_f;
+    in->dew_tf = g_dht_dew_tf;
+    in->dew_margin_tf = g_dew_margin_tf;
+    in->humid_valid = g_dht_valid;
+    in->fault_dht = g_dht_fault;
 }
 
 static void ctrl_apply_outputs(void)
@@ -2042,6 +2370,9 @@ static void valve_init(void)
     g_coil_on_f = def.coil_on_f;
     g_coil_off_f = def.coil_off_f;
     g_fan_min_run_s = def.fan_min_run_s;
+    g_humid_band = def.humid_band;
+    g_dehum_floor_f = def.dehum_floor_f;
+    g_dew_margin_tf = def.dew_margin_tf;
     g_ctrl_last_ms = g_ms;
     g_pe2_live_shadow = 0u;
     g_verbosity = 0u; /* compact why-codes; write 28504=1 for extras */
@@ -2331,11 +2662,19 @@ static void sample_sensors(void)
     adc = adc_average(ADC_CH_ROOM);
     g_room_adc = adc;
     if (therm_lookup(THERM_ROOM, adc, &tf)) {
-        g_room_tf = tf;
+        g_therm_room_tf = tf;
         g_fault_room = 0u;
     } else {
         g_fault_room = FAULT_ROOM;
-        g_room_tf = 0;
+        g_therm_room_tf = 0;
+    }
+
+    /* Param 21: 0 = thermistor, 1 = DHT22 (fallback to thermistor on fault). */
+    if (g_set.room_src == 1u && g_dht_valid != 0u && g_dht_fault == 0u) {
+        g_room_tf = g_dht_temp_tf;
+    } else {
+        g_room_tf = g_therm_room_tf;
+        /* If DHT was selected but failed, keep thermistor and leave 46813 set. */
     }
 
     adc = adc_average(ADC_CH_COIL);
@@ -2505,7 +2844,7 @@ static void buttons_task(void)
         }
     }
 
-    /* Hold M 10 s from main → menu. */
+    /* Hold M 10 s from main → menu; short press cycles mode. */
     if (g_ui == UI_MAIN) {
         if (m != 0u) {
             g_m_hold_ms = (unsigned int)(g_m_hold_ms + dt);
@@ -2514,6 +2853,10 @@ static void buttons_task(void)
                 menu_enter();
             }
         } else {
+            if (prev_m != 0u && g_m_hold_ms > 0u && g_m_hold_ms < BTN_HOLD_MS) {
+                mode_cycle_next();
+                refresh_patterns();
+            }
             g_m_hold_ms = 0u;
         }
 
@@ -2643,6 +2986,7 @@ void main(void)
     settings_load();
     fan_init();
     valve_init();
+    dht22_init();
     sample_sensors();
     since_sample = 0u;
 
@@ -2659,6 +3003,7 @@ void main(void)
         buttons_task();
         tach_poll();
         fan_loop();
+        dht22_poll();
         control_tick();
 
         if (since_sample >= SAMPLE_EVERY_MS) {

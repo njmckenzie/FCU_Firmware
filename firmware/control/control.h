@@ -1,11 +1,11 @@
-/* Hardware-independent FCU control (valve + fan PID).
+/* Hardware-independent FCU control (valve + fan PID + dehumidify).
  *
  * Compiles with SDCC (STM8) and gcc (PC harness). Integer / fixed-point only.
  * Temperatures are tenths of °F (724 = 72.4 °F).
  *
- * First cut (build step 6): climate valve open/close, min on/off, freeze
- * guard, sensor-fault safe, coil-usefulness, simple PI fan for auto.
- * Dehumidify / DHT22 / gain scheduling are follow-ups.
+ * Build step 6–7: climate valve open/close, min on/off, freeze guard,
+ * sensor-fault safe, coil-usefulness, simple PI fan, dehumidify + dew gate.
+ * Gain scheduling is a follow-up.
  */
 
 #ifndef FCU_CONTROL_H
@@ -33,7 +33,7 @@ extern "C" {
 /* 46911 fan-blocked bits (spec) */
 #define CTRL_BLK_COIL     1u
 #define CTRL_BLK_MIN_RUN  2u
-#define CTRL_BLK_DEW      4u  /* reserved; DHT22 step */
+#define CTRL_BLK_DEW      4u  /* dehum: coil not cold enough vs dew point */
 #define CTRL_BLK_FREEZE   8u
 #define CTRL_BLK_FAULT   16u
 #define CTRL_BLK_VALVE   32u
@@ -42,7 +42,10 @@ extern "C" {
 #define CTRL_VW_OFF            0u  /* unit off */
 #define CTRL_VW_NOT_FITTED     1u  /* param 10 = 0 */
 #define CTRL_VW_FAN_ONLY       2u  /* mode fan-only */
-#define CTRL_VW_DEHUM_STUB     3u  /* dehumidify until DHT22 */
+#define CTRL_VW_DEHUM_DRY      3u  /* dehum: humidity in band / satisfied */
+#define CTRL_VW_DEHUM_FLOOR   15u  /* dehum: room below temperature floor */
+#define CTRL_VW_DEHUM_OPEN    16u  /* dehum: humidity above target+band */
+#define CTRL_VW_DEHUM_FAULT   17u  /* dehum: DHT22 fault (firmware also → cool) */
 #define CTRL_VW_NO_DEMAND      4u  /* within band; no open demand */
 #define CTRL_VW_CLOSE_THRESH   5u  /* past close threshold */
 #define CTRL_VW_CLOSE_DELAY    6u  /* open; waiting fan-at-min close delay */
@@ -67,6 +70,8 @@ extern "C" {
 #define CTRL_FW_RUN_COOL_MIN   8u  /* cool + valve closed → min rpm */
 #define CTRL_FW_RUN_MIN_HOLD   9u  /* min-run hold */
 #define CTRL_FW_RUN_HUNT      10u  /* auto PI, hunting / saturated */
+#define CTRL_FW_OFF_DEW       11u  /* dehum: coil above dew-point gate */
+#define CTRL_FW_RUN_DEHUM_MIN 12u  /* dehum: min rpm while drying */
 
 /* 46922 status bit flags */
 #define CTRL_ST_VALVE_ON       1u
@@ -114,6 +119,15 @@ typedef struct {
     unsigned char coil_on_f;        /* 28416; default 10 */
     unsigned char coil_off_f;       /* 28417; default 5 */
     unsigned int  fan_min_run_s;    /* 28419; default 120 */
+    /* Dehumidify / DHT22 (build step 7) */
+    unsigned int  humid_x10;        /* tenths % RH from DHT22 */
+    unsigned char humid_tgt;        /* 28329; % RH; default 50 */
+    unsigned char humid_band;       /* 28413; % RH; default 3 */
+    unsigned char dehum_floor_f;    /* 28414; whole °F; default 68 */
+    int           dew_tf;           /* 46816; tenths °F */
+    unsigned int  dew_margin_tf;    /* 28418; tenths °F; default 20 */
+    unsigned char humid_valid;      /* 1 = DHT22 reading OK */
+    unsigned char fault_dht;        /* 46813; 1 = DHT22 fault */
 } ctrl_in_t;
 
 /* Persistent controller state (one instance in firmware / harness). */
@@ -146,6 +160,7 @@ typedef struct {
     unsigned char pid_hunt;         /* hunting / saturated demand */
     signed char   prev_err_sign;    /* for hunt detection */
     unsigned char err_flip_count;
+    unsigned char dew_ok;           /* 1 = coil cold enough vs dew (hysteresis) */
 } ctrl_state_t;
 
 /* Fill ctrl_in_t with production starting points from the spec. */

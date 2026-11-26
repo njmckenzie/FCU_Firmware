@@ -10,8 +10,22 @@
 #include <sys/types.h>
 
 #include "control.h"
+#include "dht22.h"
 
 static int g_fail;
+
+static void expect_near_i(const char *name, int got, int want, int tol)
+{
+    int d;
+    d = got - want;
+    if (d < 0) {
+        d = -d;
+    }
+    if (d > tol) {
+        fprintf(stderr, "FAIL %s: got %d want %d ±%d\n", name, got, want, tol);
+        g_fail++;
+    }
+}
 
 static void expect_eq_u(const char *name, unsigned int got, unsigned int want)
 {
@@ -268,6 +282,148 @@ static void test_why_codes(void)
     expect_eq_c("why ovrd open", st.valve_why, CTRL_VW_OVRD_OPEN);
 }
 
+static void test_dht22_decode(void)
+{
+    unsigned char bytes[5];
+    dht22_sample_t s;
+    unsigned char bits[40];
+    unsigned char i;
+
+    /* 55.2 % RH, 24.6 °C → checksum */
+    bytes[0] = 0x02;
+    bytes[1] = 0x28; /* 552 */
+    bytes[2] = 0x00;
+    bytes[3] = 0xF6; /* 246 */
+    bytes[4] = (unsigned char)((bytes[0] + bytes[1] + bytes[2] + bytes[3]) & 0xFFu);
+    expect_eq_c("dht decode ok", dht22_decode(bytes, &s), DHT22_OK);
+    expect_eq_u("dht humid", s.humid_x10, 552u);
+    expect_eq_u("dht tc", (unsigned int)s.temp_tc_x10, 246u);
+    /* 24.6 °C → 76.28 °F → 763 tenths */
+    expect_near_i("dht tf", s.temp_tf, 763, 1);
+
+    bytes[4] ^= 0xFFu;
+    expect_eq_c("dht bad csum", dht22_decode(bytes, &s), DHT22_ERR_CHECKSUM);
+
+    /* Negative temp: −10.1 °C, sign bit set, magnitude 101 */
+    bytes[0] = 0x01;
+    bytes[1] = 0x90; /* 400 = 40.0 % */
+    bytes[2] = 0x80;
+    bytes[3] = 0x65; /* 101 with sign */
+    bytes[4] = (unsigned char)((bytes[0] + bytes[1] + bytes[2] + bytes[3]) & 0xFFu);
+    expect_eq_c("dht neg ok", dht22_decode(bytes, &s), DHT22_OK);
+    expect_eq_u("dht neg tc", (unsigned int)(-s.temp_tc_x10), 101u);
+
+    for (i = 0u; i < 40u; i++) {
+        bits[i] = 0u;
+    }
+    /* Encode humidity 0x012C = 300 (30.0 %) into first 16 bits */
+    bits[7] = 1u; /* 0x01 */
+    bits[10] = 1u;
+    bits[11] = 1u; /* 0x2C = 0010 1100 → bits 8..15: 0,0,1,0,1,1,0,0 */
+    bits[12] = 1u;
+    bits[13] = 1u;
+    /* Fix: 0x012C bit by bit MSB first */
+    {
+        unsigned int w = 0x012Cu;
+        for (i = 0u; i < 16u; i++) {
+            bits[i] = (unsigned char)((w >> (15u - i)) & 1u);
+        }
+        w = 0x00FAu; /* 250 = 25.0 °C */
+        for (i = 0u; i < 16u; i++) {
+            bits[(unsigned char)(16u + i)] =
+                (unsigned char)((w >> (15u - i)) & 1u);
+        }
+    }
+    dht22_bits_to_bytes(bits, bytes);
+    bytes[4] = (unsigned char)((bytes[0] + bytes[1] + bytes[2] + bytes[3]) & 0xFFu);
+    expect_eq_c("bits→bytes decode", dht22_decode(bytes, &s), DHT22_OK);
+    expect_eq_u("bits humid", s.humid_x10, 300u);
+    expect_eq_u("bits tc", (unsigned int)s.temp_tc_x10, 250u);
+}
+
+static void test_dewpoint(void)
+{
+    /* ~70 °F / 50 % → ~50.5 °F; allow ±1.5 °F */
+    expect_near_i("dew 70F/50%", dht22_dewpoint_tf(700, 500u), 505, 15);
+    expect_near_i("dew 75F/60%", dht22_dewpoint_tf(750, 600u), 602, 15);
+    expect_near_i("dew 80F/40%", dht22_dewpoint_tf(800, 400u), 535, 20);
+}
+
+static void test_dehum_valve_fan(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.mode = CTRL_MODE_DEHUM;
+    in.fan = CTRL_FAN_AUTO;
+    in.room_tf = 720;          /* above 68 °F floor */
+    in.coil_tf = 450;          /* cold coil */
+    in.humid_tgt = 50u;
+    in.humid_band = 3u;
+    in.humid_x10 = 560u;       /* 56 % > 53 → open */
+    in.humid_valid = 1u;
+    in.fault_dht = 0u;
+    in.dew_tf = 550;           /* 55.0 °F */
+    in.dew_margin_tf = 20u;    /* need coil ≤ 53.0 °F */
+    in.coil_tf = 500;          /* 50.0 — below dew−margin */
+    tick_n(&st, &in, 2u);
+    expect_eq_c("dehum valve open", st.valve_on, 1u);
+    expect_eq_c("dehum fan run", st.fan_run, 1u);
+    expect_eq_u("dehum fan min", st.fan_target_rpm, in.fan_min_rpm);
+    expect_eq_c("dehum why open", st.valve_why, CTRL_VW_DEHUM_OPEN);
+
+    /* Coil too warm vs dew → fan off, valve still open */
+    in.coil_tf = 560;
+    tick_n(&st, &in, 3u);
+    expect_eq_c("dehum valve hold", st.valve_on, 1u);
+    expect_eq_c("dehum fan dew block", st.fan_run, 0u);
+    expect_eq_u("dehum dew flag",
+                (unsigned int)(st.blocked & CTRL_BLK_DEW), CTRL_BLK_DEW);
+
+    /* Humidity drops below target−band → close valve; fan off */
+    in.humid_x10 = 450u; /* 45 % < 47 */
+    in.coil_tf = 500;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("dehum valve close", st.valve_on, 0u);
+    expect_eq_c("dehum fan off dry", st.fan_run, 0u);
+
+    /* Below temperature floor → valve closed */
+    in.humid_x10 = 700u;
+    in.room_tf = 660; /* 66 °F < 68 */
+    tick_n(&st, &in, 2u);
+    expect_eq_c("dehum floor close", st.valve_on, 0u);
+    expect_eq_c("dehum why floor", st.valve_why, CTRL_VW_DEHUM_FLOOR);
+}
+
+static void test_dehum_dht_fault(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.mode = CTRL_MODE_DEHUM;
+    in.room_tf = 720;
+    in.coil_tf = 450;
+    in.humid_x10 = 700u;
+    in.humid_valid = 1u;
+    in.dew_tf = 600;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("dehum pre-fault open", st.valve_on, 1u);
+
+    in.fault_dht = 1u;
+    in.humid_valid = 0u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("dehum fault valve", st.valve_on, 0u);
+    expect_eq_c("dehum fault why", st.valve_why, CTRL_VW_DEHUM_FAULT);
+}
+
 static void run_unit_tests(void)
 {
     printf("Unit tests...\n");
@@ -280,6 +436,10 @@ static void run_unit_tests(void)
     test_fan_only_no_valve();
     test_override_timeout_armed();
     test_why_codes();
+    test_dht22_decode();
+    test_dewpoint();
+    test_dehum_valve_fan();
+    test_dehum_dht_fault();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");
     } else {
@@ -471,6 +631,24 @@ static void setup_near_freeze(ctrl_in_t *in, sim_t *sim)
     sim->supply_f = 34.0; /* will drift toward freeze */
 }
 
+static void setup_humid_dehum(ctrl_in_t *in, sim_t *sim)
+{
+    in->mode = CTRL_MODE_DEHUM;
+    in->fan = CTRL_FAN_AUTO;
+    in->min_on_s = 30u;
+    in->min_off_s = 30u;
+    in->humid_tgt = 50u;
+    in->humid_band = 3u;
+    in->humid_x10 = 650u; /* 65 % */
+    in->humid_valid = 1u;
+    in->fault_dht = 0u;
+    in->dew_margin_tf = 20u;
+    sim->room_f = 78.0;
+    sim->coil_f = 50.0;
+    sim->outdoor_f = 85.0;
+    sim->supply_f = 45.0;
+}
+
 static void run_scenarios(void)
 {
     printf("Scenarios...\n");
@@ -487,6 +665,7 @@ static void run_scenarios(void)
     write_scenario("stuck_valve", setup_stuck_valve, 600u);
     write_scenario("unplugged_coil", setup_unplugged_coil, 300u);
     write_scenario("near_freeze", setup_near_freeze, 600u);
+    write_scenario("humid_dehum", setup_humid_dehum, 900u);
 }
 
 int main(void)

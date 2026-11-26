@@ -61,6 +61,14 @@ void ctrl_in_defaults(ctrl_in_t *in)
     in->coil_on_f = 10u;
     in->coil_off_f = 5u;
     in->fan_min_run_s = 120u;
+    in->humid_x10 = 500u;       /* 50.0 % RH */
+    in->humid_tgt = 50u;
+    in->humid_band = 3u;
+    in->dehum_floor_f = 68u;
+    in->dew_tf = 500;           /* placeholder until DHT22 */
+    in->dew_margin_tf = 20u;    /* 2.0 °F */
+    in->humid_valid = 1u;
+    in->fault_dht = 0u;
 }
 
 void ctrl_init(ctrl_state_t *st)
@@ -92,6 +100,7 @@ void ctrl_init(ctrl_state_t *st)
     st->pid_hunt = 0u;
     st->prev_err_sign = 0;
     st->err_flip_count = 0u;
+    st->dew_ok = 0u;
 }
 
 unsigned char ctrl_effective_mode(const ctrl_in_t *in)
@@ -130,6 +139,42 @@ static int setpoint_tf(const ctrl_in_t *in, unsigned char emode)
     return (int)in->cool_sp_f * 10;
 }
 
+/* Dehumidify valve: humidity band + temperature floor.
+   Returns 0 or 1. Sets valve_why hint via climate path in ctrl_set_reasons. */
+static unsigned char dehum_valve_want(ctrl_state_t *st, const ctrl_in_t *in)
+{
+    int rh;
+    int tgt;
+    int band;
+    int room_f;
+    unsigned char open_req;
+    unsigned char close_req;
+
+    if (in->fault_dht != 0u || in->humid_valid == 0u) {
+        return 0u;
+    }
+
+    room_f = in->room_tf / 10;
+    if (room_f < (int)in->dehum_floor_f) {
+        return 0u; /* too cold to dehumidify */
+    }
+
+    rh = (int)((in->humid_x10 + 5u) / 10u); /* nearest whole % */
+    tgt = (int)in->humid_tgt;
+    band = (int)in->humid_band;
+
+    open_req = (rh > (tgt + band)) ? 1u : 0u;
+    close_req = (rh < (tgt - band)) ? 1u : 0u;
+
+    if (st->valve_on != 0u || st->valve_want != 0u) {
+        if (close_req != 0u) {
+            return 0u;
+        }
+        return 1u; /* hold open while RH still above close band */
+    }
+    return open_req;
+}
+
 /* Climate valve request before override / freeze / faults.
    Returns 0 or 1. */
 static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
@@ -145,9 +190,11 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
     if (in->on_off == 0u || in->valve_fitted == 0u) {
         return 0u;
     }
-    if (emode == CTRL_MODE_FAN || emode == CTRL_MODE_DEHUM) {
-        /* Dehumidify needs DHT22 (step 7) — keep valve closed for now. */
+    if (emode == CTRL_MODE_FAN) {
         return 0u;
+    }
+    if (emode == CTRL_MODE_DEHUM) {
+        return dehum_valve_want(st, in);
     }
     if (emode != CTRL_MODE_COOL && emode != CTRL_MODE_HEAT) {
         return 0u;
@@ -291,8 +338,12 @@ static void update_coil_useful(ctrl_state_t *st, const ctrl_in_t *in,
         if (dtf <= (int)in->coil_off_f * 10) {
             useful_off = 1u;
         }
+    } else if (emode == CTRL_MODE_DEHUM) {
+        /* Dehum fan uses dew-point gate, not coil ΔT usefulness. */
+        st->fan_allowed = 1u;
+        return;
     } else {
-        /* Fan-only / dehum stub: allow fan. */
+        /* Fan-only: allow fan. */
         st->fan_allowed = 1u;
         return;
     }
@@ -313,12 +364,38 @@ static void update_coil_useful(ctrl_state_t *st, const ctrl_in_t *in,
     }
 }
 
+/* Dew-point fan gate for dehumidify (1 °F hysteresis on margin). */
+static void update_dew_gate(ctrl_state_t *st, const ctrl_in_t *in)
+{
+    int limit_tf;
+    int clear_tf;
+
+    if (in->humid_valid == 0u || in->fault_dht != 0u) {
+        st->dew_ok = 0u;
+        return;
+    }
+    /* Coil must be at least dew_margin below room dew point. */
+    limit_tf = in->dew_tf - (int)in->dew_margin_tf;
+    clear_tf = limit_tf + 10; /* +1.0 °F hysteresis */
+    if (st->dew_ok == 0u) {
+        if (in->coil_tf <= limit_tf) {
+            st->dew_ok = 1u;
+        }
+    } else {
+        if (in->coil_tf > clear_tf) {
+            st->dew_ok = 0u;
+        }
+    }
+}
+
 static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
                                unsigned char emode)
 {
     unsigned char blk;
     unsigned int target;
     unsigned char run;
+    int rh;
+    unsigned char humid_high;
 
     blk = 0u;
     run = 0u;
@@ -348,8 +425,24 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
             blk = (unsigned char)(blk | CTRL_BLK_VALVE);
         }
     }
-    if (st->valve_on == 0u && emode == CTRL_MODE_DEHUM) {
-        blk = (unsigned char)(blk | CTRL_BLK_VALVE);
+    if (emode == CTRL_MODE_DEHUM) {
+        update_dew_gate(st, in);
+        rh = (int)((in->humid_x10 + 5u) / 10u);
+        humid_high = (rh > (int)in->humid_tgt) ? 1u : 0u;
+        /* Fan at min only while valve open AND RH > target AND dew gate OK. */
+        if (st->valve_on == 0u) {
+            blk = (unsigned char)(blk | CTRL_BLK_VALVE);
+        }
+        if (st->dew_ok == 0u) {
+            blk = (unsigned char)(blk | CTRL_BLK_DEW);
+        }
+        if (humid_high == 0u) {
+            /* Treat satisfied humidity like valve closed for fan stop. */
+            blk = (unsigned char)(blk | CTRL_BLK_VALVE);
+        }
+        if (in->fault_dht != 0u || in->humid_valid == 0u) {
+            blk = (unsigned char)(blk | CTRL_BLK_FAULT);
+        }
     }
     /* Cooling: when valve closes, keep fan at minimum (spec). */
     if (st->valve_on == 0u && emode == CTRL_MODE_COOL
@@ -358,7 +451,16 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         blk = (unsigned char)(blk | CTRL_BLK_VALVE);
     }
 
-    if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_COIL | CTRL_BLK_VALVE)) != 0u) {
+    if (emode == CTRL_MODE_DEHUM) {
+        if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_VALVE | CTRL_BLK_DEW
+                    | CTRL_BLK_FREEZE)) != 0u) {
+            run = 0u;
+            target = 0u;
+        } else {
+            run = 1u;
+            target = in->fan_min_rpm;
+        }
+    } else if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_COIL | CTRL_BLK_VALVE)) != 0u) {
         if (emode == CTRL_MODE_COOL && (blk & CTRL_BLK_VALVE) != 0u
             && (blk & CTRL_BLK_FAULT) == 0u
             && (blk & CTRL_BLK_COIL) == 0u) {
@@ -430,6 +532,8 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
             st->fan_why = CTRL_FW_OFF_FAULT;
         } else if ((blk & CTRL_BLK_FREEZE) != 0u) {
             st->fan_why = CTRL_FW_OFF_FREEZE;
+        } else if ((blk & CTRL_BLK_DEW) != 0u) {
+            st->fan_why = CTRL_FW_OFF_DEW;
         } else if ((blk & CTRL_BLK_COIL) != 0u) {
             st->fan_why = CTRL_FW_OFF_COIL;
         } else if ((blk & CTRL_BLK_VALVE) != 0u) {
@@ -439,6 +543,8 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         }
     } else if ((blk & CTRL_BLK_MIN_RUN) != 0u) {
         st->fan_why = CTRL_FW_RUN_MIN_HOLD;
+    } else if (emode == CTRL_MODE_DEHUM) {
+        st->fan_why = CTRL_FW_RUN_DEHUM_MIN;
     } else if (emode == CTRL_MODE_COOL && (blk & CTRL_BLK_VALVE) != 0u) {
         st->fan_why = CTRL_FW_RUN_COOL_MIN;
     } else if (in->fan == CTRL_FAN_AUTO) {
@@ -507,7 +613,15 @@ static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,
     } else if (emode == CTRL_MODE_FAN) {
         st->valve_why = CTRL_VW_FAN_ONLY;
     } else if (emode == CTRL_MODE_DEHUM) {
-        st->valve_why = CTRL_VW_DEHUM_STUB;
+        if (in->fault_dht != 0u || in->humid_valid == 0u) {
+            st->valve_why = CTRL_VW_DEHUM_FAULT;
+        } else if ((in->room_tf / 10) < (int)in->dehum_floor_f) {
+            st->valve_why = CTRL_VW_DEHUM_FLOOR;
+        } else if (st->valve_on != 0u) {
+            st->valve_why = CTRL_VW_DEHUM_OPEN;
+        } else {
+            st->valve_why = CTRL_VW_DEHUM_DRY;
+        }
     } else if (st->valve_lock_s != 0u && st->valve_want != st->valve_on) {
         st->valve_why = (st->valve_on != 0u) ? CTRL_VW_MIN_ON : CTRL_VW_MIN_OFF;
     } else if (st->valve_on != 0u) {

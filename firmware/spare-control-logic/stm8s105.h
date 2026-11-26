@@ -170,7 +170,13 @@
 
 /* IRQ21 = UART2 RXNE/OR (STM8S105). */
 #define UART2_RX_IRQ 21
+/* IRQ4 = EXTI Port B (DHT22 data on PB0 / pin 21). */
+#define PORTB_IRQ 4
 /* IRQ7 = EXTI Port E (tach on PE2; filter PE1 in ISR). */
 #define PORTE_IRQ 7
+
+/* EXTI_CR1 Port B sensitivity bits 3:2 — both edges. */
+#define EXTI_CR1_P1IS_MASK 0x0Cu
+#define EXTI_CR1_P1IS_BOTH 0x0Cu
 
 #endif
