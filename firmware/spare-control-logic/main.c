@@ -18,7 +18,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       405u   /* 4.05 — DHT22 start-pulse fix */
+#define FW_VERSION       406u   /* 4.06 — DHT22 poll capture (EXTI missed bits) */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -140,17 +140,15 @@ static unsigned int  g_dew_margin_tf;     /* 28418 tenths °F */
 /* ---- DHT22 on CN6 pin 2 → PB0 / package pin 21 ---- */
 #define DHT_INTERVAL_MS   2000u
 #define DHT_START_MS      18u     /* host start low; datasheet ≥1 ms; visible on scope */
-#define DHT_TIMEOUT_MS    30u     /* full 40-bit frame after release */
 #define DHT_FAULT_STREAK  3u
-/* TIM2 @ HSE/16 ≈ 1.45 µs/tick; mid between ~28 µs (0) and ~70 µs (1). */
-#define DHT_BIT1_TICKS    35u
-
-#define DHT_ST_IDLE       0u
-#define DHT_ST_CAPTURE    1u
+/* TIM2 @ HSE/16 ≈ 1.45 µs/tick.
+   Bit0 high ~28 µs (~19 ticks), bit1 ~70 µs (~48 ticks). Mid ≈ 34. */
+#define DHT_BIT1_TICKS    34u
+/* Level-wait timeouts in TIM2 ticks (~1.45 µs). */
+#define DHT_WAIT_RESP_T   300u    /* ~430 µs — presence edges */
+#define DHT_WAIT_BIT_T    200u    /* ~290 µs — per bit edge */
 
 static unsigned int  g_dht_last_ms;
-static unsigned int  g_dht_phase_ms;
-static unsigned char g_dht_state;
 static unsigned char g_dht_fault;         /* 46813 sticky until good streak */
 static unsigned char g_dht_fail_streak;
 static unsigned int  g_dht_fail_count;    /* 46914 cumulative fails */
@@ -160,14 +158,8 @@ static int           g_dht_dew_tf;        /* 46816 */
 static unsigned char g_dht_valid;         /* last sample OK */
 static int           g_therm_room_tf;     /* raw thermistor room */
 static unsigned char g_dht_last_bits;     /* bits seen last attempt (→ 46919 hi) */
-
-static volatile unsigned char g_dht_bit_i;
-static volatile unsigned char g_dht_phase; /* 0 wait resp fall, 1 resp rise,
-                                             2 bit-rise, 3 bit-fall */
-static volatile unsigned int  g_dht_rise_t;
-static volatile unsigned char g_dht_hi_one[40];
-static volatile unsigned char g_dht_isr_done;
-static volatile unsigned char g_dht_prev_pb0;
+static unsigned char g_dht_bit_i;
+static unsigned char g_dht_hi_one[40];
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -2011,8 +2003,9 @@ static void refresh_patterns(void)
 }
 
 /* ---- DHT22 (AM2302): CN6 pin 2 → PB0 / pin 21; CN6 pin 1 = GND;
-   +5 V from PROG1. Start pulse is a synchronous ~18 ms open-drain low
-   (scope-visible on CN6 / pin 21). Bits: Port-B EXTI + TIM2; IRQs stay on. ---- */
+   +5 V from PROG1. Start = ~18 ms OD low. Bits = tight TIM2 poll of PB0
+   (EXTI only got ~13/40 — edges too fast vs ISR latency). Global IRQs stay
+   on so Modbus RX is not masked for the ~5 ms frame. ---- */
 
 static unsigned int tim2_cnt(void)
 {
@@ -2028,6 +2021,11 @@ static unsigned int tim2_cnt(void)
     return (unsigned int)(((unsigned int)h1 << 8) | (unsigned int)lo);
 }
 
+static unsigned char dht_pb0(void)
+{
+    return (unsigned char)((PB_IDR >> 0) & 1u);
+}
+
 static void dht_line_release(void)
 {
     /* Input floating — external 10 kΩ pull-up on CN6 side holds the line. */
@@ -2039,92 +2037,35 @@ static void dht_line_release(void)
 
 static void dht_line_drive_low(void)
 {
-    /* Open-drain low (1-wire style). CR1=0 + DDR=1 + ODR=0 sinks via MCU.
-       Through the 2.4 kΩ series R, CN6 pin 2 falls to ~1 V (still a clear dip). */
+    /* Open-drain low (1-wire style). */
     BIT_CLR(PB_CR2, 1u << 0);
     BIT_CLR(PB_ODR, 1u << 0);
     BIT_CLR(PB_CR1, 1u << 0); /* open-drain */
     BIT_SET(PB_DDR, 1u << 0);
-    /* Reinforce ODR after DDR — some STM8 errata note latch order. */
     BIT_CLR(PB_ODR, 1u << 0);
 }
 
-static void dht_exti_enable(void)
+/* Wait until PB0 == level or TIM2 timeout. Returns 1 on success. */
+static unsigned char dht_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
-    g_dht_prev_pb0 = (unsigned char)((PB_IDR >> 0) & 1u);
-    /* Port B both edges (EXTI_CR1 bits 3:2 = 11b). */
-    EXTI_CR1 = (unsigned char)((EXTI_CR1 & (unsigned char)~EXTI_CR1_P1IS_MASK)
-                               | EXTI_CR1_P1IS_BOTH);
-    BIT_SET(PB_CR2, 1u << 0); /* input interrupt enable on PB0 / pin 21 */
-}
+    unsigned int t0;
 
-static void dht_exti_disable(void)
-{
-    BIT_CLR(PB_CR2, 1u << 0);
-}
-
-void portb_exti_isr(void) __interrupt(PORTB_IRQ)
-{
-    unsigned char lvl;
-    unsigned int now;
-    unsigned int hi;
-
-    lvl = (unsigned char)((PB_IDR >> 0) & 1u);
-    if (lvl == g_dht_prev_pb0) {
-        return; /* not PB0 (or bounce with no level change) */
-    }
-    g_dht_prev_pb0 = lvl;
-    if (g_dht_state != DHT_ST_CAPTURE) {
-        return;
-    }
-
-    now = tim2_cnt();
-
-    if (g_dht_phase == 0u) {
-        /* Sensor response: first falling edge after we released. */
-        if (lvl == 0u) {
-            g_dht_phase = 1u;
+    t0 = tim2_cnt();
+    while (dht_pb0() != level) {
+        if ((unsigned int)(tim2_cnt() - t0) >= timeout_ticks) {
+            return 0u;
         }
-        return;
     }
-    if (g_dht_phase == 1u) {
-        if (lvl != 0u) {
-            g_dht_phase = 2u;
-        }
-        return;
-    }
-    if (g_dht_phase == 2u) {
-        if (lvl != 0u) {
-            g_dht_rise_t = now;
-            g_dht_phase = 3u;
-        }
-        return;
-    }
-    /* phase 3: falling edge ends high-pulse → bit value */
-    if (lvl == 0u) {
-        hi = (unsigned int)(now - g_dht_rise_t);
-        if (g_dht_bit_i < 40u) {
-            g_dht_hi_one[g_dht_bit_i] =
-                (hi >= (unsigned int)DHT_BIT1_TICKS) ? 1u : 0u;
-            g_dht_bit_i++;
-            if (g_dht_bit_i >= 40u) {
-                g_dht_isr_done = 1u;
-                dht_exti_disable();
-            }
-        }
-        g_dht_phase = 2u;
-    }
+    return 1u;
 }
 
 static void dht22_init(void)
 {
-    /* Keep TIM1 from claiming PB0 as TIM1_CH1N (AFR5 remap unused, but
-       clear enables anyway). */
     TIM1_CCER1 = 0x00;
     TIM1_CCER2 = 0x00;
     TIM1_BKR = 0x00;
 
-    /* PB0 must stay a digital pin — do not disable its Schmitt trigger. */
+    /* PB0 digital — keep Schmitt trigger enabled. */
     ADC_TDRL = (unsigned char)(ADC_TDRL & (unsigned char)~(1u << 0));
 
     /* TIM2 free-running: HSE 11.0592 MHz / 16 ≈ 691 kHz (~1.45 µs). */
@@ -2138,11 +2079,8 @@ static void dht22_init(void)
     TIM2_CR1 = TIM2_CR1_CEN;
 
     dht_line_release();
-    dht_exti_disable();
 
-    g_dht_state = DHT_ST_IDLE;
     g_dht_last_ms = g_ms;
-    g_dht_phase_ms = g_ms;
     g_dht_fault = 1u; /* until first good read */
     g_dht_fail_streak = 0u;
     g_dht_fail_count = 0u;
@@ -2150,29 +2088,8 @@ static void dht22_init(void)
     g_dht_temp_tf = 0;
     g_dht_dew_tf = 0;
     g_dht_valid = 0u;
-    g_dht_isr_done = 0u;
     g_dht_last_bits = 0u;
     g_dht_bit_i = 0u;
-}
-
-/* Hold PB0 / pin 21 low for DHT_START_MS while keeping TIM4 / mux alive. */
-static void dht_start_pulse_blocking(void)
-{
-    unsigned int t0;
-
-    dht_line_drive_low();
-    t0 = g_ms;
-    while ((unsigned int)(g_ms - t0) < DHT_START_MS) {
-        tick_service();
-        mux_poll();
-    }
-    dht_line_release();
-    /* Brief settle so the external pull-up brings CN6 high before we arm EXTI. */
-    t0 = g_ms;
-    while ((unsigned int)(g_ms - t0) < 1u) {
-        tick_service();
-        mux_poll();
-    }
 }
 
 static void dht22_on_fail(void)
@@ -2187,14 +2104,11 @@ static void dht22_on_fail(void)
     if (g_dht_fail_streak >= DHT_FAULT_STREAK) {
         g_dht_fault = 1u;
         g_dht_valid = 0u;
-        /* Spec: fail during dehumidify → cool + flag. */
         if (g_set.mode == CTRL_MODE_DEHUM) {
             g_set.mode = CTRL_MODE_COOL;
             settings_mark_dirty();
         }
     }
-    g_dht_state = DHT_ST_IDLE;
-    dht_exti_disable();
     dht_line_release();
 }
 
@@ -2207,61 +2121,89 @@ static void dht22_on_ok(const dht22_sample_t *s)
     g_dht_valid = 1u;
     g_dht_fail_streak = 0u;
     g_dht_fault = 0u;
-    g_dht_state = DHT_ST_IDLE;
-    dht_exti_disable();
     dht_line_release();
+}
+
+/* After start release: poll presence + 40 bit high-widths with TIM2. */
+static unsigned char dht_capture_bits(void)
+{
+    unsigned char i;
+    unsigned int t0;
+    unsigned int hi;
+
+    g_dht_bit_i = 0u;
+
+    /* Pull-up should already be high; sensor then: ~80 µs low, ~80 µs high. */
+    if (dht_wait_level(1u, DHT_WAIT_RESP_T) == 0u) {
+        return 0u;
+    }
+    if (dht_wait_level(0u, DHT_WAIT_RESP_T) == 0u) {
+        return 0u;
+    }
+    if (dht_wait_level(1u, DHT_WAIT_RESP_T) == 0u) {
+        return 0u;
+    }
+
+    for (i = 0u; i < 40u; i++) {
+        /* Each bit: ~50 µs low, then high ~28 µs (0) or ~70 µs (1). */
+        if (dht_wait_level(0u, DHT_WAIT_BIT_T) == 0u) {
+            g_dht_bit_i = i;
+            return 0u;
+        }
+        if (dht_wait_level(1u, DHT_WAIT_BIT_T) == 0u) {
+            g_dht_bit_i = i;
+            return 0u;
+        }
+        t0 = tim2_cnt();
+        if (dht_wait_level(0u, DHT_WAIT_BIT_T) == 0u) {
+            g_dht_bit_i = i;
+            return 0u;
+        }
+        hi = (unsigned int)(tim2_cnt() - t0);
+        g_dht_hi_one[i] = (hi >= (unsigned int)DHT_BIT1_TICKS) ? 1u : 0u;
+        g_dht_bit_i = (unsigned char)(i + 1u);
+    }
+    return 1u;
 }
 
 static void dht22_poll(void)
 {
     unsigned int now;
+    unsigned int t0;
     unsigned char bytes[5];
-    unsigned char bits[40];
-    unsigned char i;
     dht22_sample_t sample;
     unsigned char rc;
 
     now = g_ms;
+    if ((unsigned int)(now - g_dht_last_ms) < DHT_INTERVAL_MS) {
+        return;
+    }
+    g_dht_last_ms = now;
 
-    if (g_dht_state == DHT_ST_IDLE) {
-        if ((unsigned int)(now - g_dht_last_ms) < DHT_INTERVAL_MS) {
-            return;
-        }
-        g_dht_last_ms = now;
-        g_dht_bit_i = 0u;
-        g_dht_phase = 0u;
-        g_dht_isr_done = 0u;
-        /* Synchronous ~18 ms low on PB0 / pin 21 — must show on a scope. */
-        dht_start_pulse_blocking();
-        g_dht_phase_ms = g_ms;
-        g_dht_phase = 0u;
-        g_dht_bit_i = 0u;
-        dht_exti_enable();
-        g_dht_state = DHT_ST_CAPTURE;
+    /* Host start: ~18 ms low (mux kept alive). */
+    dht_line_drive_low();
+    t0 = g_ms;
+    while ((unsigned int)(g_ms - t0) < DHT_START_MS) {
+        tick_service();
+        mux_poll();
+    }
+    dht_line_release();
+
+    /* Immediate tight poll — sensor answers within tens of µs. */
+    if (dht_capture_bits() == 0u) {
+        dht22_on_fail();
         return;
     }
 
-    if (g_dht_state == DHT_ST_CAPTURE) {
-        if (g_dht_isr_done != 0u) {
-            for (i = 0u; i < 40u; i++) {
-                bits[i] = g_dht_hi_one[i];
-            }
-            dht22_bits_to_bytes(bits, bytes);
-            rc = dht22_decode(bytes, &sample);
-            if (rc == DHT22_OK) {
-                dht22_on_ok(&sample);
-            } else {
-                dht22_on_fail();
-            }
-            return;
-        }
-        if ((unsigned int)(now - g_dht_phase_ms) >= DHT_TIMEOUT_MS) {
-            dht22_on_fail();
-        }
-        return;
+    dht22_bits_to_bytes(g_dht_hi_one, bytes);
+    rc = dht22_decode(bytes, &sample);
+    if (rc == DHT22_OK) {
+        dht22_on_ok(&sample);
+    } else {
+        /* Full 40 bits but bad checksum / range — still report 40. */
+        g_dht_bit_i = 40u;
+        dht22_on_fail();
     }
-
-    g_dht_state = DHT_ST_IDLE;
 }
 
 static unsigned char dht_ok_for_dehum(void)

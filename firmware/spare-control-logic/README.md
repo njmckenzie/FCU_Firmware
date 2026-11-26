@@ -8,12 +8,12 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 405** (404 start-pulse was too easy to miss / OD fix)
+- FW **46901 = 406** (poll bit capture — EXTI only got ~13/40 bits)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
 
-**FW 405 DHT fix:** host start pulse is a synchronous **~18 ms open-drain low** on **PB0 / pin 21** every 2 s (must show as a clear dip on CN6 pin 2 / pin 21). If the line stays flat at 5 V after flashing **405**, scope **package pin 21** directly — if pin 21 dips but CN6 does not, the series path is open.
+**FW 406:** ~18 ms OD start on **PB0 / pin 21**, then **tight TIM2 poll** of the 40 bit pulses (Port-B EXTI was dropping edges — bench saw ~13/40 in 46919). Global IRQs stay on.
 
 ## DHT22 / humidity Modbus (Poll these)
 
@@ -31,7 +31,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**405**) |
+| **46901** | R | Firmware version (**406**) |
 
 Also: **46801** room (source per 28328), **46805** valve, **46911** fan-blocked (bit **4** = dew gate), **46920/46921** why-codes.
 
@@ -72,25 +72,19 @@ cd tools/control-harness && make run
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
 3. ST-LINK: **SWIM / GND / RST** only when flashing.
 4. `cd firmware/spare-control-logic && make && make flash`
-5. Expect **46901 = 405**.
+5. Expect **46901 = 406**.
 
 ### Retest after flash
 
 ```
-# Must be 405 (404 had a weak/async start; 403 stubs 46813=1 forever)
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0
-
-# Humidity, DHT temp, fault, dew (wait ≥2 s; watch for ~18 ms lows on CN6 pin 2)
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 406
 mbpoll -a 15 -b 9600 -t 3 -r 46811 -c 6 /dev/ttyUSB0
-
-# Fail count + bits-seen (46919 hi byte)
 mbpoll -a 15 -b 9600 -t 3 -r 46914 -c 1 /dev/ttyUSB0
-mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0
+mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0   # hi byte → bits (want 40 = 0x28xx)
 ```
 
-Expect: **46813=0**, **46811** ~ room RH×10, **46812** near room temp, **46816** dew < room when RH < 100%.  
-Scope: CN6 pin 2 / **PB0 pin 21** should drop for **~18 ms every 2 s**.  
-If **46919** hi byte stays 0 while **46914** climbs: no edges after the start pulse (sensor silent / wiring).
+Expect: **46919 hi = 40**, **46813=0**, plausible **46811/46812**.  
+If hi stays ~13: old image. If hi=40 but 46813=1: checksum — paste regs.
 
 Optional dehum: `mbpoll -a 15 -b 9600 -t 4 -r 28302 /dev/ttyUSB0 2` then watch **46920/46921/46805**.
 
