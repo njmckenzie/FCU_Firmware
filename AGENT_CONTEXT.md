@@ -61,7 +61,7 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-settings-writes` — step 4: AT24C02-class EEPROM (PB5/PB6), settings menu, FC 06/16 writes; on **main** (PR #23/#24, FW 205).
 - `firmware/spare-fan-loop` — step 5: TIM3 PD2 / pin 39 PWM (active low), PE2 / pin 34 tach **poll-only**, PI rpm loop, E0; FW **310** on **main** (PR #25).
 - `firmware/spare-valve-relay` — step 6 (partial): **PB4 / pin 17** → ULN IN3 → **RLY1** valve; Modbus **46805**; bench override **28501/28502** (30 min auto-clear); FW **401**; on **main** (PR #26). Hardware-only; no climate logic.
-- `firmware/spare-control-logic` — step 6 (climate): shared `firmware/control` + PC harness `tools/control-harness`; valve open/close thresholds **28408/28409**, min times **28411/28412**, freeze guard, coil usefulness, PI fan → **46814/46815**; override **28501/28502** (freeze/faults still win); FW **402**; **not flashed** until Nate OK.
+- `firmware/spare-control-logic` — step 6 (climate): shared `firmware/control` + PC harness `tools/control-harness`; valve open/close thresholds **28408/28409**, min times **28411/28412**, freeze guard, coil usefulness, PI fan → **46814/46815**; override **28501/28502** (freeze/faults still win); why-codes **46920–46923** + verbosity **28504** (extras **46924–46929**); FW **403**; **not flashed** until Nate OK.
 
 **Still ahead:** DHT22 / dehumidify (step 7), IR remote, EEPROM save of 284xx tuning, PID step test in the unit, full control polish (sections 5–8).
 
@@ -447,8 +447,9 @@ These are lowest priority, and the IR protocol still needs a scope capture.
 
 Plain English for Nate:
 
-- **28501** = override enable (0/1). Auto-clears after **30 min** or on restart. Not saved to EEPROM.
+- **28501** = override enable (0/1). Auto-clears after **30 min** or on restart. Not saved to EEPROM. **New in our firmware** (not original Chiltrix).
 - **28502** = forced valve state (0/1) while override is on. Min on/off times (**28411/28412**) still apply.
+- **28504** = status verbosity (0 = compact why-codes only, 1 = also fill 46924–46929). Not saved.
 - Freeze guard and sensor faults **still apply** during override (safety wins). Also used for the PID step test.
 
 | Addr | Content | Notes |
@@ -456,6 +457,7 @@ Plain English for Nate:
 | 28501 | Override enable (0/1) | Turns itself off after 30 min or on restart |
 | 28502 | Forced valve (0/1) | Minimum on/off times still apply |
 | 28503 | Forced fan rpm (0 = off) | |
+| 28504 | Status verbosity (0/1) | 0 compact; 1 extra 46924–46929 |
 
 ### Input registers (04 read)
 
@@ -499,6 +501,11 @@ Plain English for Nate:
 | 46915 | Modbus messages received for this unit |
 | 46916 | Modbus CRC errors |
 | 46917 | EEPROM writes since start |
+| 46920 | valve_why code (see `firmware/spare-control-logic/README.md`) |
+| 46921 | fan_why code |
+| 46922 | status_bits (valve/ovrd/freeze/want/fan/hold_I/hunt/safety) |
+| 46923 | effective mode |
+| 46924–46929 | High-verbosity extras when **28504=1** (demand, wants, timers); else 0 |
 
 ---
 

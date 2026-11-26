@@ -24,18 +24,18 @@ Unit tests (fast):
 - Coil sensor fault in cooling forces valve closed
 - **28501 / 28502 override** still respects freeze + faults
 - Fan-only mode keeps valve closed
+- **valve_why / fan_why** codes set for climate open, freeze, override
 
 Scenarios (CSV): cold morning, mild day, 3 °F setpoint step, stuck valve,
 unplugged coil sensor, coil near freezing.
 
-## Override registers (plain English)
+## Override + status (plain English)
 
-- **28501** — Override enable (0 or 1). When 1, the board uses the forced
-  valve command instead of climate auto. It turns itself off after **30 minutes**
-  or on restart.
-- **28502** — Forced valve state (0 = closed, 1 = open) while 28501 is on.
-  Minimum on/off times (28411 / 28412) still apply.
+- **28501** — Override enable (0 or 1). Auto-clears after **30 minutes** or restart.
+- **28502** — Forced valve (0/1) while override on. Min on/off still apply.
+- **28504** — Verbosity: 0 = compact why-codes (**46920–46923**); 1 = extras (**46924–46929**).
 - Freeze guard and sensor faults **still apply** during override (safety wins).
+- Full code→label tables: `firmware/spare-control-logic/README.md`.
 
 ## Follow-ups (not in this harness cut)
 

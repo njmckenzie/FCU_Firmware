@@ -8,6 +8,7 @@
      28411/28412 min times, freeze guard, sensor-fault safe,
      coil usefulness, auto fan PI → 46815 target.
      Bench override 28501/28502 — freeze + faults still win.
+     Why-codes 46920–46923; verbosity 28504 → extras 46924–46929.
 
    Flash only with Nate OK. Korad 12 V on EC6+; ST-LINK SWIM/GND/RST.
 */
@@ -18,7 +19,7 @@
 #include "settings.h"
 #include "control.h"
 
-#define FW_VERSION       402u   /* 4.02 — climate valve + PI fan harness */
+#define FW_VERSION       403u   /* 4.03 — control why-codes + verbosity */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -132,6 +133,7 @@ static unsigned char g_coil_off_f;        /* 28417 */
 static unsigned int  g_fan_min_run_s;     /* 28419 */
 static unsigned int  g_ctrl_last_ms;      /* 1 s control tick */
 static unsigned char g_pe2_live_shadow;   /* PE2 level; was 46911 pre-climate */
+static unsigned char g_verbosity;         /* 28504: 0=compact, 1=extra 46924–46929 */
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -1179,12 +1181,13 @@ static unsigned int holding_get(unsigned int addr)
     case 28501u: return (unsigned int)g_ovrd_en;
     case 28502u: return (unsigned int)g_ovrd_valve;
     case 28503u: return 0u; /* fan rpm override — follow-up */
+    case 28504u: return (unsigned int)g_verbosity;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46919u) {
+        if (addr >= 46801u && addr <= 46929u) {
             return input_get(addr);
         }
-        if (addr >= 28301u && addr <= 28503u) {
+        if (addr >= 28301u && addr <= 28504u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -1430,8 +1433,14 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
     case 28503u:
         /* Accepted and ignored until fan override lands. */
         break;
+    case 28504u:
+        if (val > 1u) {
+            return 3u;
+        }
+        g_verbosity = (unsigned char)val;
+        break;
     default:
-        if (addr >= 28301u && addr <= 28503u) {
+        if (addr >= 28301u && addr <= 28504u) {
             return 0u; /* ignore unknown in range */
         }
         return 2u;
@@ -1496,10 +1505,53 @@ static unsigned int input_get(unsigned int addr)
     case 46917u: return reg_u16(g_ee_writes);
     case 46918u: return (unsigned int)g_ee_err;
     case 46919u: return (unsigned int)g_ee_load;
+    /* Control why-codes (always available; labels in README). */
+    case 46920u: return (unsigned int)g_ctrl.valve_why;
+    case 46921u: {
+        unsigned char fw;
+        fw = g_ctrl.fan_why;
+        if (g_fan_e0 != 0u) {
+            fw = CTRL_FW_OFF_E0;
+        }
+        return (unsigned int)fw;
+    }
+    case 46922u: return (unsigned int)g_ctrl.status_bits;
+    case 46923u: return (unsigned int)g_ctrl.eff_mode;
+    /* High verbosity extras (28504=1); else 0 to keep low-noise polls. */
+    case 46924u:
+        if (g_verbosity == 0u) {
+            return 0u;
+        }
+        return reg_u16((unsigned int)g_ctrl.demand_tf);
+    case 46925u:
+        if (g_verbosity == 0u) {
+            return 0u;
+        }
+        return (unsigned int)g_ctrl.climate_want;
+    case 46926u:
+        if (g_verbosity == 0u) {
+            return 0u;
+        }
+        return (unsigned int)g_ctrl.valve_want;
+    case 46927u:
+        if (g_verbosity == 0u) {
+            return 0u;
+        }
+        return reg_u16(g_ctrl.at_min_s);
+    case 46928u:
+        if (g_verbosity == 0u) {
+            return 0u;
+        }
+        return reg_u16(g_ctrl.fan_run_s);
+    case 46929u:
+        if (g_verbosity == 0u) {
+            return 0u;
+        }
+        return reg_u16(g_ctrl.pid_age_s);
     default:
-        /* Contiguous poll window: any hole in 46801–46919 is a 0 stub so a
+        /* Contiguous poll window: holes in 46801–46929 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46919u) {
+        if (addr >= 46801u && addr <= 46929u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -1992,6 +2044,7 @@ static void valve_init(void)
     g_fan_min_run_s = def.fan_min_run_s;
     g_ctrl_last_ms = g_ms;
     g_pe2_live_shadow = 0u;
+    g_verbosity = 0u; /* compact why-codes; write 28504=1 for extras */
 }
 
 /* 1 s control tick: climate valve, freeze, faults, PI fan target. */

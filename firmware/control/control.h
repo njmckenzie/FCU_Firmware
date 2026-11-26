@@ -38,6 +38,46 @@ extern "C" {
 #define CTRL_BLK_FAULT   16u
 #define CTRL_BLK_VALVE   32u
 
+/* 46920 valve_why — why the valve is open or closed (Poll-stable codes) */
+#define CTRL_VW_OFF            0u  /* unit off */
+#define CTRL_VW_NOT_FITTED     1u  /* param 10 = 0 */
+#define CTRL_VW_FAN_ONLY       2u  /* mode fan-only */
+#define CTRL_VW_DEHUM_STUB     3u  /* dehumidify until DHT22 */
+#define CTRL_VW_NO_DEMAND      4u  /* within band; no open demand */
+#define CTRL_VW_CLOSE_THRESH   5u  /* past close threshold */
+#define CTRL_VW_CLOSE_DELAY    6u  /* open; waiting fan-at-min close delay */
+#define CTRL_VW_FREEZE         7u  /* freeze guard */
+#define CTRL_VW_FAULT_ROOM     8u  /* P4 */
+#define CTRL_VW_FAULT_COIL     9u  /* P5 in cool */
+#define CTRL_VW_MIN_OFF       10u  /* locked closed (min off) */
+#define CTRL_VW_MIN_ON        11u  /* locked open (min on) */
+#define CTRL_VW_CLIMATE_OPEN  12u  /* open: past open threshold / holding */
+#define CTRL_VW_OVRD_OPEN     13u  /* 28501+28502 force open */
+#define CTRL_VW_OVRD_CLOSE    14u  /* 28501+28502 force close */
+
+/* 46921 fan_why — why the fan is running or stopped */
+#define CTRL_FW_OFF_UNIT       0u
+#define CTRL_FW_OFF_FAULT      1u  /* sensor fault */
+#define CTRL_FW_OFF_FREEZE     2u
+#define CTRL_FW_OFF_COIL       3u  /* coil not useful */
+#define CTRL_FW_OFF_VALVE      4u  /* heat/dehum: valve closed */
+#define CTRL_FW_OFF_E0         5u  /* tach fault — firmware may OR this */
+#define CTRL_FW_RUN_FIXED      6u  /* fixed Fan button / custom rpm */
+#define CTRL_FW_RUN_PI         7u  /* auto PI */
+#define CTRL_FW_RUN_COOL_MIN   8u  /* cool + valve closed → min rpm */
+#define CTRL_FW_RUN_MIN_HOLD   9u  /* min-run hold */
+#define CTRL_FW_RUN_HUNT      10u  /* auto PI, hunting / saturated */
+
+/* 46922 status bit flags */
+#define CTRL_ST_VALVE_ON       1u
+#define CTRL_ST_OVRD           2u
+#define CTRL_ST_FREEZE         4u
+#define CTRL_ST_CLIMATE_WANT   8u
+#define CTRL_ST_FAN_RUN       16u
+#define CTRL_ST_PID_HOLD_I    32u
+#define CTRL_ST_PID_HUNT      64u
+#define CTRL_ST_SAFETY       128u  /* freeze or fault forcing valve closed */
+
 /* Freeze guard (cooling / dehumidify), tenths °F */
 #define CTRL_FREEZE_CLOSE_TF  360  /* 36.0 °F — force valve closed */
 #define CTRL_FREEZE_OPEN_TF   410  /* 41.0 °F — allow reopen */
@@ -96,6 +136,16 @@ typedef struct {
     unsigned int  pid_out_pct;      /* 46814 0..100 */
     unsigned int  pid_age_s;        /* seconds since last PID step */
     unsigned char climate_want;     /* last climate valve request (debug) */
+    /* Status / why codes → Modbus 46920–46929 */
+    unsigned char valve_why;        /* 46920 CTRL_VW_* */
+    unsigned char fan_why;          /* 46921 CTRL_FW_* */
+    unsigned char status_bits;      /* 46922 CTRL_ST_* */
+    unsigned char eff_mode;         /* 46923 effective mode */
+    int           demand_tf;        /* 46924 high-verb: signed demand tenths °F */
+    unsigned char pid_hold_i;       /* anti-windup active */
+    unsigned char pid_hunt;         /* hunting / saturated demand */
+    signed char   prev_err_sign;    /* for hunt detection */
+    unsigned char err_flip_count;
 } ctrl_state_t;
 
 /* Fill ctrl_in_t with production starting points from the spec. */

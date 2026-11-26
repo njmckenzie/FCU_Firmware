@@ -232,6 +232,42 @@ static void test_override_timeout_armed(void)
     expect_eq_c("ovrd valve on", st.valve_on, 1u);
 }
 
+static void test_why_codes(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan = CTRL_FAN_LOW;
+    in.mode = CTRL_MODE_COOL;
+    in.cool_sp_f = 72u;
+    in.coil_tf = 450;
+    in.room_tf = 720;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("why no demand", st.valve_why, CTRL_VW_NO_DEMAND);
+
+    in.room_tf = 730;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("why climate open", st.valve_why, CTRL_VW_CLIMATE_OPEN);
+    expect_eq_u("status valve bit",
+                (unsigned int)(st.status_bits & CTRL_ST_VALVE_ON), 1u);
+
+    in.coil_tf = 340;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("why freeze", st.valve_why, CTRL_VW_FREEZE);
+
+    in.coil_tf = 450;
+    in.ovrd_en = 1u;
+    in.ovrd_valve = 1u;
+    in.room_tf = 700;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("why ovrd open", st.valve_why, CTRL_VW_OVRD_OPEN);
+}
+
 static void run_unit_tests(void)
 {
     printf("Unit tests...\n");
@@ -243,6 +279,7 @@ static void run_unit_tests(void)
     test_override_vs_freeze();
     test_fan_only_no_valve();
     test_override_timeout_armed();
+    test_why_codes();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");
     } else {

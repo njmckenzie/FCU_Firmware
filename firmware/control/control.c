@@ -83,6 +83,15 @@ void ctrl_init(ctrl_state_t *st)
     st->pid_out_pct = 0u;
     st->pid_age_s = 0u;
     st->climate_want = 0u;
+    st->valve_why = CTRL_VW_OFF;
+    st->fan_why = CTRL_FW_OFF_UNIT;
+    st->status_bits = 0u;
+    st->eff_mode = CTRL_MODE_FAN;
+    st->demand_tf = 0;
+    st->pid_hold_i = 0u;
+    st->pid_hunt = 0u;
+    st->prev_err_sign = 0;
+    st->err_flip_count = 0u;
 }
 
 unsigned char ctrl_effective_mode(const ctrl_in_t *in)
@@ -316,10 +325,11 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
     target = 0u;
 
     if (in->on_off == 0u) {
-        st->blocked = CTRL_BLK_FAULT; /* treat off as idle; no run */
+        st->blocked = 0u;
         st->fan_target_rpm = 0u;
         st->fan_run = 0u;
         st->at_min_s = 0u;
+        st->fan_why = CTRL_FW_OFF_UNIT;
         return;
     }
     if (in->fault_room != 0u || in->fault_coil != 0u) {
@@ -413,6 +423,139 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
     st->blocked = blk;
     st->fan_target_rpm = target;
     st->fan_run = run;
+
+    /* Provisional fan_why; ctrl_set_reasons may refine (hunt / E0). */
+    if (run == 0u) {
+        if ((blk & CTRL_BLK_FAULT) != 0u) {
+            st->fan_why = CTRL_FW_OFF_FAULT;
+        } else if ((blk & CTRL_BLK_FREEZE) != 0u) {
+            st->fan_why = CTRL_FW_OFF_FREEZE;
+        } else if ((blk & CTRL_BLK_COIL) != 0u) {
+            st->fan_why = CTRL_FW_OFF_COIL;
+        } else if ((blk & CTRL_BLK_VALVE) != 0u) {
+            st->fan_why = CTRL_FW_OFF_VALVE;
+        } else {
+            st->fan_why = CTRL_FW_OFF_UNIT;
+        }
+    } else if ((blk & CTRL_BLK_MIN_RUN) != 0u) {
+        st->fan_why = CTRL_FW_RUN_MIN_HOLD;
+    } else if (emode == CTRL_MODE_COOL && (blk & CTRL_BLK_VALVE) != 0u) {
+        st->fan_why = CTRL_FW_RUN_COOL_MIN;
+    } else if (in->fan == CTRL_FAN_AUTO) {
+        st->fan_why = (st->pid_hunt != 0u) ? CTRL_FW_RUN_HUNT : CTRL_FW_RUN_PI;
+    } else {
+        st->fan_why = CTRL_FW_RUN_FIXED;
+    }
+}
+
+/* Demand = how far past SP the demand way (cool: room−SP; heat: SP−room). */
+static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
+{
+    int sp_tf;
+
+    if (emode == CTRL_MODE_HEAT) {
+        sp_tf = (int)in->heat_sp_f * 10;
+        return sp_tf - in->room_tf;
+    }
+    if (emode == CTRL_MODE_COOL) {
+        sp_tf = (int)in->cool_sp_f * 10;
+        return in->room_tf - sp_tf;
+    }
+    return 0;
+}
+
+static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,
+                             unsigned char emode, unsigned char force_close)
+{
+    unsigned char ovrd_active;
+    unsigned char bits;
+    int demand;
+    unsigned char close_req;
+    unsigned char use_close_delay;
+
+    ovrd_active = (in->ovrd_en != 0u && st->ovrd_remain_s > 0u) ? 1u : 0u;
+    demand = demand_tenths(in, emode);
+    st->demand_tf = demand;
+    st->eff_mode = emode;
+
+    close_req = (demand <= -((int)in->close_thresh_tf)) ? 1u : 0u;
+    use_close_delay = (in->fan == CTRL_FAN_AUTO) ? 1u : 0u;
+
+    /* ---- valve_why (priority: safety → off → override → lock → climate) ---- */
+    if (in->fault_room != 0u) {
+        st->valve_why = CTRL_VW_FAULT_ROOM;
+    } else if (st->freeze_latched != 0u) {
+        st->valve_why = CTRL_VW_FREEZE;
+    } else if (in->fault_coil != 0u
+               && (emode == CTRL_MODE_COOL || emode == CTRL_MODE_DEHUM
+                   || in->mode == CTRL_MODE_COOL
+                   || in->mode == CTRL_MODE_DEHUM)) {
+        st->valve_why = CTRL_VW_FAULT_COIL;
+    } else if (in->on_off == 0u) {
+        st->valve_why = CTRL_VW_OFF;
+    } else if (in->valve_fitted == 0u) {
+        st->valve_why = CTRL_VW_NOT_FITTED;
+    } else if (ovrd_active != 0u) {
+        if (st->valve_lock_s != 0u && st->valve_want != st->valve_on) {
+            st->valve_why = (st->valve_on != 0u) ? CTRL_VW_MIN_ON
+                                                 : CTRL_VW_MIN_OFF;
+        } else if (st->valve_on != 0u) {
+            st->valve_why = CTRL_VW_OVRD_OPEN;
+        } else {
+            st->valve_why = CTRL_VW_OVRD_CLOSE;
+        }
+    } else if (emode == CTRL_MODE_FAN) {
+        st->valve_why = CTRL_VW_FAN_ONLY;
+    } else if (emode == CTRL_MODE_DEHUM) {
+        st->valve_why = CTRL_VW_DEHUM_STUB;
+    } else if (st->valve_lock_s != 0u && st->valve_want != st->valve_on) {
+        st->valve_why = (st->valve_on != 0u) ? CTRL_VW_MIN_ON : CTRL_VW_MIN_OFF;
+    } else if (st->valve_on != 0u) {
+        if (close_req != 0u && use_close_delay != 0u
+            && st->at_min_s < in->close_delay_s) {
+            st->valve_why = CTRL_VW_CLOSE_DELAY;
+        } else if (close_req != 0u && use_close_delay == 0u) {
+            /* About to close / closing on simple rule — if still open, min-on. */
+            st->valve_why = CTRL_VW_CLIMATE_OPEN;
+        } else {
+            st->valve_why = CTRL_VW_CLIMATE_OPEN;
+        }
+    } else if (close_req != 0u) {
+        st->valve_why = CTRL_VW_CLOSE_THRESH;
+    } else {
+        st->valve_why = CTRL_VW_NO_DEMAND;
+    }
+
+    /* ---- status bits ---- */
+    bits = 0u;
+    if (st->valve_on != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_VALVE_ON);
+    }
+    if (ovrd_active != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_OVRD);
+    }
+    if (st->freeze_latched != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_FREEZE);
+    }
+    if (st->climate_want != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_CLIMATE_WANT);
+    }
+    if (st->fan_run != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_FAN_RUN);
+    }
+    if (st->pid_hold_i != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_PID_HOLD_I);
+    }
+    if (st->pid_hunt != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_PID_HUNT);
+        if (st->fan_why == CTRL_FW_RUN_PI) {
+            st->fan_why = CTRL_FW_RUN_HUNT;
+        }
+    }
+    if (force_close != 0u) {
+        bits = (unsigned char)(bits | CTRL_ST_SAFETY);
+    }
+    st->status_bits = bits;
 }
 
 void ctrl_tick_1s(ctrl_state_t *st, const ctrl_in_t *in)
@@ -479,6 +622,7 @@ void ctrl_tick_1s(ctrl_state_t *st, const ctrl_in_t *in)
     }
 
     update_fan_command(st, in, emode);
+    ctrl_set_reasons(st, in, emode, force_close);
 
     if (st->pid_age_s < 65535u) {
         st->pid_age_s++;
@@ -512,6 +656,8 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
         st->pid_p_tenth = 0;
         st->pid_i_tenth = 0;
         st->pid_out_pct = 0u;
+        st->pid_hold_i = 0u;
+        st->pid_hunt = 0u;
         return;
     }
 
@@ -530,9 +676,7 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
     st->pid_err_tf = err_tf;
 
     /* P: Kp is % fan per °F (register × 0.01). err in tenths °F.
-       p_tenth = Kp_x100 * err_tf / 100   → tenths of % per (err in °F*10)/10
-       % = (kp_x100 * 0.01) * (err_tf / 10)
-       tenth-% = 10 * % = kp_x100 * err_tf / 100 */
+       tenth-% = kp_x100 * err_tf / 100 */
     p_tenth = (int)(((long)in->kp_x100 * (long)err_tf) / 100L);
     st->pid_p_tenth = p_tenth;
 
@@ -544,17 +688,13 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
                         | CTRL_BLK_VALVE)) != 0u) {
         hold_i = 1u;
     }
+    st->pid_hold_i = hold_i;
 
     if (hold_i == 0u && in->ti_s > 0u) {
-        /* Integrate: add (err_°F / Ti) * dt * 10 for tenths-% .
-           dI_tenth ≈ kp? Standard PI: I += err * (dt/Ti) * Kp scale.
-           Simple: integ += err_tf * interval / ti_s  (tenths-°F·s / s)
-           then i_tenth = integ * kp_x100 / 1000  — keep modest. */
         st->pid_integ_tenth += (int)(((long)err_tf * (long)interval)
                                      / (long)in->ti_s);
         st->pid_integ_tenth = iclamp(st->pid_integ_tenth, 0, 10000);
     }
-    /* Convert integrator (tenths-°F accumulated) with Kp scale → tenths %. */
     i_tenth = (int)(((long)st->pid_integ_tenth * (long)in->kp_x100) / 1000L);
     st->pid_i_tenth = i_tenth;
 
@@ -562,6 +702,37 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
     out_tenth = iclamp(out_tenth, 0, 1000); /* 0..100.0 % */
     st->pid_out_pct = (unsigned int)(out_tenth / 10);
 
-    (void)iabs; /* silence if unused on some builds */
+    /* Hunt / saturated: large demand while output pegged high, or err sign flips. */
+    {
+        signed char sgn;
+        sgn = 0;
+        if (err_tf > 0) {
+            sgn = 1;
+        }
+        if (st->prev_err_sign != 0 && sgn != 0 && sgn != st->prev_err_sign) {
+            if (st->err_flip_count < 255u) {
+                st->err_flip_count++;
+            }
+        }
+        if (sgn != 0) {
+            st->prev_err_sign = sgn;
+        }
+        st->pid_hunt = 0u;
+        if (st->valve_on != 0u && hold_i == 0u) {
+            if (st->pid_out_pct >= 90u
+                && err_tf > (int)(in->open_thresh_tf * 4u)) {
+                st->pid_hunt = 1u; /* saturated, still losing */
+            }
+            if (st->err_flip_count >= 3u) {
+                st->pid_hunt = 1u;
+            }
+        }
+        if (st->pid_hunt == 0u && st->err_flip_count > 0u
+            && err_tf < (int)in->open_thresh_tf) {
+            st->err_flip_count = 0u; /* settled — clear flip streak */
+        }
+    }
+
+    (void)iabs;
     (void)uclamp;
 }
