@@ -8,12 +8,14 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 406** (poll bit capture — EXTI only got ~13/40 bits)
+- FW **46901 = 408** (TIM2 medium-density map fix — FW406 hung Modbus after ~2 s)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
 
-**FW 406:** ~18 ms OD start on **PB0 / pin 21**, then **tight TIM2 poll** of the 40 bit pulses (Port-B EXTI was dropping edges — bench saw ~13/40 in 46919). Global IRQs stay on.
+**FW 406:** ~18 ms OD start on **PB0 / pin 21**, then tight TIM2 poll of the 40 bit pulses (EXTI dropped edges). Global IRQs stay on.
+
+**FW 408:** TIM2 register addresses were the **STM8S003/LD** map; on **STM8S105** that made `tim2_cnt()` read PSCR (flat). First DHT poll (~2 s) then spun forever → Modbus timeouts. Header fixed to the S105 medium-density map; wait loop also aborts if CNTR freezes.
 
 ## DHT22 / humidity Modbus (Poll these)
 
@@ -72,12 +74,12 @@ cd tools/control-harness && make run
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
 3. ST-LINK: **SWIM / GND / RST** only when flashing.
 4. `cd firmware/spare-control-logic && make && make flash`
-5. Expect **46901 = 406**.
+5. Expect **46901 = 408**.
 
 ### Retest after flash
 
 ```
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 406
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 408
 mbpoll -a 15 -b 9600 -t 3 -r 46811 -c 6 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46914 -c 1 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0   # hi byte → bits (want 40 = 0x28xx)

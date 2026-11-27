@@ -18,7 +18,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       406u   /* 4.06 — DHT22 poll capture (EXTI missed bits) */
+#define FW_VERSION       408u   /* 4.08 — fix TIM2 MD map (DHT wait hang → Modbus timeout) */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -2045,15 +2045,33 @@ static void dht_line_drive_low(void)
     BIT_CLR(PB_ODR, 1u << 0);
 }
 
-/* Wait until PB0 == level or TIM2 timeout. Returns 1 on success. */
+/* Wait until PB0 == level or TIM2 timeout. Returns 1 on success.
+   Also aborts if TIM2 CNTR never advances (wrong register map / clock),
+   so a dead timer cannot hang the main loop and starve Modbus forever. */
 static unsigned char dht_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
+    unsigned int last;
+    unsigned int guard;
+    unsigned int now;
 
     t0 = tim2_cnt();
+    last = t0;
+    guard = 0u;
     while (dht_pb0() != level) {
-        if ((unsigned int)(tim2_cnt() - t0) >= timeout_ticks) {
+        now = tim2_cnt();
+        if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
+        }
+        if (now != last) {
+            last = now;
+            guard = 0u;
+        } else {
+            /* Frozen CNTR for many spins → TIM2 not counting. */
+            guard++;
+            if (guard >= 20000u) {
+                return 0u;
+            }
         }
     }
     return 1u;
