@@ -61,7 +61,7 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-settings-writes` — step 4: AT24C02-class EEPROM (PB5/PB6), settings menu, FC 06/16 writes; on **main** (PR #23/#24, FW 205).
 - `firmware/spare-fan-loop` — step 5: TIM3 PD2 / pin 39 PWM (active low), PE2 / pin 34 tach **poll-only**, PI rpm loop, E0; FW **310** on **main** (PR #25).
 - `firmware/spare-valve-relay` — step 6 (partial): **PB4 / pin 17** → ULN IN3 → **RLY1** valve; Modbus **46805**; bench override **28501/28502** (30 min auto-clear); FW **401**; on **main** (PR #26). Hardware-only; no climate logic.
-- `firmware/spare-control-logic` — step 6–7 (climate + DHT22): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; FW **408** (TIM2 S105 MD map — FW406 hang fixed); **not flashed** until Nate OK. (Step 6 climate = PR #27 / FW 403.)
+- `firmware/spare-control-logic` — step 6–7 (climate + DHT22): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; FW **409** (why-event ring **46930–46939** + optional **PB7 / pin 14** soft-UART, on top of FW **408** TIM2 S105 map fix); **not flashed** until Nate OK. (Step 6 climate = PR #27 / FW 403; DHT = PR #28 / FW 406; TIM2 = PR #31 / FW 408.)
 
 **Still ahead:** IR remote, EEPROM save of 284xx tuning, PID step test in the unit, full control polish (sections 5–8).
 
@@ -449,7 +449,7 @@ Plain English for Nate:
 
 - **28501** = override enable (0/1). Auto-clears after **30 min** or on restart. Not saved to EEPROM. **New in our firmware** (not original Chiltrix).
 - **28502** = forced valve state (0/1) while override is on. Min on/off times (**28411/28412**) still apply.
-- **28504** = status verbosity (0 = compact why-codes only, 1 = also fill 46924–46929). Not saved.
+- **28504** = status verbosity (0 = compact why-codes only, 1 = also fill 46924–46929, 2 = also soft-UART on **PB7 / package pin 14**). Not saved.
 - Freeze guard and sensor faults **still apply** during override (safety wins). Also used for the PID step test.
 
 | Addr | Content | Notes |
@@ -457,7 +457,7 @@ Plain English for Nate:
 | 28501 | Override enable (0/1) | Turns itself off after 30 min or on restart |
 | 28502 | Forced valve (0/1) | Minimum on/off times still apply |
 | 28503 | Forced fan rpm (0 = off) | |
-| 28504 | Status verbosity (0/1) | 0 compact; 1 extra 46924–46929 |
+| 28504 | Status verbosity (0/1/2) | 0 compact; 1 extra 46924–46929; 2 + PB7 soft-UART |
 
 ### Input registers (04 read)
 
@@ -505,7 +505,18 @@ Plain English for Nate:
 | 46921 | fan_why code |
 | 46922 | status_bits (valve/ovrd/freeze/want/fan/hold_I/hunt/safety) |
 | 46923 | effective mode |
-| 46924–46929 | High-verbosity extras when **28504=1** (demand, wants, timers); else 0 |
+| 46924–46929 | High-verbosity extras when **28504≥1** (demand, wants, timers); else 0 |
+| 46930 | Why-event sequence (increments on each valve/fan why change) |
+| 46931 | Next ring write index (0–7) |
+| 46932–46939 | Ring slots: **lo byte = valve_why**, **hi byte = fan_why** (always on) |
+
+### Console / ST-LINK (plain English)
+
+- **ST-LINK V2 cannot print text.** PROG1 is **RST / GND / SWIM / +5 V** only. SWIM is for flash and gdb pause — there is no printf path on that wire.
+- **Best path for control checks (no extra clip):** poll Modbus **46920/46921** live why-codes and the **46930–46939** event ring over the existing USB–RS-485 adapter (same as today).
+- **Optional human-readable lines (no solder):** write **28504=2**, clip a USB–TTL adapter **RX** to **PB7 / package pin 14**, **GND** to **PROG1 GND**, open a serial terminal at **9600 8N1**. Lines look like `V0C F07` (hex why-codes) on each change. Leave ST-LINK on **SWIM / GND / RST** for programming only — it is not the console.
+- **Do not use UART1 on PA4 / pin 9** — that pin drives ULN → RLY3 → CN5 and would chatter the unused relay.
+- DHT22 on **CN6** stays as-is; do not repurpose that path for debug.
 
 ---
 
@@ -595,9 +606,9 @@ Plain English for Nate:
   - dew point
 
 **Debugging:**
-- **ST-LINK with OpenOCD and an STM8 gdb:** bench only.
-- **PB7:** a scope timing pin.
-- **Modbus debug registers:** the main tool once Modbus works.
+- **ST-LINK with OpenOCD and an STM8 gdb:** bench only (pause freezes control).
+- **PB7 / package pin 14:** scope timing tick by default; soft-UART TX when **28504=2** (see Console / ST-LINK above).
+- **Modbus debug registers + why-event ring:** the main tool for controller performance checks.
 - **The PC harness:** for control-logic changes.
 
 **PC test tools:** mbpoll or QModMaster with a USB-RS485 adapter.

@@ -9,6 +9,11 @@
      Dehumidify valve/fan + dew-point gate; DHT fail → cool + flag.
 
    Flash only with Nate OK. Korad 12 V on EC6+; ST-LINK SWIM/GND/RST.
+
+   Debug (FW 409): Modbus why-event ring 46930–46939 always.
+   Optional soft-UART TX on PB7 / package pin 14 when 28504=2
+   (USB-TTL clip — ST-LINK V2 has no text console on SWIM).
+   Includes FW 408 TIM2 S105 map fix (DHT wait hang).
 */
 
 #include "stm8s105.h"
@@ -18,7 +23,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       408u   /* 4.08 — fix TIM2 MD map (DHT wait hang → Modbus timeout) */
+#define FW_VERSION       409u   /* 4.09 — why-event ring + PB7 soft UART on top of TIM2 fix */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -132,10 +137,20 @@ static unsigned char g_coil_off_f;        /* 28417 */
 static unsigned int  g_fan_min_run_s;     /* 28419 */
 static unsigned int  g_ctrl_last_ms;      /* 1 s control tick */
 static unsigned char g_pe2_live_shadow;   /* PE2 level; was 46911 pre-climate */
-static unsigned char g_verbosity;         /* 28504: 0=compact, 1=extra 46924–46929 */
+static unsigned char g_verbosity;         /* 28504: 0=compact, 1=extra 46924–46929, 2=+PB7 UART */
 static unsigned char g_humid_band;        /* 28413 % RH */
 static unsigned char g_dehum_floor_f;     /* 28414 whole °F */
 static unsigned int  g_dew_margin_tf;     /* 28418 tenths °F */
+
+/* Why-event ring (always on) + optional PB7 soft-UART (28504=2). */
+#define DBG_RING_N       8u
+#define DBG_UART_VERB    2u   /* 28504 level that enables PB7 TX */
+static unsigned int  g_dbg_ring[DBG_RING_N]; /* lo=valve_why, hi=fan_why */
+static unsigned char g_dbg_ring_i;           /* next write index 0..7 */
+static unsigned int  g_dbg_seq;              /* increments on each push */
+static unsigned char g_dbg_last_vw;
+static unsigned char g_dbg_last_fw;
+static unsigned char g_dbg_have_last;
 
 /* ---- DHT22 on CN6 pin 2 → PB0 / package pin 21 ---- */
 #define DHT_INTERVAL_MS   2000u
@@ -224,6 +239,8 @@ static void dht22_init(void);
 static void dht22_poll(void);
 static void mode_cycle_next(void);
 static unsigned char dht_ok_for_dehum(void);
+static void dbg_uart_idle_high(void);
+static void dbg_trace_control(void);
 
 /* Editable panel params (numbers shown on digits). */
 static const unsigned char MENU_PARAMS[] = {
@@ -560,6 +577,110 @@ static void pb7_earliest_blink(void)
         spin_delay(80u);
         BIT_CLR(PB_ODR, 1u << 7);
         spin_delay(80u);
+    }
+}
+
+/* ---- Optional soft-UART TX on PB7 / package pin 14 (28504=2) ----
+   Idle high, 9600 8N1, TX only. Clip USB-TTL RX to PB7 / pin 14,
+   GND to PROG1 GND. ST-LINK V2 SWIM cannot carry printf text.
+   IRQs off for one byte (~1 ms) — rare (why-code changes only). */
+
+static void dbg_uart_idle_high(void)
+{
+    BIT_SET(PB_CR1, 1u << 7);
+    BIT_SET(PB_DDR, 1u << 7);
+    BIT_SET(PB_ODR, 1u << 7); /* UART idle = high */
+}
+
+/* ~104 µs bit time @ HSE 11.0592 MHz (9600 baud). Tune on spare if needed. */
+static void dbg_bit_delay(void)
+{
+    unsigned char i;
+
+    for (i = 0u; i < 96u; i++) {
+        __asm__("nop");
+    }
+}
+
+static void dbg_putc(unsigned char c)
+{
+    unsigned char bit;
+    unsigned char b;
+
+    __asm__("sim"); /* mask IRQs for clean bit timing */
+    BIT_CLR(PB_ODR, 1u << 7); /* start bit */
+    dbg_bit_delay();
+    b = c;
+    for (bit = 0u; bit < 8u; bit++) {
+        if ((b & 1u) != 0u) {
+            BIT_SET(PB_ODR, 1u << 7);
+        } else {
+            BIT_CLR(PB_ODR, 1u << 7);
+        }
+        b = (unsigned char)(b >> 1);
+        dbg_bit_delay();
+    }
+    BIT_SET(PB_ODR, 1u << 7); /* stop bit */
+    dbg_bit_delay();
+    __asm__("rim");
+}
+
+static void dbg_put_hex2(unsigned char v)
+{
+    unsigned char n;
+
+    n = (unsigned char)((v >> 4) & 0x0Fu);
+    dbg_putc((unsigned char)((n < 10u) ? ('0' + n) : ('A' + (n - 10u))));
+    n = (unsigned char)(v & 0x0Fu);
+    dbg_putc((unsigned char)((n < 10u) ? ('0' + n) : ('A' + (n - 10u))));
+}
+
+/* One short line: "Vww Fff\r\n" (why codes as 2-digit hex). */
+static void dbg_emit_why(unsigned char vw, unsigned char fw)
+{
+    dbg_putc('V');
+    dbg_put_hex2(vw);
+    dbg_putc(' ');
+    dbg_putc('F');
+    dbg_put_hex2(fw);
+    dbg_putc('\r');
+    dbg_putc('\n');
+}
+
+static unsigned char dbg_fan_why_live(void)
+{
+    unsigned char fw;
+
+    fw = g_ctrl.fan_why;
+    if (g_fan_e0 != 0u) {
+        fw = CTRL_FW_OFF_E0;
+    }
+    return fw;
+}
+
+/* Push why-code changes into Modbus ring; optionally TX on PB7. */
+static void dbg_trace_control(void)
+{
+    unsigned char vw;
+    unsigned char fw;
+
+    vw = g_ctrl.valve_why;
+    fw = dbg_fan_why_live();
+    if (g_dbg_have_last != 0u && vw == g_dbg_last_vw && fw == g_dbg_last_fw) {
+        return;
+    }
+    g_dbg_last_vw = vw;
+    g_dbg_last_fw = fw;
+    g_dbg_have_last = 1u;
+
+    g_dbg_ring[g_dbg_ring_i] = (unsigned int)vw | ((unsigned int)fw << 8);
+    g_dbg_ring_i = (unsigned char)((g_dbg_ring_i + 1u) % DBG_RING_N);
+    if (g_dbg_seq < 65535u) {
+        g_dbg_seq++;
+    }
+
+    if (g_verbosity >= DBG_UART_VERB) {
+        dbg_emit_why(vw, fw);
     }
 }
 
@@ -1217,7 +1338,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28504u: return (unsigned int)g_verbosity;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46929u) {
+        if (addr >= 46801u && addr <= 46939u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28504u) {
@@ -1489,10 +1610,14 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         /* Accepted and ignored until fan override lands. */
         break;
     case 28504u:
-        if (val > 1u) {
+        /* 0=compact, 1=extra 46924–46929, 2=also PB7 / pin 14 soft-UART. */
+        if (val > 2u) {
             return 3u;
         }
         g_verbosity = (unsigned char)val;
+        if (g_verbosity >= DBG_UART_VERB) {
+            dbg_uart_idle_high();
+        }
         break;
     default:
         if (addr >= 28301u && addr <= 28504u) {
@@ -1610,10 +1735,21 @@ static unsigned int input_get(unsigned int addr)
             return 0u;
         }
         return reg_u16(g_ctrl.pid_age_s);
+    /* Why-event ring (always filled; no verbosity gate). */
+    case 46930u: return reg_u16(g_dbg_seq);           /* push count */
+    case 46931u: return (unsigned int)g_dbg_ring_i;   /* next write index */
+    case 46932u: return g_dbg_ring[0];
+    case 46933u: return g_dbg_ring[1];
+    case 46934u: return g_dbg_ring[2];
+    case 46935u: return g_dbg_ring[3];
+    case 46936u: return g_dbg_ring[4];
+    case 46937u: return g_dbg_ring[5];
+    case 46938u: return g_dbg_ring[6];
+    case 46939u: return g_dbg_ring[7];
     default:
-        /* Contiguous poll window: holes in 46801–46929 are 0 stubs so a
+        /* Contiguous poll window: holes in 46801–46939 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46929u) {
+        if (addr >= 46801u && addr <= 46939u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -2362,7 +2498,18 @@ static void valve_init(void)
     g_dew_margin_tf = def.dew_margin_tf;
     g_ctrl_last_ms = g_ms;
     g_pe2_live_shadow = 0u;
-    g_verbosity = 0u; /* compact why-codes; write 28504=1 for extras */
+    g_verbosity = 0u; /* 0 compact; 1 extras; 2 + PB7 soft-UART */
+    {
+        unsigned char i;
+        for (i = 0u; i < DBG_RING_N; i++) {
+            g_dbg_ring[i] = 0u;
+        }
+    }
+    g_dbg_ring_i = 0u;
+    g_dbg_seq = 0u;
+    g_dbg_last_vw = 0u;
+    g_dbg_last_fw = 0u;
+    g_dbg_have_last = 0u;
 }
 
 /* 1 s control tick: climate valve, freeze, faults, PI fan target. */
@@ -2387,6 +2534,7 @@ static void control_tick(void)
     ctrl_tick_1s(&g_ctrl, &in);
     ctrl_tick_pid(&g_ctrl, &in);
     ctrl_apply_outputs();
+    dbg_trace_control(); /* Modbus ring + optional PB7 line on why change */
 }
 
 /* ---- Fan PWM (TIM3 CH1 PD2 / pin 39 active low) + tach (PE2 / pin 34) ---- */
@@ -2978,9 +3126,14 @@ void main(void)
     since_sample = 0u;
 
     for (;;) {
-        BIT_SET(PB_ODR, 1u << 7);
+        /* PB7 / pin 14: scope tick when quiet; soft-UART idle when 28504=2. */
+        if (g_verbosity < DBG_UART_VERB) {
+            BIT_SET(PB_ODR, 1u << 7);
+        }
         refresh_display();
-        BIT_CLR(PB_ODR, 1u << 7);
+        if (g_verbosity < DBG_UART_VERB) {
+            BIT_CLR(PB_ODR, 1u << 7);
+        }
 
         /* Reply between mux frames; mux_poll keeps slots alive during DE/TX. */
         mb_service();

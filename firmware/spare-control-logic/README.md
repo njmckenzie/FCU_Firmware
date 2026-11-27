@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 408** (TIM2 medium-density map fix — FW406 hung Modbus after ~2 s)
+- FW **46901 = 409** (why-event ring + optional PB7 soft-UART on top of FW 408 TIM2 map fix)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -16,6 +16,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 406:** ~18 ms OD start on **PB0 / pin 21**, then tight TIM2 poll of the 40 bit pulses (EXTI dropped edges). Global IRQs stay on.
 
 **FW 408:** TIM2 register addresses were the **STM8S003/LD** map; on **STM8S105** that made `tim2_cnt()` read PSCR (flat). First DHT poll (~2 s) then spun forever → Modbus timeouts. Header fixed to the S105 medium-density map; wait loop also aborts if CNTR freezes.
+
+**FW 409:** Modbus why-event ring **46930–46939** (always). Optional text on **PB7 / package pin 14** when **28504=2** (USB–TTL clip — ST-LINK has no printf on SWIM). Built on FW 408.
 
 ## DHT22 / humidity Modbus (Poll these)
 
@@ -33,7 +35,10 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**406**) |
+| **46901** | R | Firmware version (**409**) |
+| **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
+| **46931** | R | Next ring write index (0–7) |
+| **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |
 
 Also: **46801** room (source per 28328), **46805** valve, **46911** fan-blocked (bit **4** = dew gate), **46920/46921** why-codes.
 
@@ -58,9 +63,41 @@ Also: **46801** room (source per 28328), **46805** valve, **46911** fan-blocked 
 | 11 | Off — coil above dew-point gate |
 | 12 | Run — dehum min rpm |
 
-## Override + verbosity (unchanged)
+## Override + verbosity
 
-**28501** override enable (30 min auto-clear). **28502** forced valve. **28504** verbosity. Freeze/faults still win.
+**28501** override enable (30 min auto-clear). **28502** forced valve.
+
+**28504** verbosity:
+
+- **0** — compact (live why-codes + event ring still work)
+- **1** — also fill **46924–46929**
+- **2** — same as 1, plus soft-UART TX on **PB7 / package pin 14**
+
+Freeze/faults still win.
+
+## Control performance checks (recommended)
+
+**ST-LINK V2 does not carry console text.** PROG1 is RST / GND / SWIM / +5 V only.
+
+**Primary (no new clip):** use the USB–RS-485 adapter you already have.
+
+1. Confirm spare board and DHT22 hookup unchanged (CN6 pin 1 GND, CN6 pin 2 → **PB0 / pin 21**, +5 V from PROG1).
+2. After Nate OK to flash FW 409, expect **46901 = 409**.
+3. Watch live why-codes:
+   `mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 2 /dev/ttyUSB0`
+4. Watch the event ring (poll when **46930** changes):
+   `mbpoll -a 15 -b 9600 -t 3 -r 46930 -c 10 /dev/ttyUSB0`
+5. Optional extras: write **28504 = 1**, then read **46924–46929**.
+
+**Optional text console (clip, no solder):**
+
+1. Write **28504 = 2**.
+2. Clip USB–TTL **RX** to **PB7 / package pin 14** (IC hook on the LQFP pin on the back of the board).
+3. Clip USB–TTL **GND** to **PROG1 GND**.
+4. Do **not** connect USB–TTL 5 V to the board while Korad is on.
+5. Open a terminal at **9600 8N1** (e.g. `picocom -b 9600 /dev/ttyUSB1`).
+6. On each why-code change you should see a line like `V0C F07` (hex valve_why / fan_why).
+7. Keep ST-LINK on **SWIM / GND / RST** for flash only — it is not the console path.
 
 ## PC harness first
 
@@ -74,15 +111,16 @@ cd tools/control-harness && make run
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
 3. ST-LINK: **SWIM / GND / RST** only when flashing.
 4. `cd firmware/spare-control-logic && make && make flash`
-5. Expect **46901 = 408**.
+5. Expect **46901 = 409**.
 
 ### Retest after flash
 
 ```
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 408
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 409
 mbpoll -a 15 -b 9600 -t 3 -r 46811 -c 6 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46914 -c 1 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0   # hi byte → bits (want 40 = 0x28xx)
+mbpoll -a 15 -b 9600 -t 3 -r 46930 -c 10 /dev/ttyUSB0  # why-event ring
 ```
 
 Expect: **46919 hi = 40**, **46813=0**, plausible **46811/46812**.  
