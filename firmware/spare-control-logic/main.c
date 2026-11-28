@@ -22,6 +22,9 @@
 
    FW 412: main-screen Cool LED7 / Heat LED9 follow mode (spec table);
    stop blanking the mux after each frame / EEPROM save (button flicker).
+
+   FW 413: main-screen fan speed LEDs LED4/5/6 follow 28303 (CXI table);
+   Low/Med/High steady, Auto chase High→Med→Low; ultra-low has no LED.
 */
 
 #include "stm8s105.h"
@@ -31,7 +34,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       412u   /* 4.12 — mode Cool/Heat LEDs; mux blank flicker */
+#define FW_VERSION       413u   /* 4.13 — fan speed LEDs LED4/5/6 */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -2126,6 +2129,36 @@ static unsigned char mode_led_mask(void)
     }
 }
 
+/* Fan speed LEDs per CXI / MXLK08 table (main screen; follows 28303 /
+   46803 while on). OEM Auto chase was LED4→LED5→LED6, matching
+   High→Med→Low (silk opposite an early LED4=Low guess). Ultra-low
+   has no dedicated lamp. */
+static unsigned char fan_led_mask(void)
+{
+    unsigned int phase;
+
+    switch (g_set.fan) {
+    case CTRL_FAN_LOW:
+        return LED6_WHITE;
+    case CTRL_FAN_MED:
+        return LED5_WHITE;
+    case CTRL_FAN_HIGH:
+        return LED4_WHITE;
+    case CTRL_FAN_AUTO:
+        phase = (unsigned int)((g_ms / 500u) % 3u);
+        if (phase == 0u) {
+            return LED4_WHITE; /* High */
+        }
+        if (phase == 1u) {
+            return LED5_WHITE; /* Med */
+        }
+        return LED6_WHITE; /* Low */
+    default:
+        /* ultra-low / top / custom / unknown: no speed LED */
+        return 0u;
+    }
+}
+
 static void refresh_patterns(void)
 {
     int tf;
@@ -2154,8 +2187,8 @@ static void refresh_patterns(void)
         return;
     }
 
-    /* Room marker + Cool/Heat mode LEDs (LED4–6 fan speed still TBD). */
-    g_pat_led = (unsigned char)(LED123_BLUE | mode_led_mask());
+    /* Room marker + Cool/Heat mode LEDs + fan speed LEDs. */
+    g_pat_led = (unsigned char)(LED123_BLUE | mode_led_mask() | fan_led_mask());
 
     if (g_fan_e0 != 0u) {
         g_pat_d2 = FONT_E;
@@ -3227,7 +3260,7 @@ void main(void)
     since_sample = 0u;
 
     for (;;) {
-        /* Refresh patterns every frame so Auto/Dehum LED timing tracks g_ms. */
+        /* Refresh patterns every frame so mode/fan Auto LED timing tracks g_ms. */
         refresh_patterns();
 
         /* PB7 / pin 14: scope tick when quiet; soft-UART idle when 28504=2. */

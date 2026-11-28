@@ -4,6 +4,8 @@
    Digits identical: Q0=g Q1=f Q2=a Q3=b Q4=d Q5=dp Q6=e Q7=c
    LEDs: Q0=LED4 Q1=LED5 Q2=LED6 Q3=LED9(heat) Q4=LED7(cool)
          Q5=LED1+2+3  Q6/Q7 unused
+   Fan speed silk (OEM Auto chase LED4→5→6 = High→Med→Low):
+         LED4=High  LED5=Med  LED6=Low  (ultra-low: no lamp)
 
    Physical: PC7 “digit 2” = LEFT (tens), PG0 “digit 1” = RIGHT (ones).
 
