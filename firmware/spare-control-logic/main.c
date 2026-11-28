@@ -19,6 +19,9 @@
    valid period again — not only on reboot / Power. Fan arm also
    gets a 3 s grace so Power-on does not instant-trip on a stale
    silent window while the motor/tach is already spinning up.
+
+   FW 412: main-screen Cool LED7 / Heat LED9 follow mode (spec table);
+   stop blanking the mux after each frame / EEPROM save (button flicker).
 */
 
 #include "stm8s105.h"
@@ -28,7 +31,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       411u   /* 4.11 — E0 auto-clear on tach; fan-arm grace */
+#define FW_VERSION       412u   /* 4.12 — mode Cool/Heat LEDs; mux blank flicker */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -445,6 +448,9 @@ static void hold_select_low_2ms(void)
 
 static void refresh_display(void)
 {
+    /* Three 2 ms slots. Leave the last select on until the next frame's
+       first selects_off — a trailing blank made button/EEPROM work look
+       like a full-panel flicker. */
     selects_off();
     shift_msb_first(g_pat_d1);
     select_slot(SLOT_DIGIT_1);
@@ -459,8 +465,6 @@ static void refresh_display(void)
     shift_msb_first(g_pat_d2);
     select_slot(SLOT_DIGIT_2);
     hold_select_low_2ms();
-
-    selects_off();
 }
 
 /* ---- GPIO / clock ---- */
@@ -1064,13 +1068,12 @@ static void settings_save(void)
     g_ee_err = EE_ERR_NONE;
     if (ee_write(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) == 0u) {
         g_busy_mux = 0u;
-        selects_off();
+        /* Leave last mux_poll slot lit — do not blank after EEPROM. */
         return;
     }
     if (ee_read(SETTINGS_EE_ADDR, verify, SETTINGS_BLOB_LEN) == 0u) {
         g_ee_err = EE_ERR_READ;
         g_busy_mux = 0u;
-        selects_off();
         return;
     }
     ok = 1u;
@@ -1086,7 +1089,6 @@ static void settings_save(void)
         g_set_dirty = 0u;
     }
     g_busy_mux = 0u;
-    selects_off();
 }
 
 static void settings_mark_dirty(void)
@@ -2030,6 +2032,7 @@ static unsigned int adc_average(unsigned char channel)
     sum = 0u;
     for (i = 0u; i < ADC_AVG_SAMPLES; i++) {
         sum = (unsigned int)(sum + adc_read_once(channel));
+        mux_poll(); /* keep digits/LEDs alive during the sample burst */
     }
     return (unsigned int)(sum / ADC_AVG_SAMPLES);
 }
@@ -2099,6 +2102,30 @@ static void show_two_digits(unsigned char v)
     g_pat_d1 = digit_pattern(ones);
 }
 
+/* Cool LED7 / Heat LED9 per mode table (main screen only).
+   Auto: alternate every 500 ms. Dehum: Cool on 2 s / off 1 s. */
+static unsigned char mode_led_mask(void)
+{
+    unsigned int phase;
+
+    switch (g_set.mode) {
+    case CTRL_MODE_COOL:
+        return LED7_BLUE;
+    case CTRL_MODE_HEAT:
+        return LED9_RED_HEAT;
+    case CTRL_MODE_AUTO:
+        phase = (unsigned int)((g_ms / 500u) & 1u);
+        return (phase == 0u) ? LED7_BLUE : LED9_RED_HEAT;
+    case CTRL_MODE_FAN:
+        return 0u;
+    case CTRL_MODE_DEHUM:
+        phase = (unsigned int)(g_ms % 3000u);
+        return (phase < 2000u) ? LED7_BLUE : 0u;
+    default:
+        return 0u;
+    }
+}
+
 static void refresh_patterns(void)
 {
     int tf;
@@ -2127,7 +2154,8 @@ static void refresh_patterns(void)
         return;
     }
 
-    g_pat_led = LED123_BLUE;
+    /* Room marker + Cool/Heat mode LEDs (LED4–6 fan speed still TBD). */
+    g_pat_led = (unsigned char)(LED123_BLUE | mode_led_mask());
 
     if (g_fan_e0 != 0u) {
         g_pat_d2 = FONT_E;
@@ -3199,6 +3227,9 @@ void main(void)
     since_sample = 0u;
 
     for (;;) {
+        /* Refresh patterns every frame so Auto/Dehum LED timing tracks g_ms. */
+        refresh_patterns();
+
         /* PB7 / pin 14: scope tick when quiet; soft-UART idle when 28504=2. */
         if (g_verbosity < DBG_UART_VERB) {
             BIT_SET(PB_ODR, 1u << 7);
