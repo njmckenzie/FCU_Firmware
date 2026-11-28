@@ -1,10 +1,11 @@
 # FCU Controller Test Plan
 
-Nov 27, 2026 · @Nate
+Nov 27, 2026 · @Nate  
+Updated Nov 28, 2026 — added Option C RPM / generator-Hz tables from the firmware math, firmware 408 caveats, and pin-level bench setup.
 
 ## How to use the matrix
 
-The [FCU Controller Test Matrix](https://claude.ai/artifact/E5zSTzkfMcTshkrfThWY8e) has 75 tests: 63 on the bench, then 12 in the unit. Each row gives the mode, fan setting, setpoints, room and coil temperatures, what to do, the expected result and which registers or indicators to watch. Fill in Actual and Result (Pass, Fail, Blocked, Not run) as you go.
+The [FCU Controller Test Matrix](FCU%20Controller%20Test%20Matrix.xlsx) has 75 tests: 63 on the bench, then 12 in the unit. Each row gives the mode, fan setting, setpoints, room and coil temperatures, what to do, the expected result and which registers or indicators to watch. Fill in Actual and Result (Pass, Fail, Blocked, Not run) as you go.
 
 **Order:** run the bench tests in ID order. The core group (B01–B24) proves basic functions before the seasonal groups rely on them. Then run the unit tests in each season as it arrives.
 
@@ -13,9 +14,9 @@ The [FCU Controller Test Matrix](https://claude.ai/artifact/E5zSTzkfMcTshkrfThWY
 ### Bench techniques
 
 - **Room and coil temperatures:** set with the pots. The Pot Settings tab gives the resistance for each temperature used, from the manual's thermistor chart. For tenths of a degree (such as 67.4 °F), adjust the pot while watching 46801 or 46802 rather than the meter.
-- **Fan:** the signal generator stands in for the tach, as in the earlier bench work. The tach does not follow the PWM on the bench, so watch the target speed (46815) and PWM duty (46912), not real rpm. Real speeds are checked in the unit (U02).
+- **Fan:** the signal generator stands in for the tach, as in the earlier bench work. The tach does not follow the PWM on the bench, so watch the target speed (46815) and PWM duty (46912), not real rpm. Real speeds are checked in the unit (U02). When you want the closed-loop PI to settle, set the generator to **Hz = target rpm ÷ 5** (see Option C tables below).
 - **Humidity:** easier to move the humidity target (28329) relative to the actual reading (46811) than to change the air. Breathing on the sensor works for a quick rise.
-- **Valve:** watch 46805, the relay click, or the ULN output.
+- **Valve:** watch 46805, the relay click, or the ULN output at **PB4 / package pin 17**.
 - **Timers:** several tests involve the 5-minute valve times and the 2-minute fan run time. Watch 46910 count down rather than timing by hand.
 - **Why something is blocked:** 46911 bit flags say why the fan is held off (coil not useful, minimum run, above dew point, freeze guard, fault, valve closed).
 
@@ -23,7 +24,7 @@ The [FCU Controller Test Matrix](https://claude.ai/artifact/E5zSTzkfMcTshkrfThWY
 
 - **First power-up through the dim-bulb tester** (U01) before anything else.
 - **Log with ModbusScope** for the day-long tests: 46801 room, 46802 coil, 46805 valve, 46811 humidity, 46814 PID output, 46815 fan target.
-- **The PID step test** (U06) uses the bench override (28501–28503) to hold the valve open and step the fan.
+- **The PID step test** (U06) uses the bench override (28501–28503) to hold the valve open and step the fan. On firmware 408, **28503 is accepted but ignored** — see caveats below.
 
 ## Seasons and water temperatures
 
@@ -48,12 +49,107 @@ The fan coil's behavior depends on the water the CX34 sends, so the seasons are 
 
 **To refine:** send your P48 and P49 values (or the curve from the Excel tool), and the winter and shoulder coil temperatures in the matrix can be set to your actual curve. The bench tests don't depend on it; the unit tests will simply see whatever the curve delivers.
 
-## Spec gaps to decide before testing
+## Spec gaps — recommended decisions for testing
 
-Writing expected results turned up five places where the spec doesn't say what should happen. Each is marked "SPEC GAP" or "SPEC CONFLICT" in the matrix's Notes column.
+Writing expected results turned up five places where the written spec was unclear. Each is marked "SPEC GAP" or "SPEC CONFLICT" in the matrix Notes column. Below is what firmware 408 already does, and a recommended call for scoring this campaign. Confirm or override before marking Fail.
 
-1. **Cooling fan after the valve closes (S03).** The spec says the fan keeps running at minimum in cooling, but the coil-usefulness rule says it stops once room − coil falls to 5 °F. Which wins? Suggestion: keep it running at minimum for air circulation, since a running fan in cooling does no harm.
-2. **Valve with wrong-temperature water (SA04).** In auto mode, if the room needs cooling but the CX34 is still sending hot water, the valve opens on demand and the fan is blocked. Should the valve stay closed instead? The coil only shows the water temperature once the valve has been open a few minutes, so one option is: open, wait, and close again if the coil turns out to be the wrong way.
-3. **Auto mode when satisfied (SA03).** With the room between the two setpoints: fan off, fan at minimum, or parameter 20's "1 minute every 15" cycling?
-4. **Fan fault recovery (B09).** After E0, does the fan retry by itself once the tach returns (for example, after the grill is closed), or does it need Power or a restart?
-5. **Room temperature on two digits (SH05).** What should the display show for 67.4 °F: "67", or something using the decimal point?
+1. **Cooling fan after the valve closes (S03).**  
+   **408 today:** while the coil is still useful, cooling with the valve closed keeps the fan at minimum. Once room − coil falls to the 5 °F off point (and minimum run time has finished), the coil rule wins and the fan stops.  
+   **Recommend:** keep that. For S03 expect min fan while useful, then off after usefulness drops.
+
+2. **Valve with wrong-temperature water (SA04).**  
+   **408 today:** valve opens on climate demand; fan stays blocked (coil not useful).  
+   **Recommend for this campaign:** leave open-on-demand + fan blocked. A later change can open, wait, then close and latch if the coil is the wrong way. Do not Fail SA04 for opening the valve.
+
+3. **Auto mode when satisfied (SA03).**  
+   **408 today:** between heat and cool setpoints the code picks heat or cool by midpoint, but with no demand the valve stays closed. Parameter 20 cycling is not implemented. With a neutral coil the fan is typically off.  
+   **Recommend:** expect valve closed and fan off. Do not expect “1 minute every 15” cycling unless that feature is added later.
+
+4. **Fan fault recovery (B09).**  
+   **408 today:** if the fan is still commanded on and the tach returns, E0 clears by itself and the fan loop restarts — no Power press required.  
+   **Recommend:** auto-clear is expected. Stop the generator (E0), start it again, expect 46808 → 0 without a restart.
+
+5. **Room temperature on two digits (SH05).**  
+   **408 today:** the panel shows whole °F, rounded (`(tenths + 5) / 10`). So 67.4 °F shows as 67. Tenths stay in Modbus 46801.  
+   **Recommend:** keep whole degrees on the panel. Pass SH05 if the display shows 67 while 46801 = 674.
+
+---
+
+## Firmware 408 caveats (spare board today)
+
+Do **not** flash for this procedure. Mark these rows **Blocked**, not Fail, until the code lands:
+
+1. **28503 (forced fan rpm) is ignored.** Modbus accepts the write, but the fan target does not change. Affects **B22** and **U06** as written. Valve force via **28501** / **28502** still works. Freeze guard and sensor faults still win over override.
+2. **Gain scheduling (28415) is not in the control code yet.** Row **W14** has nowhere to act.
+3. **Heating comfort floor (parameter 07 / 28314)** is stored in settings, but the shared control logic does not enforce it yet. Row **W12** is likely blocked.
+4. **There is no Modbus register that forces a fake room temperature.** Use the room pot on TEMP1 pins 3–4 (or optionally 28328 = 1 for DHT22 as room when that sensor is healthy).
+
+---
+
+## Option C bench setup (pins and Modbus)
+
+Leave a blank line between items when you take notes.
+
+1. Mains unplugged. Korad **12 V**, about **0.3 A** limit, on **EC6+**. Do not run Korad and ST-LINK **PROG1 +5 V** together.
+
+2. Modbus: slave address **15**, **9600 8N1**. Confirm input register **46901 = 408**.
+
+3. Tach path: signal generator **3 V** square wave, through **470 Ω–1 kΩ**, into **IC4 pin 1**. Ground to the **CN2 blue-wire / tach-return** side. Start the generator before power-up. Useful range about 5 Hz–1 kHz.
+
+4. Fan PWM out: **PD2 / package pin 39** (active low). Tach in: **PE2 / package pin 34**. Valve drive: **PB4 / package pin 17** → ULN IN3 → **RLY1**.
+
+5. Room pot: **TEMP1 pins 3–4** → **PB2 / pin 19**. Coil pot: **TEMP1 pins 1–2** → **PB3 / pin 18**.
+
+6. Tach math: **12 pulses per revolution**, so **rpm = Hz × 5**, and **Hz = rpm ÷ 5**.
+
+---
+
+## Option C expected fan RPM and generator Hz
+
+These numbers come from `firmware/control/control.c` defaults: **Kp (28401) = 200** (2.00 % fan per °F), fan min/max **500 / 1600**, map `rpm = 500 + 1100 × pid_percent / 100`.
+
+For predictable printed values, write **0** to **28402** (integral off). If you leave Ti at 120 seconds, the integral slowly raises percent while the error stays positive — then trust **46815** and set the generator from that reading.
+
+With Kp = 200 and Ti off, a **4 °F** error is only about **8 % → 588 rpm**, not 1600. Reaching 1600 with proportional only needs about **50 °F** of error, or leave the integral on (matrix **W06**) so it winds up. Rows that say “fan reaches 1600” on a few degrees of error assume a large error, a different Kp, or integral wind-up — check **46815** on the wire.
+
+### Heating (setpoint 68 °F), auto fan, coil useful, valve open
+
+| Room °F | Error | PID % | Target rpm | Generator Hz |
+| --- | --- | --- | --- | --- |
+| 68.0 | 0.0 | 0 | 500 | 100.0 |
+| 67.5 | 0.5 | 1 | 511 | 102.2 |
+| 67.0 | 1.0 | 2 | 522 | 104.4 |
+| 66.0 | 2.0 | 4 | 544 | 108.8 |
+| 64.0 | 4.0 | 8 | 588 | 117.6 |
+| 63.0 | 5.0 | 10 | 610 | 122.0 |
+| 58.0 | 10.0 | 20 | 720 | 144.0 |
+
+### Cooling (setpoint 78 °F), auto fan, coil useful, valve open
+
+| Room °F | Error | PID % | Target rpm | Generator Hz |
+| --- | --- | --- | --- | --- |
+| 78.0 | 0.0 | 0 | 500 | 100.0 |
+| 78.5 | 0.5 | 1 | 511 | 102.2 |
+| 79.0 | 1.0 | 2 | 522 | 104.4 |
+| 80.0 | 2.0 | 4 | 544 | 108.8 |
+| 82.0 | 4.0 | 8 | 588 | 117.6 |
+| 83.0 | 5.0 | 10 | 610 | 122.0 |
+| 88.0 | 10.0 | 20 | 720 | 144.0 |
+
+### Cooling with valve closed
+
+Fan stays at minimum **500** rpm → generator **100 Hz** (fan why-code 8).
+
+### Fixed speeds (matrix B06–B08)
+
+| Fan (28303) | Target rpm | Generator Hz |
+| --- | --- | --- |
+| Ultra / min (1) | 500 | 100 |
+| Low (2) | 1000 | 200 |
+| Medium (3) | 1300 | 260 |
+| High (4) | 1600 | 320 |
+| Custom (7), e.g. 1150 | value in 28407 | rpm ÷ 5 (1150 → 230 Hz) |
+
+### What to watch on each PI step
+
+After the room pot settles (about 10–20 s): **46814** (PID %), **46815** (target rpm), **46804** (measured rpm), **46912** (PWM duty on PD2 / pin 39), **46913** (tach tenths of Hz), **46920** / **46921** (why codes). Pass when the generator is set to target ÷ 5 and **46804 ≈ 46815** with duty settled mid-range.
