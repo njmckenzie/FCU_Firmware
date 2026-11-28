@@ -23,7 +23,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       409u   /* 4.09 — why-event ring + PB7 soft UART on top of TIM2 fix */
+#define FW_VERSION       410u   /* 4.10 — blank panel when 28301=0; button debounce */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -50,8 +50,11 @@
 #define UI_MENU_PARAM  1u
 #define UI_MENU_VALUE  2u
 
-#define BTN_HOLD_MS    10000u
-#define MENU_TO_MS     20000u
+#define BTN_HOLD_MS      10000u
+/* Spec: same reading 3×, 10 ms apart. Without this, Power bounce toggles
+   on_off twice (ON→OFF→ON) so one press leaves 28301=1. */
+#define BTN_DEBOUNCE_MS  30u
+#define MENU_TO_MS       20000u
 
 /* Board marking → AT24C02-class: 256 B, 1-byte word addr, 8-byte pages. */
 #define EE_ADDR_7BIT   0x50u
@@ -1365,6 +1368,7 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             g_set.on_off = (unsigned char)val;
             changed = 1u;
             fan_apply_mode();
+            refresh_patterns(); /* blank or restore panel immediately */
         }
         break;
     case 28302u:
@@ -2105,6 +2109,15 @@ static void refresh_patterns(void)
         /* Value page: LED4 + LED5. */
         g_pat_led = (unsigned char)(LED4_WHITE | LED5_WHITE);
         show_two_digits(g_menu_value);
+        return;
+    }
+
+    /* Unit off (28301=0): blank digits and all panel LEDs. Menu above
+       still works so settings can be edited while the unit is stopped. */
+    if (g_set.on_off == 0u) {
+        g_pat_led = 0u;
+        g_pat_d2 = FONT_BLANK;
+        g_pat_d1 = FONT_BLANK;
         return;
     }
 
@@ -2863,6 +2876,26 @@ static unsigned char btn_power(void)
     return ((PE_IDR & (1u << 5)) == 0u) ? 1u : 0u;
 }
 
+/* Update one button's debounced level. Returns the stable (debounced) value.
+   Edge detection in buttons_task uses this, not the raw pin. */
+static unsigned char btn_debounce(unsigned char raw, unsigned char *stable,
+                                  unsigned char *seen, unsigned int *hold_ms,
+                                  unsigned int dt)
+{
+    if (raw != *seen) {
+        *seen = raw;
+        *hold_ms = 0u;
+        return *stable;
+    }
+    if (*hold_ms < BTN_DEBOUNCE_MS) {
+        *hold_ms = (unsigned int)(*hold_ms + dt);
+        if (*hold_ms >= BTN_DEBOUNCE_MS) {
+            *stable = raw;
+        }
+    }
+    return *stable;
+}
+
 /* Ultra-low → low → medium → high → auto → … */
 static void fan_button_cycle(void)
 {
@@ -2938,6 +2971,21 @@ static void buttons_task(void)
     static unsigned char prev_m;
     static unsigned char prev_pw;
     static unsigned char prev_fan;
+    static unsigned char st_up;
+    static unsigned char st_dn;
+    static unsigned char st_m;
+    static unsigned char st_pw;
+    static unsigned char st_fan;
+    static unsigned char seen_up;
+    static unsigned char seen_dn;
+    static unsigned char seen_m;
+    static unsigned char seen_pw;
+    static unsigned char seen_fan;
+    static unsigned int hold_up;
+    static unsigned int hold_dn;
+    static unsigned int hold_m;
+    static unsigned int hold_pw;
+    static unsigned int hold_fan;
     static unsigned int last_ms;
     unsigned char up;
     unsigned char dn;
@@ -2957,11 +3005,12 @@ static void buttons_task(void)
         dt = 50u;
     }
 
-    up = btn_up();
-    dn = btn_down();
-    m = btn_m();
-    pw = btn_power();
-    fan = btn_fan();
+    /* Debounce raw pins before edge detect (spec 3×10 ms). */
+    up = btn_debounce(btn_up(), &st_up, &seen_up, &hold_up, dt);
+    dn = btn_debounce(btn_down(), &st_dn, &seen_dn, &hold_dn, dt);
+    m = btn_debounce(btn_m(), &st_m, &seen_m, &hold_m, dt);
+    pw = btn_debounce(btn_power(), &st_pw, &seen_pw, &hold_pw, dt);
+    fan = btn_debounce(btn_fan(), &st_fan, &seen_fan, &hold_fan, dt);
 
     /* Wall ms from TIM4 — not "6 ms per frame" (shift overhead made
        hold-M ~16 s and idle ~30 s). */

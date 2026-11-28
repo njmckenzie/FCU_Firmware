@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 409** (why-event ring + optional PB7 soft-UART on top of FW 408 TIM2 map fix)
+- FW **46901 = 410** (blank panel when unit off / **28301=0**; button debounce; on top of FW 409 why-event ring)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -18,6 +18,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 408:** TIM2 register addresses were the **STM8S003/LD** map; on **STM8S105** that made `tim2_cnt()` read PSCR (flat). First DHT poll (~2 s) then spun forever → Modbus timeouts. Header fixed to the S105 medium-density map; wait loop also aborts if CNTR freezes.
 
 **FW 409:** Modbus why-event ring **46930–46939** (always). Optional text on **PB7 / package pin 14** when **28504=2** (USB–TTL clip — ST-LINK has no printf on SWIM). Built on FW 408.
+
+**FW 410:** When **28301=0** (Power off), main-screen digits and panel LEDs go blank (menu screens still light for settings). Buttons are debounced (~30 ms) so a single Power press cannot bounce ON→OFF→ON.
 
 ## DHT22 / humidity Modbus (Poll these)
 
@@ -35,7 +37,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**409**) |
+| **46901** | R | Firmware version (**410**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |
@@ -82,7 +84,7 @@ Freeze/faults still win.
 **Primary (no new clip):** use the USB–RS-485 adapter you already have.
 
 1. Confirm spare board and DHT22 hookup unchanged (CN6 pin 1 GND, CN6 pin 2 → **PB0 / pin 21**, +5 V from PROG1).
-2. After Nate OK to flash FW 409, expect **46901 = 409**.
+2. After Nate OK to flash FW 410, expect **46901 = 410**. With **28301=0**, digits and LEDs should be dark.
 3. Watch live why-codes:
    `mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 2 /dev/ttyUSB0`
 4. Watch the event ring (poll when **46930** changes):
