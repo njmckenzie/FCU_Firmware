@@ -61,7 +61,7 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-settings-writes` — step 4: AT24C02-class EEPROM (PB5/PB6), settings menu, FC 06/16 writes; on **main** (PR #23/#24, FW 205).
 - `firmware/spare-fan-loop` — step 5: TIM3 PD2 / pin 39 PWM (active low), PE2 / pin 34 tach **poll-only**, PI rpm loop, E0; FW **310** on **main** (PR #25).
 - `firmware/spare-valve-relay` — step 6 (partial): **PB4 / pin 17** → ULN IN3 → **RLY1** valve; Modbus **46805**; bench override **28501/28502** (30 min auto-clear); FW **401**; on **main** (PR #26). Hardware-only; no climate logic.
-- `firmware/spare-control-logic` — step 6–7 (climate + DHT22): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; FW **409** (why-event ring **46930–46939** + optional **PB7 / pin 14** soft-UART, on top of FW **408** TIM2 S105 map fix); **not flashed** until Nate OK. (Step 6 climate = PR #27 / FW 403; DHT = PR #28 / FW 406; TIM2 = PR #31 / FW 408.)
+- `firmware/spare-control-logic` — step 6–7 (climate + DHT22): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; FW **410** (blank digits + LEDs when **28301=0**, plus button debounce; on top of FW **409** why-event ring); **not flashed** until Nate OK. (Step 6 climate = PR #27 / FW 403; DHT = PR #28 / FW 406; TIM2 = PR #31 / FW 408; why-ring = PR #30 / FW 409.) Chip on spare may still report **46901=409** until flash.
 
 **Still ahead:** IR remote, EEPROM save of 284xx tuning, PID step test in the unit, full control polish (sections 5–8).
 
@@ -341,7 +341,7 @@ The PID drives the **fan speed** smoothly; the **valve** only switches on and of
 - **Display limits:** 2 digits only, so values above 99 can't be shown (the °F ranges stop at 99 °F). Use the decimal point for tenths where useful.
 
 **Main screen:**
-- Power: on/off.
+- Power: on/off. When **off** (**28301=0**), digits and panel LEDs are blank (settings menu still lights if entered with hold-M).
 - M: step through modes.
 - Fan: step through fan speeds.
 - Up/Down: the first press shows the setpoint, further presses change it.
