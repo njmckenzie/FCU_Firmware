@@ -49,15 +49,29 @@ The fan coil's behavior depends on the water the CX34 sends, so the seasons are 
 
 **To refine:** send your P48 and P49 values (or the curve from the Excel tool), and the winter and shoulder coil temperatures in the matrix can be set to your actual curve. The bench tests don't depend on it; the unit tests will simply see whatever the curve delivers.
 
-## Spec gaps to decide before testing
+## Spec gaps — recommended decisions for testing
 
-Writing expected results turned up five places where the spec doesn't say what should happen. Each is marked "SPEC GAP" or "SPEC CONFLICT" in the matrix's Notes column.
+Writing expected results turned up five places where the written spec was unclear. Each is marked "SPEC GAP" or "SPEC CONFLICT" in the matrix Notes column. Below is what firmware 408 already does, and a recommended call for scoring this campaign. Confirm or override before marking Fail.
 
-1. **Cooling fan after the valve closes (S03).** The spec says the fan keeps running at minimum in cooling, but the coil-usefulness rule says it stops once room − coil falls to 5 °F. Which wins? Suggestion: keep it running at minimum for air circulation, since a running fan in cooling does no harm.
-2. **Valve with wrong-temperature water (SA04).** In auto mode, if the room needs cooling but the CX34 is still sending hot water, the valve opens on demand and the fan is blocked. Should the valve stay closed instead? The coil only shows the water temperature once the valve has been open a few minutes, so one option is: open, wait, and close again if the coil turns out to be the wrong way.
-3. **Auto mode when satisfied (SA03).** With the room between the two setpoints: fan off, fan at minimum, or parameter 20's "1 minute every 15" cycling?
-4. **Fan fault recovery (B09).** After E0, does the fan retry by itself once the tach returns (for example, after the grill is closed), or does it need Power or a restart?
-5. **Room temperature on two digits (SH05).** What should the display show for 67.4 °F: "67", or something using the decimal point?
+1. **Cooling fan after the valve closes (S03).**  
+   **408 today:** while the coil is still useful, cooling with the valve closed keeps the fan at minimum. Once room − coil falls to the 5 °F off point (and minimum run time has finished), the coil rule wins and the fan stops.  
+   **Recommend:** keep that. For S03 expect min fan while useful, then off after usefulness drops.
+
+2. **Valve with wrong-temperature water (SA04).**  
+   **408 today:** valve opens on climate demand; fan stays blocked (coil not useful).  
+   **Recommend for this campaign:** leave open-on-demand + fan blocked. A later change can open, wait, then close and latch if the coil is the wrong way. Do not Fail SA04 for opening the valve.
+
+3. **Auto mode when satisfied (SA03).**  
+   **408 today:** between heat and cool setpoints the code picks heat or cool by midpoint, but with no demand the valve stays closed. Parameter 20 cycling is not implemented. With a neutral coil the fan is typically off.  
+   **Recommend:** expect valve closed and fan off. Do not expect “1 minute every 15” cycling unless that feature is added later.
+
+4. **Fan fault recovery (B09).**  
+   **408 today:** if the fan is still commanded on and the tach returns, E0 clears by itself and the fan loop restarts — no Power press required.  
+   **Recommend:** auto-clear is expected. Stop the generator (E0), start it again, expect 46808 → 0 without a restart.
+
+5. **Room temperature on two digits (SH05).**  
+   **408 today:** the panel shows whole °F, rounded (`(tenths + 5) / 10`). So 67.4 °F shows as 67. Tenths stay in Modbus 46801.  
+   **Recommend:** keep whole degrees on the panel. Pass SH05 if the display shows 67 while 46801 = 674.
 
 ---
 
