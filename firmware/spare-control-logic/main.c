@@ -14,6 +14,11 @@
    Optional soft-UART TX on PB7 / package pin 14 when 28504=2
    (USB-TTL clip — ST-LINK V2 has no text console on SWIM).
    Includes FW 408 TIM2 S105 map fix (DHT wait hang).
+
+   FW 411: E0 (tach fault) clears whenever PE2 / pin 34 shows a
+   valid period again — not only on reboot / Power. Fan arm also
+   gets a 3 s grace so Power-on does not instant-trip on a stale
+   silent window while the motor/tach is already spinning up.
 */
 
 #include "stm8s105.h"
@@ -23,7 +28,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       410u   /* 4.10 — blank panel when 28301=0; button debounce */
+#define FW_VERSION       411u   /* 4.11 — E0 auto-clear on tach; fan-arm grace */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -110,6 +115,7 @@ static unsigned int  g_fan_duty_t;     /* 0..1000 = tenths % PD2 low (drive) */
 static unsigned int  g_tach_hz_x10;    /* tenths of Hz */
 static unsigned char g_fan_e0;
 static unsigned char g_fan_run;        /* 1 = closed-loop enabled */
+static unsigned int  g_fan_arm_ms;     /* g_ms when fan_run last went 0→1 */
 static volatile unsigned int  g_tach_period_ms; /* full period in ms */
 static volatile unsigned int  g_tach_half_ms;
 static volatile unsigned char g_tach_have_half;
@@ -2464,6 +2470,9 @@ static void ctrl_apply_outputs(void)
     if (g_ctrl.fan_run != 0u && g_set.on_off != 0u) {
         g_fan_target_rpm = g_ctrl.fan_target_rpm;
         if (g_fan_run == 0u || prev_tgt != g_fan_target_rpm) {
+            if (g_fan_run == 0u) {
+                g_fan_arm_ms = g_ms; /* 3 s grace before E0 can set */
+            }
             g_fan_run = 1u;
             g_fan_e0 = 0u;
             g_fan_integ = 0;
@@ -2636,6 +2645,9 @@ static void fan_apply_mode(void)
         rpm = g_set.fan_max_rpm;
     }
     g_fan_target_rpm = rpm;
+    if (g_fan_run == 0u) {
+        g_fan_arm_ms = g_ms; /* 3 s grace before E0 can set */
+    }
     g_fan_run = 1u;
     g_fan_e0 = 0u;
     g_fan_integ = 0;
@@ -2682,6 +2694,7 @@ static void fan_init(void)
     g_tach_hz_x10 = 0u;
     g_fan_e0 = 0u;
     g_fan_run = 0u;
+    g_fan_arm_ms = g_ms;
     g_fan_integ = 0;
     g_fan_last_ms = g_ms;
     fan_apply_mode();
@@ -2721,6 +2734,7 @@ static void fan_loop(void)
 {
     unsigned int now;
     unsigned int age;
+    unsigned int armed_age;
     unsigned int per;
     unsigned int hz_x10;
     unsigned int rpm;
@@ -2735,6 +2749,7 @@ static void fan_loop(void)
 
     per = g_tach_period_ms;
     age = (unsigned int)(now - g_tach_edge_ms);
+    armed_age = (unsigned int)(now - g_fan_arm_ms);
     if (age < FAN_E0_MS) {
         if (per != 0u) {
             /* period_ms → Hz×10 = 10000 / period_ms (5 ms → 2000) */
@@ -2745,10 +2760,16 @@ static void fan_loop(void)
             g_tach_hz_x10 = hz_x10;
             rpm = (unsigned int)((hz_x10 * 5u) / 10u); /* Hz×5 */
             g_fan_meas_rpm = rpm;
-            if (g_fan_e0 != 0u && g_fan_run != 0u) {
+            /* Clear E0 whenever tach proves itself — even if climate
+               has since dropped fan_run (old code required fan_run and
+               left E0 stuck until reboot / Power). */
+            if (g_fan_e0 != 0u) {
                 g_fan_e0 = 0u;
                 g_fan_integ = 0;
-                fan_apply_mode();
+                refresh_patterns();
+                if (g_fan_run != 0u) {
+                    fan_set_duty(fan_seed_duty(g_fan_target_rpm));
+                }
                 return;
             }
         }
@@ -2756,7 +2777,10 @@ static void fan_loop(void)
     } else {
         g_tach_hz_x10 = 0u;
         g_fan_meas_rpm = 0u;
-        if (g_fan_run != 0u) {
+        /* Arm grace: after Power / fan start, wait FAN_E0_MS before
+           latching E0 so a stale silent window (or spin-up) does not
+           false-trip when tach is already present or about to be. */
+        if (g_fan_run != 0u && armed_age >= FAN_E0_MS) {
             g_fan_e0 = 1u;
             g_fan_integ = 0;
             fan_set_duty(0u);
