@@ -78,20 +78,24 @@
 #define TIM1_CCER1 REG(0x525C)
 #define TIM1_CCER2 REG(0x525D)
 #define TIM1_BKR   REG(0x526D)
-#define TIM2_CCER1 REG(0x5308)
-#define TIM2_CCER2 REG(0x5309)
-/* TIM2: free-running tach period timer. */
+/* TIM2 (STM8S105 medium-density map). Do NOT use STM8S003/LD offsets —
+   those put CNTR at 0x530C; on S105 that is PSCR, so the counter looks
+   stuck and DHT wait loops hang forever (Modbus dies after ~2 s). */
 #define TIM2_CR1   REG(0x5300)
 #define TIM2_IER   REG(0x5301)
 #define TIM2_SR1   REG(0x5302)
+#define TIM2_SR2   REG(0x5303)
 #define TIM2_EGR   REG(0x5304)
 #define TIM2_CCMR1 REG(0x5305)
+#define TIM2_CCMR2 REG(0x5306)
+#define TIM2_CCMR3 REG(0x5307)
 #define TIM2_CCER1 REG(0x5308)
-#define TIM2_CNTRH REG(0x530C)
-#define TIM2_CNTRL REG(0x530D)
-#define TIM2_PSCR  REG(0x530E)
-#define TIM2_ARRH  REG(0x530F)
-#define TIM2_ARRL  REG(0x5310)
+#define TIM2_CCER2 REG(0x5309)
+#define TIM2_CNTRH REG(0x530A)
+#define TIM2_CNTRL REG(0x530B)
+#define TIM2_PSCR  REG(0x530C)
+#define TIM2_ARRH  REG(0x530D)
+#define TIM2_ARRL  REG(0x530E)
 
 #define TIM2_CR1_CEN 0x01
 #define TIM2_EGR_UG  0x01
