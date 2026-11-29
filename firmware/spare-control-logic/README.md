@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 431** (quiet IR timing + tail hunt; bench map; Down follow-up)
+- FW **46901 = 432** (short-burst recapture; bench map; Down follow-up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -62,6 +62,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 430:** Deep late-join left only a cmd⊕inv tail; runtime required take≥24 with cmd at >>16 so frames incremented but `last_key=NONE`. Now hunt mapped cmd⊕inv at any 16-bit alignment (≥34 pulses, multi pstart).
 
 **FW 431:** Mode press had np=41 / head bits 0xE8 (Mode=24 in tail). Stop mux `tick_service` during IR waits; midpoint 0/1 classify; prefer tail windows; pulse dump **46949–46972** (48 half-periods).
+
+**FW 432:** Fan press aborted at **npulses=1** (AGC/glitch then GAP_IDLE). If np&lt;34, wait for the next falling edge and recapture before decode.
 
 ## IR remote Modbus
 

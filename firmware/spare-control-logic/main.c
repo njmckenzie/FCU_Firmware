@@ -60,6 +60,10 @@
    widths (flicker). Stop mux during IR timing; midpoint 0/1 classify;
    prefer tail windows for mapped cmd⊕inv; dump pulses 0..47 (46949–46972).
 
+   FW 432: Fan press → npulses=1 (AGC/glitch mark then GAP_IDLE abort) so
+   the real NEC burst is missed. On short bursts (np<34) wait for the next
+   falling edge and recapture; require a real burst before decode.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -98,7 +102,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       431u   /* 4.31 — quiet IR timing + tail mapped hunt */
+#define FW_VERSION       432u   /* 4.32 — retry capture after short AGC glitch */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -288,8 +292,10 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_BIT1_HI_MAX  2500u  /* allow stretched 1-spaces */
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    10000u  /* ~14.5 ms idle → end of burst */
+#define IR_T_RETRY_WAIT  45000u  /* ~65 ms — wait for real frame after glitch */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
 #define IR_PULSE_MAX        72u  /* half-periods: NEC needs ~66–68 */
+#define IR_NPULSES_MIN      34u  /* below this = AGC/glitch, not a NEC frame */
 #define IR_STS_IDLE        0u
 #define IR_STS_OK          1u
 #define IR_STS_BAD         2u
@@ -3540,15 +3546,21 @@ static unsigned char ir_decode_nec(void)
 }
 
 /* Blocking capture once PE0 has fallen (mark started). Collect raw
-   half-periods, then decode. IRQs stay on for Modbus RX. */
+   half-periods, then decode. IRQs stay on for Modbus RX.
+   FW432: AGC/glitch often yields np=1 then GAP_IDLE; wait for the real
+   NEC falling edge and recapture (Fan press was aborting here). */
 static void ir_capture(void)
 {
     unsigned int t0;
     unsigned int dt;
     unsigned char lvl;
     unsigned char expect;
+    unsigned char tries;
 
     g_ir_busy = 1u;
+    tries = 0u;
+
+retry_capture:
     g_ir_npulses = 0u;
     g_ir_fail = IR_FAIL_NONE;
 
@@ -3576,6 +3588,19 @@ static void ir_capture(void)
         if (g_ir_npulses >= IR_PULSE_MAX) {
             break;
         }
+    }
+
+    /* Short burst = glitch/AGC before the real frame (bench Fan: np=1). */
+    if (g_ir_npulses < IR_NPULSES_MIN && tries < 2u) {
+        tries++;
+        /* Drain to high, then wait for next mark-low (real leader). */
+        if (ir_pe0() == 0u) {
+            (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+        }
+        if (ir_wait_level(0u, IR_T_RETRY_WAIT) != 0u) {
+            goto retry_capture; /* PE0 fell — collect the real burst */
+        }
+        /* No follow-up frame; fall through and decode what we have. */
     }
 
     (void)ir_decode_nec();
