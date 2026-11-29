@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 424** (IR learn bit-align search; bench map Power/Mode/Fan/Up)
+- FW **46901 = 425** (IR learn pulse-start search; bench map Power/Mode/Fan/Up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -47,7 +47,9 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 423:** Learn refuses a NEC cmd already mapped to another key (stay armed). Bench Fan/Up/Down all decoded to **0** — Up/Down collide with Fan until re-learned.
 
-**FW 424:** Learn bit-alignment search (`raw>>0..7`) requiring addr+cmd both ⊕0xFF (Down press was misread as Up **48**). Defaults: Power **188**, Mode **24**, Fan **0**, Up **48**, Down learned live.
+**FW 424:** Learn bit-alignment search (`raw>>0..7`) requiring addr+cmd both ⊕0xFF (Down press was misread as Up **48**). Defaults: Power **188**, Mode **24**, Fan **0**, Up **48**.
+
+**FW 425:** Learn pulse-start search — deep late-join leaves a NEC data bit in pulses[0]/[1]; try start idx 0,2,4,… plus bit shifts; skip clashing cmds.
 
 ## IR remote Modbus
 
@@ -95,7 +97,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**424**) |
+| **46901** | R | Firmware version (**425**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |
