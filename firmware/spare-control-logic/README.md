@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 439** (IR phase resync + head pulse dump; keep-tail; **46973**; bench map)
+- FW **46901 = 440** (IR pulse-tail extract; **46973** = bits|false_starts; bench map)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -78,6 +78,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 438:** Power press hit np=72 (MAX) with BAD/BITS — buffer kept the late-join *head*; cmd⊕inv is in the tail. Keep-tail slide (drop oldest 24 when full); Modbus dump shows last 48 half-periods; late-join skips long gaps / junk marks; more pstart tries.
 
 **FW 439:** Power np=57 still BITS. Dump first 48 again; late-join skips only one half-period on bad mark (resync); try odd + even pstarts.
+
+**FW 440:** Power np=57 head `[215,0xE8,144]` (same late-join head as Mode); extract from last 32–40 half-periods first; Modbus dump last 48; **46973** lo=bit count.
 
 ## IR remote Modbus
 

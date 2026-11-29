@@ -94,6 +94,10 @@
    skip-both on bad lo ate the next mark after phase slip. Dump first 48
    again (frame head); single-half-period resync; try odd + even pstarts.
 
+   FW 440: Power np=57 again — head bytes [215,232=0xE8,144] match old Mode
+   late-join head (cmd in pulse tail). Extract from last 32 half-periods;
+   Modbus dump last 48; publish best_nbits on 46973.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -132,7 +136,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       439u   /* 4.39 — IR phase resync + head pulse dump */
+#define FW_VERSION       440u   /* 4.40 — IR pulse-tail extract + tail dump */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -358,7 +362,8 @@ static unsigned char g_ir_npulses;
 static unsigned char g_ir_fail;          /* IR_FAIL_* */
 static unsigned int  g_ir_dbg_a;         /* last leader-lo ticks */
 static unsigned int  g_ir_dbg_b;         /* last leader-hi ticks */
-static unsigned int  g_ir_false_starts;  /* → 46973 — abandoned non-leader dips */
+static unsigned int  g_ir_false_starts;  /* → 46973 hi — abandoned non-leader dips */
+static unsigned char g_ir_bits_got;      /* → 46973 lo — best bit count last decode */
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -2038,7 +2043,10 @@ static unsigned int input_get(unsigned int addr)
     case 46948u:
         return reg_u16(g_ir_dbg_b); /* leader-high ticks */
     case 46973u:
-        return reg_u16(g_ir_false_starts); /* FW434: abandoned non-leader dips */
+        /* lo = best bit count; hi = false-start count (sat 255). */
+        return (unsigned int)g_ir_bits_got
+             | ((unsigned int)((g_ir_false_starts > 255u)
+                               ? 255u : (g_ir_false_starts & 0xFFu)) << 8);
     case 46949u:
     case 46950u:
     case 46951u:
@@ -2063,13 +2071,17 @@ static unsigned int input_get(unsigned int addr)
     case 46970u:
     case 46971u:
     case 46972u: {
-        /* Packed pulse dump: 24 regs × two pulses (100 µs units) = 48.
-           Always pulses[0..47] so late-join head is visible (FW439). */
+        /* Packed pulse dump: last 48 half-periods (cmd⊕inv lives there). */
         unsigned char base;
+        unsigned char off;
         unsigned char p0;
         unsigned char p1;
 
-        base = (unsigned char)((addr - 46949u) * 2u);
+        off = 0u;
+        if (g_ir_npulses > 48u) {
+            off = (unsigned char)(g_ir_npulses - 48u);
+        }
+        base = (unsigned char)((addr - 46949u) * 2u + off);
         p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
         p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
            ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
@@ -3422,12 +3434,29 @@ static unsigned char ir_decode_nec(void)
         found = 0u;
         best_nbits = 0u;
         bits_got = 0u;
+        g_ir_bits_got = 0u;
 
-        for (ptry = 0u; ptry < 24u; ptry++) {
-            /* Late: even then odd half-period starts (phase slip). */
+        for (ptry = 0u; ptry < 28u; ptry++) {
+            /* Late: pulse-tail first (cmd⊕inv), then even/odd head starts. */
             if (late != 0u) {
-                pstart = (ptry < 12u) ? (unsigned char)(ptry * 2u)
-                       : (unsigned char)(1u + (unsigned char)(ptry - 12u) * 2u);
+                if (ptry < 4u && g_ir_npulses >= 34u) {
+                    /* Last 32 / 34 / 36 / 40 half-periods — Mode/Power
+                       cmds historically sit in this undumped tail. */
+                    {
+                        unsigned char back;
+                        back = (ptry == 0u) ? 32u
+                             : (ptry == 1u) ? 34u
+                             : (ptry == 2u) ? 36u : 40u;
+                        if (g_ir_npulses < back) {
+                            continue;
+                        }
+                        pstart = (unsigned char)(g_ir_npulses - back);
+                    }
+                } else if (ptry < 16u) {
+                    pstart = (unsigned char)((ptry - 4u) * 2u);
+                } else {
+                    pstart = (unsigned char)(1u + (unsigned char)(ptry - 16u) * 2u);
+                }
             } else {
                 pstart = 2u;
             }
@@ -3435,7 +3464,7 @@ static unsigned char ir_decode_nec(void)
                 break; /* clean frame: only leader-skip start */
             }
             if ((unsigned char)(pstart + 1u) >= g_ir_npulses) {
-                break;
+                continue;
             }
 
             nbits = 0u;
@@ -3472,6 +3501,7 @@ static unsigned char ir_decode_nec(void)
                 best_nbits = nbits;
             }
             bits_got = best_nbits;
+            g_ir_bits_got = best_nbits;
 
             if (nbits < 16u) {
                 continue;
