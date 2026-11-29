@@ -27,6 +27,9 @@
    Low/Med/High steady, Auto chase High→Med→Low; ultra-low has no LED.
 
    FW 414: DHT22 host start pulse shortened from 18 ms to 8 ms.
+
+   FW 415: main-screen Up/Down show then adjust cool/heat setpoint
+   (AGENT_CONTEXT main screen; invalid in auto/fan/dehum).
 */
 
 #include "stm8s105.h"
@@ -36,7 +39,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       414u   /* 4.14 — DHT22 start pulse 8 ms */
+#define FW_VERSION       415u   /* 4.15 — main Up/Down setpoint adjust */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -68,6 +71,9 @@
    on_off twice (ON→OFF→ON) so one press leaves 28301=1. */
 #define BTN_DEBOUNCE_MS  30u
 #define MENU_TO_MS       20000u
+/* Main Up/Down setpoint preview: first press shows, further bump;
+   return to room temp after idle (spec 5–10 s). */
+#define SP_TO_MS         8000u
 
 /* Board marking → AT24C02-class: 256 B, 1-byte word addr, 8-byte pages. */
 #define EE_ADDR_7BIT   0x50u
@@ -107,6 +113,8 @@ static unsigned char g_menu_param;    /* 1..22 */
 static unsigned char g_menu_value;
 static unsigned int  g_menu_idle_ms;
 static unsigned int  g_m_hold_ms;
+static unsigned char g_sp_show;       /* 1 = digits show active setpoint */
+static unsigned int  g_sp_idle_ms;
 
 /* ---- fan / tach ---- */
 #define FAN_PWM_ARR      552u    /* ~2.5 kHz @ HSE/8 */
@@ -2204,6 +2212,16 @@ static void refresh_patterns(void)
         return;
     }
 
+    /* Up/Down preview: show cool SP in Cool, heat SP in Heat. */
+    if (g_sp_show != 0u) {
+        if (g_set.mode == CTRL_MODE_HEAT) {
+            show_two_digits(g_set.heat_sp_f);
+        } else {
+            show_two_digits(g_set.cool_sp_f);
+        }
+        return;
+    }
+
     tf = g_room_tf;
     if (tf < 0) {
         g_pat_d2 = FONT_DASH;
@@ -3051,6 +3069,36 @@ static void bump_menu_value(int dir)
     g_menu_value = (unsigned char)v;
 }
 
+static void sp_show_clear(void)
+{
+    g_sp_show = 0u;
+    g_sp_idle_ms = 0u;
+}
+
+/* Cool edits 28310; Heat edits 28311. Clamped to sp_lo/sp_hi. */
+static void bump_active_setpoint(int dir)
+{
+    unsigned char *sp;
+    int v;
+
+    if (g_set.mode == CTRL_MODE_HEAT) {
+        sp = &g_set.heat_sp_f;
+    } else {
+        sp = &g_set.cool_sp_f;
+    }
+    v = (int)(*sp) + dir;
+    if (v < (int)g_set.sp_lo_f) {
+        v = (int)g_set.sp_lo_f;
+    }
+    if (v > (int)g_set.sp_hi_f) {
+        v = (int)g_set.sp_hi_f;
+    }
+    if ((unsigned char)v != *sp) {
+        *sp = (unsigned char)v;
+        settings_mark_dirty();
+    }
+}
+
 static void buttons_task(void)
 {
     static unsigned char prev_up;
@@ -3117,14 +3165,30 @@ static void buttons_task(void)
 
     /* Hold M 10 s from main → menu; short press cycles mode. */
     if (g_ui == UI_MAIN) {
+        if (g_sp_show != 0u
+            && g_set.mode != CTRL_MODE_COOL
+            && g_set.mode != CTRL_MODE_HEAT) {
+            sp_show_clear();
+            refresh_patterns();
+        }
+        if (g_sp_show != 0u) {
+            g_sp_idle_ms = (unsigned int)(g_sp_idle_ms + dt);
+            if (g_sp_idle_ms >= SP_TO_MS) {
+                sp_show_clear();
+                refresh_patterns();
+            }
+        }
+
         if (m != 0u) {
             g_m_hold_ms = (unsigned int)(g_m_hold_ms + dt);
             if (g_m_hold_ms >= BTN_HOLD_MS) {
                 g_m_hold_ms = 0u;
+                sp_show_clear();
                 menu_enter();
             }
         } else {
             if (prev_m != 0u && g_m_hold_ms > 0u && g_m_hold_ms < BTN_HOLD_MS) {
+                sp_show_clear();
                 mode_cycle_next();
                 refresh_patterns();
             }
@@ -3133,18 +3197,44 @@ static void buttons_task(void)
 
         /* Power toggles on/off; Fan steps fixed speeds. */
         if (pw != 0u && prev_pw == 0u) {
+            sp_show_clear();
             g_set.on_off = (g_set.on_off != 0u) ? 0u : 1u;
             settings_mark_dirty();
             fan_apply_mode();
             refresh_patterns();
         }
         if (fan != 0u && prev_fan == 0u) {
+            sp_show_clear();
             if (g_set.on_off == 0u) {
                 g_set.on_off = 1u;
                 settings_mark_dirty();
             }
             fan_button_cycle();
         }
+
+        /* Up/Down: Cool → 28310, Heat → 28311. First press shows SP;
+           further presses bump ±1 °F within sp_lo/sp_hi. Invalid in
+           auto / fan / dehum (CXI manual) and while unit is off. */
+        if (g_set.on_off != 0u
+            && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)
+            && ((up != 0u && prev_up == 0u) || (dn != 0u && prev_dn == 0u))) {
+            if (g_sp_show == 0u) {
+                g_sp_show = 1u;
+                g_sp_idle_ms = 0u;
+                refresh_patterns();
+            } else {
+                if (up != 0u && prev_up == 0u) {
+                    bump_active_setpoint(1);
+                }
+                if (dn != 0u && prev_dn == 0u) {
+                    bump_active_setpoint(-1);
+                }
+                g_sp_idle_ms = 0u;
+                refresh_patterns();
+            }
+        }
+    } else {
+        sp_show_clear();
     }
 
     if (g_ui == UI_MENU_PARAM) {
@@ -3253,6 +3343,8 @@ void main(void)
     g_menu_value = 0u;
     g_menu_idle_ms = 0u;
     g_m_hold_ms = 0u;
+    g_sp_show = 0u;
+    g_sp_idle_ms = 0u;
 
     settings_load();
     fan_init();

@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 414** (DHT22 start pulse 8 ms; on top of FW 413 fan speed LEDs)
+- FW **46901 = 415** (main Up/Down setpoint adjust; on top of FW 414 DHT start 8 ms)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -29,6 +29,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 414:** DHT22 host start pulse shortened from ~18 ms to **8 ms** (`DHT_START_MS`).
 
+**FW 415:** Main-screen **Up (PC2 / pin 25)** / **Down (PC3 / pin 26)** show then adjust the active setpoint: Cool edits **28310**, Heat edits **28311**, ±1 °F within **28308/28309** limits. First press shows SP on the digits; further presses change it; idle **8 s** returns to room temp. Ignored in Auto / Fan / Dehum and while Power off (matches CXI manual).
+
 ## DHT22 / humidity Modbus (Poll these)
 
 | Reg | R/W | Meaning |
@@ -45,7 +47,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**414**) |
+| **46901** | R | Firmware version (**415**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |
