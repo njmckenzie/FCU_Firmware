@@ -31,6 +31,10 @@
    FW 415: main-screen Up/Down show then adjust cool/heat setpoint
    FW 416: cool/heat fan stops when SP achieved (no Cool valve→min)
    (AGENT_CONTEXT main screen; invalid in auto/fan/dehum).
+
+   FW 417: cut Mode / Up-Down display flicker — no trailing mux blank
+   after Modbus TX; mux during EEPROM page bytes; defer EEPROM while
+   setpoint preview is up so rapid bumps save once when preview ends.
 */
 
 #include "stm8s105.h"
@@ -40,7 +44,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       416u   /* 4.16 — SP-driven fan stop (on 415 Up/Down) */
+#define FW_VERSION       417u   /* 4.17 — Mode/SP mux flicker (TX blank, EE mux, SP defer) */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -918,6 +922,8 @@ static unsigned char ee_write(unsigned char addr, const unsigned char *buf, unsi
                 g_ee_err = EE_ERR_DATA_NACK;
                 return 0u;
             }
+            /* Keep mux alive across the page payload (bit-bang is slow). */
+            mux_poll();
         }
         ee_stop();
         /* Internal write cycle (~5 ms); poll ACK before next page. */
@@ -1290,7 +1296,8 @@ static void mb_tx(const unsigned char *buf, unsigned char len)
     }
     g_txing = 0u;
     g_busy_mux = 0u;
-    selects_off();
+    /* Leave last mux_poll slot lit — trailing blank here was the same
+       full-panel flicker FW 412 removed from refresh_display / EEPROM. */
 
     if (g_addr_pending != 0u) {
         g_mb_addr = g_pending_addr;
@@ -1992,8 +1999,12 @@ static void mb_service(void)
         mb_handle_frame(g_frame, g_frame_len);
         g_frame_ready = 0u;
     }
-    /* EEPROM after the reply so mux isn't stuck in I2C during DE. */
-    if (g_set_dirty != 0u) {
+    /* EEPROM after the reply so mux isn't stuck in I2C during DE.
+       While main-screen SP preview is up, hold the write — rapid Up/Down
+       bumps only flush once when the 8 s preview ends (or M/Fan/Power
+       clears it). Mode / menu / Modbus dirty still save immediately
+       because those paths keep g_sp_show clear. */
+    if (g_set_dirty != 0u && g_sp_show == 0u) {
         settings_save();
     }
 }
