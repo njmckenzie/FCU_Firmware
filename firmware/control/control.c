@@ -101,6 +101,7 @@ void ctrl_init(ctrl_state_t *st)
     st->prev_err_sign = 0;
     st->err_flip_count = 0u;
     st->dew_ok = 0u;
+    st->fan_sp_want = 0u;
 }
 
 unsigned char ctrl_effective_mode(const ctrl_in_t *in)
@@ -388,6 +389,45 @@ static void update_dew_gate(ctrl_state_t *st, const ctrl_in_t *in)
     }
 }
 
+/* Demand = how far past SP the demand way (cool: room−SP; heat: SP−room). */
+static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
+{
+    int sp_tf;
+
+    if (emode == CTRL_MODE_HEAT) {
+        sp_tf = (int)in->heat_sp_f * 10;
+        return sp_tf - in->room_tf;
+    }
+    if (emode == CTRL_MODE_COOL) {
+        sp_tf = (int)in->cool_sp_f * 10;
+        return in->room_tf - sp_tf;
+    }
+    return 0;
+}
+
+/* Cool/Heat fan SP latch — same open/close thresholds as the valve.
+   Fan-only and dehum leave fan_sp_want = 1 (their own gates apply). */
+static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
+                               unsigned char emode)
+{
+    int demand;
+
+    if (emode != CTRL_MODE_COOL && emode != CTRL_MODE_HEAT) {
+        st->fan_sp_want = 1u;
+        return;
+    }
+    demand = demand_tenths(in, emode);
+    if (st->fan_sp_want != 0u) {
+        if (demand <= -((int)in->close_thresh_tf)) {
+            st->fan_sp_want = 0u;
+        }
+    } else {
+        if (demand >= (int)in->open_thresh_tf) {
+            st->fan_sp_want = 1u;
+        }
+    }
+}
+
 static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
                                unsigned char emode)
 {
@@ -396,19 +436,25 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
     unsigned char run;
     int rh;
     unsigned char humid_high;
+    unsigned char climate;
 
     blk = 0u;
     run = 0u;
     target = 0u;
+    climate = (emode == CTRL_MODE_COOL || emode == CTRL_MODE_HEAT) ? 1u : 0u;
 
     if (in->on_off == 0u) {
         st->blocked = 0u;
         st->fan_target_rpm = 0u;
         st->fan_run = 0u;
         st->at_min_s = 0u;
+        st->fan_sp_want = 0u;
         st->fan_why = CTRL_FW_OFF_UNIT;
         return;
     }
+
+    update_fan_sp_want(st, in, emode);
+
     if (in->fault_room != 0u || in->fault_coil != 0u) {
         blk = (unsigned char)(blk | CTRL_BLK_FAULT);
     }
@@ -444,12 +490,6 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
             blk = (unsigned char)(blk | CTRL_BLK_FAULT);
         }
     }
-    /* Cooling: when valve closes, keep fan at minimum (spec). */
-    if (st->valve_on == 0u && emode == CTRL_MODE_COOL
-        && (blk & CTRL_BLK_FAULT) == 0u
-        && (blk & CTRL_BLK_COIL) == 0u) {
-        blk = (unsigned char)(blk | CTRL_BLK_VALVE);
-    }
 
     if (emode == CTRL_MODE_DEHUM) {
         if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_VALVE | CTRL_BLK_DEW
@@ -460,16 +500,18 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
             run = 1u;
             target = in->fan_min_rpm;
         }
-    } else if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_COIL | CTRL_BLK_VALVE)) != 0u) {
-        if (emode == CTRL_MODE_COOL && (blk & CTRL_BLK_VALVE) != 0u
-            && (blk & CTRL_BLK_FAULT) == 0u
-            && (blk & CTRL_BLK_COIL) == 0u) {
-            run = 1u;
-            target = in->fan_min_rpm;
-        } else if (emode == CTRL_MODE_COOL && (blk & CTRL_BLK_COIL) != 0u
-                   && st->fan_run_s > 0u
-                   && st->fan_run_s < in->fan_min_run_s) {
-            /* Min-run hold while usefulness drops. */
+    } else if (climate != 0u && st->fan_sp_want == 0u) {
+        /* Setpoint achieved (close side of hysteresis) → fan off.
+           No Cool “valve closed → min rpm” path. */
+        run = 0u;
+        target = 0u;
+    } else if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_COIL | CTRL_BLK_VALVE
+                       | CTRL_BLK_FREEZE)) != 0u) {
+        if (climate != 0u && (blk & CTRL_BLK_COIL) != 0u
+            && st->fan_run_s > 0u
+            && st->fan_run_s < in->fan_min_run_s
+            && (blk & (CTRL_BLK_FAULT | CTRL_BLK_FREEZE)) == 0u) {
+            /* Min-run hold while usefulness drops (still have SP demand). */
             run = 1u;
             target = in->fan_min_rpm;
             blk = (unsigned char)(blk | CTRL_BLK_MIN_RUN);
@@ -538,6 +580,8 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
             st->fan_why = CTRL_FW_OFF_COIL;
         } else if ((blk & CTRL_BLK_VALVE) != 0u) {
             st->fan_why = CTRL_FW_OFF_VALVE;
+        } else if (climate != 0u && st->fan_sp_want == 0u) {
+            st->fan_why = CTRL_FW_OFF_SP;
         } else {
             st->fan_why = CTRL_FW_OFF_UNIT;
         }
@@ -545,29 +589,11 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         st->fan_why = CTRL_FW_RUN_MIN_HOLD;
     } else if (emode == CTRL_MODE_DEHUM) {
         st->fan_why = CTRL_FW_RUN_DEHUM_MIN;
-    } else if (emode == CTRL_MODE_COOL && (blk & CTRL_BLK_VALVE) != 0u) {
-        st->fan_why = CTRL_FW_RUN_COOL_MIN;
     } else if (in->fan == CTRL_FAN_AUTO) {
         st->fan_why = (st->pid_hunt != 0u) ? CTRL_FW_RUN_HUNT : CTRL_FW_RUN_PI;
     } else {
         st->fan_why = CTRL_FW_RUN_FIXED;
     }
-}
-
-/* Demand = how far past SP the demand way (cool: room−SP; heat: SP−room). */
-static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
-{
-    int sp_tf;
-
-    if (emode == CTRL_MODE_HEAT) {
-        sp_tf = (int)in->heat_sp_f * 10;
-        return sp_tf - in->room_tf;
-    }
-    if (emode == CTRL_MODE_COOL) {
-        sp_tf = (int)in->cool_sp_f * 10;
-        return in->room_tf - sp_tf;
-    }
-    return 0;
 }
 
 static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,

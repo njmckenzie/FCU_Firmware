@@ -54,16 +54,16 @@ The fan coil's behavior depends on the water the CX34 sends, so the seasons are 
 Writing expected results turned up five places where the written spec was unclear. Each is marked "SPEC GAP" or "SPEC CONFLICT" in the matrix Notes column. Below is what firmware 408 already does, and a recommended call for scoring this campaign. Confirm or override before marking Fail.
 
 1. **Cooling fan after the valve closes (S03).**  
-   **408 today:** while the coil is still useful, cooling with the valve closed keeps the fan at minimum. Once room − coil falls to the 5 °F off point (and minimum run time has finished), the coil rule wins and the fan stops.  
-   **Recommend:** keep that. For S03 expect min fan while useful, then off after usefulness drops.
+   **416:** Cool/Heat fan follows SP demand (same open/close hysteresis as the valve). When the setpoint is achieved, fan target is **0** — the old Cool “valve closed → min” path is gone. Coil usefulness / freeze / faults still apply when the fan would otherwise run.  
+   **Expect for S03:** fan off while SP satisfied, even if the coil is still useful.
 
 2. **Valve with wrong-temperature water (SA04).**  
    **408 today:** valve opens on climate demand; fan stays blocked (coil not useful).  
    **Recommend for this campaign:** leave open-on-demand + fan blocked. A later change can open, wait, then close and latch if the coil is the wrong way. Do not Fail SA04 for opening the valve.
 
 3. **Auto mode when satisfied (SA03).**  
-   **408 today:** between heat and cool setpoints the code picks heat or cool by midpoint, but with no demand the valve stays closed. Parameter 20 cycling is not implemented. With a neutral coil the fan is typically off.  
-   **Recommend:** expect valve closed and fan off. Do not expect “1 minute every 15” cycling unless that feature is added later.
+   **416:** between heat and cool setpoints the code picks heat or cool by midpoint, but with no SP demand the valve stays closed and the fan is off. Parameter 20 cycling is not implemented.  
+   **Expect:** valve closed and fan off. Do not expect “1 minute every 15” cycling unless that feature is added later.
 
 4. **Fan fault recovery (B09).**  
    **408 today:** if the fan is still commanded on and the tach returns, E0 clears by itself and the fan loop restarts — no Power press required.  
@@ -136,11 +136,13 @@ With Kp = 200 and Ti off, a **4 °F** error is only about **8 % → 588 rpm**, n
 | 83.0 | 5.0 | 10 | 610 | 122.0 |
 | 88.0 | 10.0 | 20 | 720 | 144.0 |
 
-### Cooling with valve closed
+### Cooling with setpoint achieved (valve closed)
 
-Fan stays at minimum **500** rpm → generator **100 Hz** (fan why-code 8).
+Fan target **0** (FW 416+). Fan why-code **8** = `OFF_SP` (no climate demand). Do not expect Cool min-after-valve-close.
 
 ### Fixed speeds (matrix B06–B08)
+
+FW 416+: fixed speeds in Cool/Heat only run while SP demand is active. B06–B09 use Cool SP **68** / Heat SP **78** so room ~70 °F has cool demand.
 
 | Fan (28303) | Target rpm | Generator Hz |
 | --- | --- | --- |
