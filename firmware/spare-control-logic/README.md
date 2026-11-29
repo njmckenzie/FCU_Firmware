@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 426** (IR sliding NEC window for late-join Down)
+- FW **46901 = 427** (bench IR map shipped; Down learn follow-up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -35,7 +35,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 417:** Mode / Up-Down flicker: drop trailing mux blank after Modbus TX (same class as FW 412), keep mux during EEPROM page bytes, and defer EEPROM while the 8 s setpoint preview is up so rapid bumps save once when preview ends.
 
-**FW 418:** IR remote on **PE0 / package pin 36** (display REC1). NEC demod decode via TIM2 µs timing (no Port-E EXTI — PE1 mux would flood it). Power / Mode / Fan / Up / Down match the panel actions. Command bytes are AGENT_CONTEXT §9.3 unknowns (`IR_DEF_*` = `0xFF` unmapped until learned). Learn: write **28505** = 1..5 then press the remote key (saves to EEPROM). Or write **28510–28514** directly.
+**FW 418–427:** IR remote on **PE0 / package pin 36** (display REC1). NEC demod via TIM2; learn/late-join hardened through FW 426. Defaults: Power **188**, Mode **24**, Fan **0**, Up **48**, Down **255**. Learn: **28505** = 1..5 then press, or write **28510–28514**.
 
 **FW 419:** Tougher IR capture after FW418 Power-press → status BAD. Raw half-period dump (**46946–46956**), require a real leader before NEC, keep LEARN armed on soft fails, looser bit windows.
 
@@ -52,6 +52,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 425:** Learn pulse-start search — deep late-join leaves a NEC data bit in pulses[0]/[1]; try start idx 0,2,4,… plus bit shifts; skip clashing cmds.
 
 **FW 426:** Sliding 32-bit window over all captured data bits (prefer full addr+cmd ⊕0xFF; learn also accepts trailing cmd+inv). Fixes Down presses that only recovered Fan's **0**.
+
+**FW 427:** Ship defaults — Power **188**, Mode **24**, Fan **0**, Up **48**, Down **255** (unmapped). Down needs fuller pulse dump / external capture.
 
 ## IR remote Modbus
 
@@ -99,7 +101,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**426**) |
+| **46901** | R | Firmware version (**427**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |

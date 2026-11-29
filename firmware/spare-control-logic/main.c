@@ -37,9 +37,10 @@
    setpoint preview is up so rapid bumps save once when preview ends.
 
    FW 418: IR remote on PE0 / pin 36 (REC1). NEC demod decode (TIM2 µs);
-   Power/Mode/Fan/Up/Down map to the same actions as the panel. Key
-   codes are AGENT_CONTEXT §9.3 unknowns — change the IR_DEF_* defines
-   after a capture, or learn via Modbus 28505 / 28510–28514 (EEPROM).
+   Power/Mode/Fan/Up/Down map to the same actions as the panel.
+
+   FW 427: Ship bench IR_DEF_* — Power 188 / Mode 24 / Fan 0 / Up 48;
+   Down 0xFF until full-burst capture. Override via 28505 / 28510–28514.
 
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
@@ -79,13 +80,14 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       426u   /* 4.26 — IR: sliding NEC window for late-join */
-/* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29). */
+#define FW_VERSION       427u   /* 4.27 — ship bench IR map; Down pending */
+/* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
+   Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
 #define IR_DEF_MODE       24u   /* 0x18 */
 #define IR_DEF_FAN         0u   /* 0x00 */
 #define IR_DEF_UP         48u   /* 0x30 */
-#define IR_DEF_DOWN      0xFFu  /* pending distinct learn */
+#define IR_DEF_DOWN      0xFFu  /* unmapped — learn follow-up */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
