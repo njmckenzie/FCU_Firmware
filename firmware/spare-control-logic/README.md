@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 427** (bench IR map shipped; Down learn follow-up)
+- FW **46901 = 428** (on_off clamped 0/1; bench IR map; Down follow-up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -54,6 +54,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 426:** Sliding 32-bit window over all captured data bits (prefer full addr+cmd ⊕0xFF; learn also accepts trailing cmd+inv). Fixes Down presses that only recovered Fan's **0**.
 
 **FW 427:** Ship defaults — Power **188**, Mode **24**, Fan **0**, Up **48**, Down **255** (unmapped). Down needs fuller pulse dump / external capture.
+
+**FW 428:** `28301` / IR Power / panel Power clamp **on_off** to **0/1** only (never store NEC cmd). Logs of `28301=188` were bus-desync with dual Modbus masters; get/load still sanitize.
 
 ## IR remote Modbus
 
@@ -101,7 +103,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**427**) |
+| **46901** | R | Firmware version (**428**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |

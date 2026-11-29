@@ -42,6 +42,9 @@
    FW 427: Ship bench IR_DEF_* — Power 188 / Mode 24 / Fan 0 / Up 48;
    Down 0xFF until full-burst capture. Override via 28505 / 28510–28514.
 
+   FW 428: Clamp on_off to 0/1 on get/load/IR/panel — Modbus logs showed
+   28301=188 (NEC Power cmd) from bus desync; never store cmd into on_off.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -80,7 +83,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       427u   /* 4.27 — ship bench IR map; Down pending */
+#define FW_VERSION       428u   /* 4.28 — clamp on_off 0/1; never store IR cmd */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -1116,8 +1119,11 @@ static unsigned char settings_unpack(settings_t *s, const unsigned char *b)
         return 0u;
     }
 
-    s->on_off = b[SET_OFF_ON];
+    s->on_off = (b[SET_OFF_ON] != 0u) ? 1u : 0u;
     s->mode = b[SET_OFF_MODE];
+    if (s->mode > 4u) {
+        s->mode = 1u;
+    }
     s->fan = b[SET_OFF_FAN];
     s->sp_hi_f = b[SET_OFF_SP_HI];
     s->sp_lo_f = b[SET_OFF_SP_LO];
@@ -1453,7 +1459,9 @@ static void mb_exception(unsigned char fc, unsigned char code)
 static unsigned int holding_get(unsigned int addr)
 {
     switch (addr) {
-    case 28301u: return (unsigned int)g_set.on_off;
+    case 28301u:
+        /* Only 0/1 — never leak an IR NEC cmd (e.g. Power=188) via Modbus. */
+        return (g_set.on_off != 0u) ? 1u : 0u;
     case 28302u: return (unsigned int)g_set.mode;
     case 28303u: return (unsigned int)g_set.fan;
     case 28306u:
@@ -3593,8 +3601,13 @@ static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat)
     }
 
     if (key == IR_MAP_POWER) {
+        /* Toggle only — never assign NEC cmd (188) into on_off. */
         sp_show_clear();
-        g_set.on_off = (g_set.on_off != 0u) ? 0u : 1u;
+        if (g_set.on_off != 0u) {
+            g_set.on_off = 0u;
+        } else {
+            g_set.on_off = 1u;
+        }
         settings_mark_dirty();
         fan_apply_mode();
         refresh_patterns();
@@ -3909,7 +3922,11 @@ static void buttons_task(void)
         /* Power toggles on/off; Fan steps fixed speeds. */
         if (pw != 0u && prev_pw == 0u) {
             sp_show_clear();
-            g_set.on_off = (g_set.on_off != 0u) ? 0u : 1u;
+            if (g_set.on_off != 0u) {
+                g_set.on_off = 0u;
+            } else {
+                g_set.on_off = 1u;
+            }
             settings_mark_dirty();
             fan_apply_mode();
             refresh_patterns();
