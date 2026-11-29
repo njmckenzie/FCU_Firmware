@@ -85,6 +85,11 @@
    tick_service during ir_wait glitches PE0 mid-leader (false early rise).
    Quiet waits again; do not ir_poll mid-mux; retry capture after short np.
 
+   FW 438: Power press → np=72 (MAX) but BAD/BITS — buffer kept the head of
+   a late-join stream; cmd⊕inv lives in the undumped tail. Keep-tail slide
+   when full (drop oldest 24, keep 48); Modbus dump shows last 48; late-join
+   skips long gaps instead of aborting bit extract; more pstart tries.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -123,7 +128,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       437u   /* 4.37 — quiet IR wait + post-glitch recapture */
+#define FW_VERSION       438u   /* 4.38 — keep-tail IR capture + late-join gaps */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -2055,12 +2060,17 @@ static unsigned int input_get(unsigned int addr)
     case 46971u:
     case 46972u: {
         /* Packed pulse dump: 24 regs × two pulses (100 µs units) = 48.
-           46949 = pulses[0]|[1]<<8 … 46972 = pulses[46]|[47]<<8. */
+           When np>48, show the *last* 48 (cmd⊕inv lives in the tail). */
         unsigned char base;
+        unsigned char off;
         unsigned char p0;
         unsigned char p1;
 
-        base = (unsigned char)((addr - 46949u) * 2u);
+        off = 0u;
+        if (g_ir_npulses > 48u) {
+            off = (unsigned char)(g_ir_npulses - 48u);
+        }
+        base = (unsigned char)((addr - 46949u) * 2u + off);
         p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
         p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
            ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
@@ -3414,7 +3424,7 @@ static unsigned char ir_decode_nec(void)
         best_nbits = 0u;
         bits_got = 0u;
 
-        for (ptry = 0u; ptry < 12u; ptry++) {
+        for (ptry = 0u; ptry < 24u; ptry++) {
             pstart = (late != 0u) ? (unsigned char)(ptry * 2u) : 2u;
             if (late == 0u && ptry != 0u) {
                 break; /* clean frame: only leader-skip start */
@@ -3429,8 +3439,8 @@ static unsigned char ir_decode_nec(void)
                 lo = g_ir_pulses[idx];
                 idx++;
                 if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
-                    if (late != 0u && nbits == 0u) {
-                        /* Skip junk leader remnant; drop matching space. */
+                    if (late != 0u) {
+                        /* Skip junk / phase-slip mark; drop matching space. */
                         if (idx < g_ir_npulses) {
                             idx++;
                         }
@@ -3445,6 +3455,10 @@ static unsigned char ir_decode_nec(void)
                 idx++;
                 /* Midpoint classify — no dead-zone break (FW431). */
                 if (hi > IR_T_BIT1_HI_MAX) {
+                    if (late != 0u) {
+                        /* Frame gap / stretch — keep hunting past it. */
+                        continue;
+                    }
                     break;
                 }
                 bitbuf[nbits] = (hi >= IR_T_BIT_MID) ? 1u : 0u;
@@ -3631,15 +3645,19 @@ retry_capture:
             break;
         }
         dt = (unsigned int)(tim2_cnt() - t0);
-        if (g_ir_npulses < IR_PULSE_MAX) {
-            g_ir_pulses[g_ir_npulses] = dt;
-            g_ir_npulses++;
+        /* Keep-tail: when full, drop oldest 24 half-periods so late-join
+           streams keep the cmd⊕inv end instead of freezing on the head. */
+        if (g_ir_npulses >= IR_PULSE_MAX) {
+            unsigned char si;
+            for (si = 0u; si < 48u; si++) {
+                g_ir_pulses[si] = g_ir_pulses[(unsigned char)(si + 24u)];
+            }
+            g_ir_npulses = 48u;
         }
+        g_ir_pulses[g_ir_npulses] = dt;
+        g_ir_npulses++;
         t0 = tim2_cnt();
         expect = (expect != 0u) ? 0u : 1u;
-        if (g_ir_npulses >= IR_PULSE_MAX) {
-            break;
-        }
     }
 
     /* Short stub = glitch before real NEC — hunt and recapture. */
