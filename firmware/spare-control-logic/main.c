@@ -40,6 +40,10 @@
    Power/Mode/Fan/Up/Down map to the same actions as the panel. Key
    codes are AGENT_CONTEXT §9.3 unknowns — change the IR_DEF_* defines
    after a capture, or learn via Modbus 28505 / 28510–28514 (EEPROM).
+
+   FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
+   leader-low before NEC, keep LEARN status on soft fails, looser bit
+   windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
 */
 
 #include "stm8s105.h"
@@ -49,7 +53,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       418u   /* 4.18 — IR remote PE0 / pin 36 NEC + learn map */
+#define FW_VERSION       419u   /* 4.19 — IR raw pulse dump + tougher NEC capture */
 /* AGENT_CONTEXT §9.3 — NEC command bytes unknown until scoped/learned.
    0xFF = unmapped. Override here after a capture, or learn via 28505. */
 #define IR_DEF_POWER     0xFFu
@@ -226,23 +230,32 @@ static unsigned char g_dht_hi_one[40];
 #define IR_MAP_FAN    2u
 #define IR_MAP_UP     3u
 #define IR_MAP_DOWN   4u
-/* TIM2 ticks @ HSE/16 ≈ 1.45 µs. Windows tolerate ±30 %. */
-#define IR_T_LEAD_LO_MIN  4500u  /* ~6.5 ms */
-#define IR_T_LEAD_LO_MAX  8000u  /* ~11.6 ms */
-#define IR_T_LEAD_HI_MIN  2000u  /* ~2.9 ms (full frame ~4.5 ms) */
-#define IR_T_LEAD_HI_MAX  4000u  /* ~5.8 ms */
-#define IR_T_LEAD_RPT_MAX 2000u  /* repeat space ~2.25 ms */
-#define IR_T_BIT_LO_MIN    200u  /* ~290 µs mark */
-#define IR_T_BIT_LO_MAX    700u  /* ~1.0 ms */
-#define IR_T_BIT0_HI_MAX   700u  /* 0-bit space ~560 µs */
-#define IR_T_BIT1_HI_MIN   700u  /* 1-bit space ~1.69 ms */
-#define IR_T_BIT1_HI_MAX  1800u
-#define IR_T_GAP_IDLE     7000u  /* ~10 ms idle → abort/end */
+/* TIM2 ticks @ HSE/16 ≈ 1.45 µs. Windows tolerate ±35 %. */
+#define IR_T_LEAD_LO_MIN  3500u  /* ~5.1 ms — accept late join to 9 ms mark */
+#define IR_T_LEAD_LO_MAX  9000u  /* ~13 ms */
+#define IR_T_LEAD_HI_MIN  1800u  /* ~2.6 ms (full ~4.5 ms) */
+#define IR_T_LEAD_HI_MAX  4500u  /* ~6.5 ms */
+#define IR_T_LEAD_RPT_MAX 2200u  /* repeat space ~2.25 ms */
+#define IR_T_BIT_LO_MIN    150u  /* ~220 µs mark */
+#define IR_T_BIT_LO_MAX    900u  /* ~1.3 ms */
+#define IR_T_BIT0_HI_MAX   850u  /* 0-bit space ~560 µs */
+#define IR_T_BIT1_HI_MIN   950u  /* 1-bit space ~1.69 ms */
+#define IR_T_BIT1_HI_MAX  2200u
+#define IR_T_GAP_IDLE    10000u  /* ~14.5 ms idle → end of burst */
+#define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
+#define IR_PULSE_MAX        72u  /* half-periods: NEC needs ~66–68 */
 #define IR_STS_IDLE        0u
 #define IR_STS_OK          1u
 #define IR_STS_BAD         2u
 #define IR_STS_REPEAT      3u
 #define IR_STS_LEARN       4u
+/* Fail reasons → 46946 hi (soft fails keep LEARN if armed). */
+#define IR_FAIL_NONE       0u
+#define IR_FAIL_SHORT      1u  /* ignored short mark (not a leader) */
+#define IR_FAIL_LEAD_HI    2u
+#define IR_FAIL_BITS       3u
+#define IR_FAIL_CHECK      4u
+#define IR_FAIL_TIMEOUT    5u
 
 static unsigned char g_ir_prev_pe0;
 static unsigned char g_ir_busy;          /* 1 while capturing (skip re-entry) */
@@ -253,6 +266,11 @@ static unsigned char g_ir_status;        /* → 46941 hi */
 static unsigned int  g_ir_frames;        /* → 46942 */
 static unsigned char g_ir_last_key;      /* IR_MAP_* or 0xFF */
 static unsigned char g_ir_have_last;     /* 1 = last_cmd valid for repeat */
+static unsigned int  g_ir_pulses[IR_PULSE_MAX]; /* TIM2 ticks, lo/hi/lo/hi… */
+static unsigned char g_ir_npulses;
+static unsigned char g_ir_fail;          /* IR_FAIL_* */
+static unsigned int  g_ir_dbg_a;         /* last leader-lo ticks */
+static unsigned int  g_ir_dbg_b;         /* last leader-hi ticks */
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -322,6 +340,7 @@ static void bump_active_setpoint(int dir);
 static void ir_init(void);
 static void ir_poll(void);
 static unsigned char ir_pe0(void);
+static unsigned char ir_pulse_u100(unsigned int ticks);
 static unsigned char dht_ok_for_dehum(void);
 static void dbg_uart_idle_high(void);
 static void dbg_trace_control(void);
@@ -1459,7 +1478,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28514u: return (unsigned int)g_set.ir_down;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46945u) {
+        if (addr >= 46801u && addr <= 46956u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28514u) {
@@ -1911,10 +1930,38 @@ static unsigned int input_get(unsigned int addr)
              | ((unsigned int)g_ir_learn << 8);
     case 46945u:
         return (unsigned int)g_ir_last_key; /* IR_MAP_* or 0xFF */
+    case 46946u:
+        /* Lo = pulse count; hi = last fail reason (IR_FAIL_*). */
+        return (unsigned int)g_ir_npulses
+             | ((unsigned int)g_ir_fail << 8);
+    case 46947u:
+        return reg_u16(g_ir_dbg_a); /* leader-low ticks */
+    case 46948u:
+        return reg_u16(g_ir_dbg_b); /* leader-high ticks */
+    case 46949u:
+    case 46950u:
+    case 46951u:
+    case 46952u:
+    case 46953u:
+    case 46954u:
+    case 46955u:
+    case 46956u: {
+        /* Packed pulse dump: eight regs × two pulses (100 µs units).
+           46949 = pulses[0]|[1]<<8 … 46956 = pulses[14]|[15]<<8. */
+        unsigned char base;
+        unsigned char p0;
+        unsigned char p1;
+
+        base = (unsigned char)((addr - 46949u) * 2u);
+        p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
+        p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
+           ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
+        return (unsigned int)p0 | ((unsigned int)p1 << 8);
+    }
     default:
-        /* Contiguous poll window: holes in 46801–46945 are 0 stubs so a
+        /* Contiguous poll window: holes in 46801–46956 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46945u) {
+        if (addr >= 46801u && addr <= 46956u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -3109,131 +3156,149 @@ static void ir_init(void)
     g_ir_frames = 0u;
     g_ir_last_key = 0xFFu;
     g_ir_have_last = 0u;
+    g_ir_npulses = 0u;
+    g_ir_fail = IR_FAIL_NONE;
+    g_ir_dbg_a = 0u;
+    g_ir_dbg_b = 0u;
 }
 
-/* Wait until PE0 == level or TIM2 timeout. Returns 1 on success. */
+/* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
+   tick_service sparingly so bit timing stays tight. */
 static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
     unsigned int now;
+    unsigned int spins;
 
     t0 = tim2_cnt();
+    spins = 0u;
     while (ir_pe0() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
         }
-        tick_service();
+        spins++;
+        if ((spins & 0x3Fu) == 0u) {
+            tick_service();
+        }
     }
     return 1u;
 }
 
 static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat);
 
-/* Blocking NEC capture once the leader mark (PE0 low) has begun.
-   IRQs stay on so Modbus RX is not starved for the ~70 ms frame. */
-static void ir_capture(void)
+static void ir_fail(unsigned char reason)
 {
-    unsigned int t0;
-    unsigned int dt;
+    g_ir_fail = reason;
+    /* Soft fails while learning stay armed so Nate can press again. */
+    if (g_ir_learn != 0u && reason != IR_FAIL_CHECK) {
+        g_ir_status = IR_STS_LEARN;
+    } else {
+        g_ir_status = IR_STS_BAD;
+    }
+}
+
+/* Scale TIM2 ticks to ~100 µs units for Modbus dump (saturate at 255). */
+static unsigned char ir_pulse_u100(unsigned int ticks)
+{
+    unsigned int v;
+
+    v = ticks / IR_T_SCALE_100US;
+    if (v > 255u) {
+        v = 255u;
+    }
+    return (unsigned char)v;
+}
+
+/* Decode NEC from g_ir_pulses[] (index 0 = leader low). Returns 1 on OK. */
+static unsigned char ir_decode_nec(void)
+{
+    unsigned int lo;
+    unsigned int hi;
     unsigned long raw;
     unsigned char bit;
+    unsigned char idx;
     unsigned char addr;
     unsigned char addr_inv;
     unsigned char cmd;
     unsigned char cmd_inv;
-    unsigned char ok;
 
-    g_ir_busy = 1u;
-    raw = 0ul;
-    ok = 0u;
-
-    /* Measure remaining leader-low (we may have joined mid-mark). */
-    t0 = tim2_cnt();
-    if (ir_wait_level(1u, IR_T_LEAD_LO_MAX) == 0u) {
-        g_ir_status = IR_STS_BAD;
-        g_ir_busy = 0u;
-        g_ir_prev_pe0 = ir_pe0();
-        return;
+    if (g_ir_npulses < 3u) {
+        ir_fail(IR_FAIL_BITS);
+        return 0u;
     }
-    dt = (unsigned int)(tim2_cnt() - t0);
-    /* Full leader low is ~9 ms; if we joined late, dt is shorter — still
-       accept if the following space looks like a leader or repeat. */
-    (void)dt;
 
-    t0 = tim2_cnt();
-    if (ir_wait_level(0u, IR_T_LEAD_HI_MAX) == 0u) {
-        /* Space ended by going idle high too long, or never fell. */
-        g_ir_status = IR_STS_BAD;
-        g_ir_busy = 0u;
-        g_ir_prev_pe0 = ir_pe0();
-        return;
-    }
-    dt = (unsigned int)(tim2_cnt() - t0);
+    lo = g_ir_pulses[0];
+    hi = g_ir_pulses[1];
+    g_ir_dbg_a = lo;
+    g_ir_dbg_b = hi;
 
-    if (dt <= IR_T_LEAD_RPT_MAX) {
-        /* NEC repeat: 9 ms low + ~2.25 ms high. */
+    /* Repeat: long low + ~2.25 ms high (only if we already have a cmd). */
+    if (lo >= IR_T_LEAD_LO_MIN && hi <= IR_T_LEAD_RPT_MAX) {
         if (g_ir_have_last != 0u) {
             g_ir_status = IR_STS_REPEAT;
+            g_ir_fail = IR_FAIL_NONE;
             if (g_ir_frames < 65535u) {
                 g_ir_frames++;
             }
             ir_apply_cmd(g_ir_last_cmd, 1u);
-        } else {
-            g_ir_status = IR_STS_BAD;
+            return 1u;
         }
-        /* Consume stop mark briefly. */
-        (void)ir_wait_level(1u, IR_T_BIT_LO_MAX);
-        g_ir_busy = 0u;
-        g_ir_prev_pe0 = ir_pe0();
-        return;
+        ir_fail(IR_FAIL_SHORT);
+        return 0u;
     }
 
-    if (dt < IR_T_LEAD_HI_MIN || dt > IR_T_LEAD_HI_MAX) {
-        g_ir_status = IR_STS_BAD;
-        g_ir_busy = 0u;
-        g_ir_prev_pe0 = ir_pe0();
-        return;
+    if (lo < IR_T_LEAD_LO_MIN) {
+        /* Late join or data-bit — only continue if space looks like leader. */
+        if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
+            ir_fail(IR_FAIL_SHORT);
+            return 0u;
+        }
+    } else if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
+        ir_fail(IR_FAIL_LEAD_HI);
+        return 0u;
     }
 
-    /* 32 data bits, LSB first. Each: mark low ~560 µs, space high 560/1690. */
+    /* Leader + 32×(mark+space) ≈ 66 half-periods; stop may omit last space. */
+    if (g_ir_npulses < 50u) {
+        ir_fail(IR_FAIL_BITS);
+        return 0u;
+    }
+
+    raw = 0ul;
+    idx = 2u; /* first data mark */
     for (bit = 0u; bit < 32u; bit++) {
-        t0 = tim2_cnt();
-        if (ir_wait_level(1u, IR_T_BIT_LO_MAX) == 0u) {
-            break;
-        }
-        dt = (unsigned int)(tim2_cnt() - t0);
-        if (dt < IR_T_BIT_LO_MIN) {
-            break;
-        }
-
-        t0 = tim2_cnt();
-        if (ir_wait_level(0u, IR_T_BIT1_HI_MAX) == 0u) {
-            /* Final stop bit leaves line high — treat as end if we have 32. */
-            if (bit == 31u) {
-                dt = (unsigned int)(tim2_cnt() - t0);
-                if (dt >= IR_T_BIT1_HI_MIN) {
-                    raw |= (1ul << bit);
+        if ((unsigned char)(idx + 1u) > g_ir_npulses) {
+            /* Last bit space omitted (idle) — treat as 0 if mark was OK. */
+            if (bit == 31u && idx < g_ir_npulses) {
+                lo = g_ir_pulses[idx];
+                if (lo >= IR_T_BIT_LO_MIN && lo <= IR_T_BIT_LO_MAX) {
+                    /* space missing → bit 0 */
+                    break;
                 }
-                bit = 32u;
-                ok = 1u;
             }
+            ir_fail(IR_FAIL_BITS);
+            return 0u;
+        }
+        lo = g_ir_pulses[idx];
+        idx++;
+        if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
+            ir_fail(IR_FAIL_BITS);
+            return 0u;
+        }
+        if (idx >= g_ir_npulses) {
+            /* No space — bit 0 */
             break;
         }
-        dt = (unsigned int)(tim2_cnt() - t0);
-        if (dt >= IR_T_BIT1_HI_MIN) {
+        hi = g_ir_pulses[idx];
+        idx++;
+        if (hi >= IR_T_BIT1_HI_MIN && hi <= IR_T_BIT1_HI_MAX) {
             raw |= (1ul << bit);
-        } else if (dt > IR_T_BIT0_HI_MAX) {
-            break; /* ambiguous */
+        } else if (hi > IR_T_BIT0_HI_MAX && hi < IR_T_BIT1_HI_MIN) {
+            ir_fail(IR_FAIL_BITS);
+            return 0u;
         }
         /* else bit 0 */
-    }
-
-    if (bit < 32u) {
-        g_ir_status = IR_STS_BAD;
-        g_ir_busy = 0u;
-        g_ir_prev_pe0 = ir_pe0();
-        return;
     }
 
     addr = (unsigned char)(raw & 0xFFul);
@@ -3247,25 +3312,66 @@ static void ir_capture(void)
         g_ir_frames++;
     }
 
-    /* Accept if command inverse matches; address inverse is preferred but
-       some OEM remotes skip it (extended NEC). */
-    if ((unsigned char)(cmd ^ cmd_inv) == 0xFFu
-        && ((unsigned char)(addr ^ addr_inv) == 0xFFu
-            || addr_inv == 0xFFu || addr == addr_inv)) {
+    /* Prefer cmd ⊕ ~cmd; also accept if addr looks extended. */
+    if ((unsigned char)(cmd ^ cmd_inv) == 0xFFu) {
         g_ir_status = IR_STS_OK;
+        g_ir_fail = IR_FAIL_NONE;
         g_ir_have_last = 1u;
         ir_apply_cmd(cmd, 0u);
-        (void)ok;
-    } else if ((unsigned char)(cmd ^ cmd_inv) == 0xFFu) {
-        /* Command check OK — still dispatch (addr layout variants). */
-        g_ir_status = IR_STS_OK;
-        g_ir_have_last = 1u;
-        ir_apply_cmd(cmd, 0u);
-    } else {
-        g_ir_status = IR_STS_BAD;
+        return 1u;
     }
 
-    (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+    /* Non-NEC / check fail: still publish raw cmd for diagnosis. */
+    ir_fail(IR_FAIL_CHECK);
+    return 0u;
+}
+
+/* Blocking capture once PE0 has fallen (mark started). Collect raw
+   half-periods, then decode. IRQs stay on for Modbus RX. */
+static void ir_capture(void)
+{
+    unsigned int t0;
+    unsigned int dt;
+    unsigned char lvl;
+    unsigned char expect;
+
+    g_ir_busy = 1u;
+    g_ir_npulses = 0u;
+    g_ir_fail = IR_FAIL_NONE;
+
+    /* Pulse 0: remaining mark-low already in progress. */
+    expect = 1u; /* waiting for high */
+    t0 = tim2_cnt();
+    for (;;) {
+        if (ir_wait_level(expect, IR_T_GAP_IDLE) == 0u) {
+            /* Idle timeout: end of burst (or never saw edge). */
+            if (g_ir_npulses == 0u) {
+                ir_fail(IR_FAIL_TIMEOUT);
+                g_ir_busy = 0u;
+                g_ir_prev_pe0 = ir_pe0();
+                return;
+            }
+            break;
+        }
+        dt = (unsigned int)(tim2_cnt() - t0);
+        if (g_ir_npulses < IR_PULSE_MAX) {
+            g_ir_pulses[g_ir_npulses] = dt;
+            g_ir_npulses++;
+        }
+        t0 = tim2_cnt();
+        expect = (expect != 0u) ? 0u : 1u;
+        if (g_ir_npulses >= IR_PULSE_MAX) {
+            break;
+        }
+    }
+
+    (void)ir_decode_nec();
+
+    /* Drain to idle high. */
+    lvl = ir_pe0();
+    if (lvl == 0u) {
+        (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+    }
     g_ir_busy = 0u;
     g_ir_prev_pe0 = ir_pe0();
 }
