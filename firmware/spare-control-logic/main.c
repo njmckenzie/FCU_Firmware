@@ -76,6 +76,11 @@
    non-leader false start, stay in capture and wait ~150 ms (chunked)
    for the next falling edge, then retry (optical AGC before real NEC).
 
+   FW 436: Restore learn-era capture path that got np=55 Power bursts:
+   simple falling→capture (no qualify), GAP_IDLE collect (no second-edge
+   abandon), tick_service in ir_wait_level, PE0 no internal pull-up.
+   Keep runtime late-join decode + 46973 stub.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -114,7 +119,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       435u   /* 4.35 — post-AGC recapture after false-start abandon */
+#define FW_VERSION       436u   /* 4.36 — restore learn-era IR capture (np=55 path) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3241,9 +3246,9 @@ static unsigned char ir_pe0(void)
 
 static void ir_init(void)
 {
-    /* Input + internal pull-up (plus board pull-up). No Port-E EXTI (PE1 mux). */
+    /* Input; board pull-up keeps idle high (learn-era). No Port-E EXTI. */
     BIT_CLR(PE_DDR, 1u << 0);
-    BIT_SET(PE_CR1, 1u << 0); /* FW433: harden against PE1 RMW coupling */
+    BIT_CLR(PE_CR1, 1u << 0); /* FW436: match np=55 learn path (no int. pull-up) */
     BIT_CLR(PE_CR2, 1u << 0);
     g_ir_prev_pe0 = ir_pe0();
     g_ir_busy = 0u;
@@ -3262,18 +3267,24 @@ static void ir_init(void)
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
-   No mux/tick_service here — FW431: service during bit waits stretched
-   pulse widths (Mode late-join → bad bits / flicker). UART RX IRQ stays on. */
+   FW436: restore learn-era tick_service (FW427 np=55 path). Quiet-mux
+   (FW431) coincided with later np=1 Fan aborts — prefer working capture. */
 static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
     unsigned int now;
+    unsigned int spins;
 
     t0 = tim2_cnt();
+    spins = 0u;
     while (ir_pe0() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
+        }
+        spins++;
+        if ((spins & 0x3Fu) == 0u) {
+            tick_service();
         }
     }
     return 1u;
@@ -3568,89 +3579,38 @@ static unsigned char ir_decode_nec(void)
 
 /* Blocking capture once PE0 has fallen (mark started). Collect raw
    half-periods, then decode. IRQs stay on for Modbus RX.
-   FW432: AGC/glitch often yields np=1 then GAP_IDLE; wait for the real
-   NEC falling edge and recapture (Fan press was aborting here).
-   FW434: non-leader first mark waits only ~2.6 ms for second edge.
-   FW435: do not early-return on that false start — hunt ~150–200 ms for
-   the real leader (optical AGC/preamble) and recapture. */
-static void ir_note_false_start(void)
-{
-    if (g_ir_false_starts < 65535u) {
-        g_ir_false_starts++;
-    }
-    g_ir_fail = IR_FAIL_SHORT;
-    g_ir_status = IR_STS_IDLE;
-}
-
-/* Wait for PE0 falling edge up to IR_RETRY_CHUNKS × IR_T_RETRY_CHUNK. */
-static unsigned char ir_wait_fall_agc(void)
-{
-    unsigned char n;
-
-    if (ir_pe0() == 0u) {
-        (void)ir_wait_level(1u, IR_T_GAP_IDLE);
-    }
-    for (n = 0u; n < IR_RETRY_CHUNKS; n++) {
-        if (ir_wait_level(0u, IR_T_RETRY_CHUNK) != 0u) {
-            return 1u;
-        }
-    }
-    return 0u;
-}
-
+   FW436: restore FW427 learn-era loop (GAP_IDLE only) — that path got
+   np=55 Power bursts. Qualify/abandon/hunt (433–435) never restored
+   a second edge on Fan. */
 static void ir_capture(void)
 {
     unsigned int t0;
     unsigned int dt;
-    unsigned int edge_to;
     unsigned char lvl;
     unsigned char expect;
-    unsigned char tries;
-    unsigned char want_retry;
 
     g_ir_busy = 1u;
-    tries = 0u;
-
-retry_capture:
     g_ir_npulses = 0u;
     g_ir_fail = IR_FAIL_NONE;
-    want_retry = 0u;
 
     /* Pulse 0: remaining mark-low already in progress. */
     expect = 1u; /* waiting for high */
     t0 = tim2_cnt();
     for (;;) {
-        /* After a non-leader first mark, demand the next edge quickly. */
-        edge_to = IR_T_GAP_IDLE;
-        if (g_ir_npulses == 1u && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
-            edge_to = IR_T_SECOND_EDGE;
-        }
-        if (ir_wait_level(expect, edge_to) == 0u) {
+        if (ir_wait_level(expect, IR_T_GAP_IDLE) == 0u) {
+            /* Idle timeout: end of burst (or never saw edge). */
             if (g_ir_npulses == 0u) {
                 ir_fail(IR_FAIL_TIMEOUT);
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
                 return;
             }
-            /* np=1 and no second edge within ~2.6 ms → AGC/preamble. */
-            if (g_ir_npulses == 1u && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
-                ir_note_false_start();
-                want_retry = 1u;
-                break;
-            }
-            /* Real burst end (or leader with trailing idle). */
             break;
         }
         dt = (unsigned int)(tim2_cnt() - t0);
         if (g_ir_npulses < IR_PULSE_MAX) {
             g_ir_pulses[g_ir_npulses] = dt;
             g_ir_npulses++;
-        }
-        /* First rising edge after a tiny mark = PE0 noise. */
-        if (g_ir_npulses == 1u && dt < IR_T_GLITCH_MAX) {
-            ir_note_false_start();
-            want_retry = 1u;
-            break;
         }
         t0 = tim2_cnt();
         expect = (expect != 0u) ? 0u : 1u;
@@ -3659,24 +3619,10 @@ retry_capture:
         }
     }
 
-    /* Short / abandoned burst → hunt for the real NEC leader (FW435). */
-    if ((want_retry != 0u || g_ir_npulses < IR_NPULSES_MIN)
-        && tries < IR_RETRY_MAX) {
-        tries++;
-        if (ir_wait_fall_agc() != 0u) {
-            goto retry_capture;
+    if (g_ir_npulses < 3u) {
+        if (g_ir_false_starts < 65535u) {
+            g_ir_false_starts++;
         }
-        if (want_retry != 0u || g_ir_npulses < 3u) {
-            /* Gave up — stay IDLE, already counted. */
-            g_ir_busy = 0u;
-            g_ir_prev_pe0 = ir_pe0();
-            return;
-        }
-        /* Partial late-join fragment — decode what we have. */
-    } else if (want_retry != 0u) {
-        g_ir_busy = 0u;
-        g_ir_prev_pe0 = ir_pe0();
-        return;
     }
 
     (void)ir_decode_nec();
@@ -3831,28 +3777,14 @@ static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat)
 static void ir_poll(void)
 {
     unsigned char lvl;
-    unsigned int t0;
 
     if (g_ir_busy != 0u) {
         return;
     }
     lvl = ir_pe0();
-    /* Falling edge (idle high → mark low). Qualify: still low after ~500 µs
-       so PE1 mux RMW glitches do not start a dead np=1 capture. */
+    /* Falling edge (idle high → mark low) starts a capture — learn-era. */
     if (g_ir_prev_pe0 != 0u && lvl == 0u) {
-        t0 = tim2_cnt();
-        while ((unsigned int)(tim2_cnt() - t0) < IR_T_START_QUAL) {
-            if (ir_pe0() != 0u) {
-                /* Glitch — bounced high before qualify window. */
-                g_ir_prev_pe0 = 1u;
-                return;
-            }
-        }
-        if (ir_pe0() == 0u) {
-            ir_capture();
-            return;
-        }
-        g_ir_prev_pe0 = ir_pe0();
+        ir_capture();
         return;
     }
     g_ir_prev_pe0 = lvl;
