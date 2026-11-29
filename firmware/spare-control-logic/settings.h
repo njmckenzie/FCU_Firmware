@@ -46,6 +46,7 @@
 #define SET_OFF_IR_DOWN    28u
 #define SET_OFF_IR_MAGIC   29u
 #define SET_IR_MAGIC       0xC1u  /* present → IR map bytes are valid */
+#define SET_IR_LOCK_BIT    0x02u  /* bit1 of byte 29: IR remote lockout */
 #define SET_OFF_SUM_LO     30u
 #define SET_OFF_SUM_HI     31u
 #define SETTINGS_SUM_LEN   30u  /* bytes before checksum */
@@ -78,6 +79,7 @@ typedef struct {
     unsigned char ir_up;
     unsigned char ir_down;
     unsigned char ir_map_ok; /* 1 = EEPROM magic matched / learned */
+    unsigned char ir_lockout; /* 1 = ignore IR apply; panel always works */
 } settings_t;
 
 /* EEPROM driver errors (46918). */

@@ -111,6 +111,10 @@
    FW 444: Apply only Gree fields that changed vs last frame. First frame
    adopts Power/Mode/Fan once (no SP bump); later Up/Down stay ±1 °F.
 
+   FW 445: Design lock — first IR frame is baseline-only (no Power/Mode/Fan
+   adopt; EEPROM state stays). Relative ±1 °F Up/Down. EEPROM/menu/Modbus
+   IR remote lockout (param 15 / 28322); panel never locked.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -149,7 +153,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       444u   /* 4.44 — Gree delta-only apply + first adopt */
+#define FW_VERSION       445u   /* 4.45 — baseline-only first IR + remote lock */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -226,7 +230,7 @@ static unsigned char g_pending_addr;  /* apply after reply if != 0 */
 static unsigned char g_addr_pending;
 
 static unsigned char g_ui;
-static unsigned char g_menu_param;    /* 1..22 */
+static unsigned char g_menu_param;    /* 1..22 (+15 IR lock) */
 static unsigned char g_menu_value;
 static unsigned int  g_menu_idle_ms;
 static unsigned int  g_m_hold_ms;
@@ -461,9 +465,9 @@ static void dbg_trace_control(void);
 
 /* Editable panel params (numbers shown on digits). */
 static const unsigned char MENU_PARAMS[] = {
-    1u, 2u, 3u, 4u, 7u, 8u, 9u, 10u, 12u, 14u, 21u, 22u
+    1u, 2u, 3u, 4u, 7u, 8u, 9u, 10u, 12u, 14u, 15u, 21u, 22u
 };
-#define MENU_PARAM_COUNT 12u
+#define MENU_PARAM_COUNT 13u
 
 /* ---- timing ---- */
 
@@ -1177,7 +1181,9 @@ static void settings_pack(unsigned char *b, const settings_t *s)
     b[SET_OFF_IR_FAN] = s->ir_fan;
     b[SET_OFF_IR_UP] = s->ir_up;
     b[SET_OFF_IR_DOWN] = s->ir_down;
-    b[SET_OFF_IR_MAGIC] = (s->ir_map_ok != 0u) ? SET_IR_MAGIC : 0u;
+    b[SET_OFF_IR_MAGIC] = (unsigned char)(
+        ((s->ir_map_ok != 0u) ? SET_IR_MAGIC : 0u)
+        | ((s->ir_lockout != 0u) ? SET_IR_LOCK_BIT : 0u));
     sum = blob_checksum(b);
     b[SET_OFF_SUM_LO] = (unsigned char)(sum & 0xFFu);
     b[SET_OFF_SUM_HI] = (unsigned char)(sum >> 8);
@@ -1229,8 +1235,9 @@ static unsigned char settings_unpack(settings_t *s, const unsigned char *b)
     s->custom_rpm = (unsigned int)b[SET_OFF_CUSTOM_LO]
                   | ((unsigned int)b[SET_OFF_CUSTOM_HI] << 8);
     s->mb_temp_f = b[SET_OFF_MB_TEMP_F];
-    /* IR map lives in formerly-reserved bytes; older blobs have 0s there. */
-    if (b[SET_OFF_IR_MAGIC] == SET_IR_MAGIC) {
+    /* IR map + lockout share byte 29; older blobs have 0s there. */
+    s->ir_lockout = ((b[SET_OFF_IR_MAGIC] & SET_IR_LOCK_BIT) != 0u) ? 1u : 0u;
+    if ((b[SET_OFF_IR_MAGIC] & SET_IR_MAGIC) == SET_IR_MAGIC) {
         s->ir_power = b[SET_OFF_IR_POWER];
         s->ir_mode = b[SET_OFF_IR_MODE];
         s->ir_fan = b[SET_OFF_IR_FAN];
@@ -1275,6 +1282,7 @@ static void settings_defaults(settings_t *s)
     s->ir_up = IR_DEF_UP;
     s->ir_down = IR_DEF_DOWN;
     s->ir_map_ok = 0u;
+    s->ir_lockout = 0u; /* remote enabled; panel never locked */
 }
 
 static void settings_save(void);
@@ -1349,6 +1357,7 @@ static unsigned char menu_value_for_param(unsigned char p)
     case 10u: return g_set.valve_fitted;
     case 12u: return g_set.units_f;
     case 14u: return g_set.mb_addr;
+    case 15u: return g_set.ir_lockout; /* 0 remote OK, 1 remote locked */
     case 21u: return g_set.room_src;
     case 22u: return g_set.humid_tgt;
     default: return 0u;
@@ -1388,6 +1397,7 @@ static void menu_apply_value(unsigned char p, unsigned char v)
             g_set.mb_addr = v;
         }
         break;
+    case 15u: g_set.ir_lockout = (v != 0u) ? 1u : 0u; break;
     case 21u: g_set.room_src = (v != 0u) ? 1u : 0u; break;
     case 22u:
         if (v > 99u) {
@@ -1565,6 +1575,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28319u: return (unsigned int)g_set.units_f;
     case 28320u: return 1u;
     case 28321u: return (unsigned int)g_set.mb_addr;
+    case 28322u: return (unsigned int)g_set.ir_lockout; /* param 15 */
     case 28328u: return (unsigned int)g_set.room_src;
     case 28329u: return (unsigned int)g_set.humid_tgt;
     case 28401u: return g_kp_x100;
@@ -1599,7 +1610,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28514u: return (unsigned int)g_set.ir_down;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46973u) {
+        if (addr >= 46801u && addr <= 46977u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28514u) {
@@ -1742,6 +1753,16 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         /* Apply after the reply has been sent. */
         g_pending_addr = (unsigned char)val;
         g_addr_pending = 1u;
+        break;
+    case 28322u:
+        /* Param 15: IR remote lockout (0=apply OK, 1=ignore IR). Panel OK. */
+        if (val > 1u) {
+            return 3u;
+        }
+        if (g_set.ir_lockout != (unsigned char)val) {
+            g_set.ir_lockout = (unsigned char)val;
+            changed = 1u;
+        }
         break;
     case 28329u:
         if (val > 99u) {
@@ -3410,8 +3431,9 @@ static unsigned char ir_gree_fan_fc(unsigned char gfan)
     return CTRL_FAN_AUTO;
 }
 
-/* Apply Gree state: first frame adopts Power/Mode/Fan once (no SP);
-   later frames apply only fields that changed vs last; Up/Down ±1 °F. */
+/* Apply Gree state: first frame = baseline only (keep EEPROM state);
+   later frames apply only fields that changed vs last; Up/Down ±1 °F.
+   ir_lockout ignores apply but still refreshes baseline. Panel never locked. */
 static void ir_apply_gree(const unsigned char *st)
 {
     unsigned char gmode;
@@ -3460,38 +3482,22 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* ---- First frame: adopt Power/Mode/Fan once; remember temp; no SP. */
+    /* ---- First frame / cold start: delta baseline only — no state write. */
     if (g_ir_gree_have_prev == 0u) {
-        key = 0xFFu;
-        if (g_set.on_off != power) {
-            g_set.on_off = power;
-            settings_mark_dirty();
-            fan_apply_mode();
-            key = IR_MAP_POWER;
-        }
-        if (mode != 0xFFu && g_set.mode != mode) {
-            if (!(mode == CTRL_MODE_DEHUM && dht_ok_for_dehum() == 0u)) {
-                g_set.mode = mode;
-                settings_mark_dirty();
-                if (key == 0xFFu) {
-                    key = IR_MAP_MODE;
-                }
-            }
-        }
-        if (g_set.fan != fan) {
-            g_set.fan = fan;
-            settings_mark_dirty();
-            fan_apply_mode();
-            if (key == 0xFFu) {
-                key = IR_MAP_FAN;
-            }
-        }
-        g_ir_last_key = key;
-        refresh_patterns();
+        g_ir_last_key = 0xFFu;
         for (i = 0u; i < 8u; i++) {
             g_ir_gree_prev[i] = st[i];
         }
         g_ir_gree_have_prev = 1u;
+        return;
+    }
+
+    /* Remote lockout: keep baseline fresh; do not change unit state. */
+    if (g_set.ir_lockout != 0u) {
+        g_ir_last_key = 0xFFu;
+        for (i = 0u; i < 8u; i++) {
+            g_ir_gree_prev[i] = st[i];
+        }
         return;
     }
 

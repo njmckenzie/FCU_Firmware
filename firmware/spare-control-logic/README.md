@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 444** (Gree delta-only apply; IR ±1 °F; **46974–46977**)
+- FW **46901 = 445** (baseline-only first IR; ±1 °F; remote lock **28322** / menu **15**)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -89,10 +89,13 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 444:** Apply only Gree fields that **changed vs last frame**. First frame **adopts** Power/Mode/Fan once (no SP bump); later Up/Down stay ±1 °F.
 
+**FW 445:** Design lock — first IR frame is **baseline only** (no Power/Mode/Fan adopt; keep EEPROM state). Later frames still delta-only with **±1 °F** Up/Down. **IR remote lockout** (not panel): menu **param 15**, Modbus **28322** (0=remote OK, 1=ignore IR apply); EEPROM bit in settings byte 29; panel buttons always work.
+
 ## IR remote Modbus
 
 | Reg | R/W | Meaning |
 |-----|-----|---------|
+| **28322** | R/W | IR remote lockout (param **15**): 0=apply OK, 1=ignore IR; panel never locked |
 | **46940** | R | Last NEC address (lo) + inv (hi) |
 | **46941** | R | Lo = last command; hi = status (0 idle, 1 ok, 2 bad, 3 repeat, 4 learn-armed) |
 | **46942** | R | IR frame count |
