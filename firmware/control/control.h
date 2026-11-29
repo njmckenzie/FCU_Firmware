@@ -67,7 +67,8 @@ extern "C" {
 #define CTRL_FW_OFF_E0         5u  /* tach fault — firmware may OR this */
 #define CTRL_FW_RUN_FIXED      6u  /* fixed Fan button / custom rpm */
 #define CTRL_FW_RUN_PI         7u  /* auto PI */
-#define CTRL_FW_RUN_COOL_MIN   8u  /* cool + valve closed → min rpm */
+#define CTRL_FW_OFF_SP         8u  /* cool/heat: no SP demand (was RUN_COOL_MIN) */
+#define CTRL_FW_RUN_COOL_MIN   8u  /* deprecated alias — same as CTRL_FW_OFF_SP */
 #define CTRL_FW_RUN_MIN_HOLD   9u  /* min-run hold */
 #define CTRL_FW_RUN_HUNT      10u  /* auto PI, hunting / saturated */
 #define CTRL_FW_OFF_DEW       11u  /* dehum: coil above dew-point gate */
@@ -161,6 +162,7 @@ typedef struct {
     signed char   prev_err_sign;    /* for hunt detection */
     unsigned char err_flip_count;
     unsigned char dew_ok;           /* 1 = coil cold enough vs dew (hysteresis) */
+    unsigned char fan_sp_want;      /* cool/heat: SP-demand latch (open/close hyst) */
 } ctrl_state_t;
 
 /* Fill ctrl_in_t with production starting points from the spec. */

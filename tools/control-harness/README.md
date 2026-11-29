@@ -17,6 +17,7 @@ Exit code 0 = all unit tests passed. CSVs land in `build/scenarios/`.
 Unit tests (fast):
 
 - Cooling / heating valve thresholds, min on/off, freeze guard, coil fault
+- Cool/Heat fan stops when SP achieved (no Cool valve-closed→min); fixed speeds follow SP demand
 - Override vs freeze; fan-only; why-codes
 - **DHT22 decode** (checksum, sign-magnitude temp, bits→bytes)
 - **Dew point** (~1 °F of Magnus reference)

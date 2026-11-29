@@ -73,14 +73,19 @@ static void test_cool_open_close(void)
     in.coil_tf = 450;
     tick_n(&st, &in, 2u);
     expect_eq_c("cool@SP valve", st.valve_on, 0u);
+    expect_eq_c("cool@SP fan off", st.fan_run, 0u);
+    expect_eq_c("cool@SP fan why", st.fan_why, CTRL_FW_OFF_SP);
 
     in.room_tf = 726; /* +0.6 °F ≥ 0.5 open */
     tick_n(&st, &in, 2u);
     expect_eq_c("cool open", st.valve_on, 1u);
+    expect_eq_c("cool open fan", st.fan_run, 1u);
 
     in.room_tf = 716; /* 0.4 °F below SP ≥ 0.3 close */
     tick_n(&st, &in, 2u);
     expect_eq_c("cool close", st.valve_on, 0u);
+    expect_eq_c("cool close fan off", st.fan_run, 0u);
+    expect_eq_u("cool close fan rpm", st.fan_target_rpm, 0u);
 }
 
 static void test_heat_open_close(void)
@@ -100,14 +105,17 @@ static void test_heat_open_close(void)
     in.coil_tf = 900; /* useful coil */
     tick_n(&st, &in, 2u);
     expect_eq_c("heat@SP valve", st.valve_on, 0u);
+    expect_eq_c("heat@SP fan off", st.fan_run, 0u);
 
     in.room_tf = 694; /* 0.6 below → open */
     tick_n(&st, &in, 2u);
     expect_eq_c("heat open", st.valve_on, 1u);
+    expect_eq_c("heat open fan", st.fan_run, 1u);
 
     in.room_tf = 704; /* 0.4 above → close */
     tick_n(&st, &in, 2u);
     expect_eq_c("heat close", st.valve_on, 0u);
+    expect_eq_c("heat close fan off", st.fan_run, 0u);
 }
 
 static void test_min_on_lock(void)
@@ -227,6 +235,57 @@ static void test_fan_only_no_valve(void)
     in.room_tf = 800;
     tick_n(&st, &in, 3u);
     expect_eq_c("fan-only valve", st.valve_on, 0u);
+    expect_eq_c("fan-only runs", st.fan_run, 1u);
+    expect_eq_u("fan-only rpm", st.fan_target_rpm, 1300u);
+}
+
+/* Cool: useful coil + valve closed + SP satisfied → fan 0 (not min). */
+static void test_cool_sp_satisfied_fan_off(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan = CTRL_FAN_LOW;
+    in.mode = CTRL_MODE_COOL;
+    in.cool_sp_f = 72u;
+    in.room_tf = 710; /* below SP — satisfied */
+    in.coil_tf = 450; /* still useful (room−coil = 26 °F) */
+    tick_n(&st, &in, 3u);
+    expect_eq_c("cool sat valve", st.valve_on, 0u);
+    expect_eq_c("cool sat fan", st.fan_run, 0u);
+    expect_eq_u("cool sat rpm", st.fan_target_rpm, 0u);
+    expect_eq_c("cool sat why", st.fan_why, CTRL_FW_OFF_SP);
+}
+
+/* Fixed fan in cool only while SP demand; stops on close side. */
+static void test_cool_fixed_follows_sp(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan = CTRL_FAN_HIGH;
+    in.mode = CTRL_MODE_COOL;
+    in.cool_sp_f = 72u;
+    in.coil_tf = 450;
+    in.room_tf = 730; /* demand */
+    tick_n(&st, &in, 2u);
+    expect_eq_c("cool fixed run", st.fan_run, 1u);
+    expect_eq_u("cool fixed rpm", st.fan_target_rpm, 1600u);
+
+    in.room_tf = 716; /* close side */
+    tick_n(&st, &in, 2u);
+    expect_eq_c("cool fixed stop", st.fan_run, 0u);
+    expect_eq_u("cool fixed stop rpm", st.fan_target_rpm, 0u);
 }
 
 static void test_override_timeout_armed(void)
@@ -434,6 +493,8 @@ static void run_unit_tests(void)
     test_coil_fault_cooling();
     test_override_vs_freeze();
     test_fan_only_no_valve();
+    test_cool_sp_satisfied_fan_off();
+    test_cool_fixed_follows_sp();
     test_override_timeout_armed();
     test_why_codes();
     test_dht22_decode();

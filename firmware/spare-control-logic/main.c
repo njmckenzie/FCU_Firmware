@@ -29,6 +29,7 @@
    FW 414: DHT22 host start pulse shortened from 18 ms to 8 ms.
 
    FW 415: main-screen Up/Down show then adjust cool/heat setpoint
+   FW 416: cool/heat fan stops when SP achieved (no Cool valve→min)
    (AGENT_CONTEXT main screen; invalid in auto/fan/dehum).
 */
 
@@ -39,7 +40,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       415u   /* 4.15 — main Up/Down setpoint adjust */
+#define FW_VERSION       416u   /* 4.16 — SP-driven fan stop (on 415 Up/Down) */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
