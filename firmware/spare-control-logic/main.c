@@ -81,6 +81,10 @@
    abandon), tick_service in ir_wait_level, PE0 no internal pull-up.
    Keep runtime late-join decode + 46973 stub.
 
+   FW 437: Scope shows full NEC at CN8/REC1 while FW still np=1 — mux
+   tick_service during ir_wait glitches PE0 mid-leader (false early rise).
+   Quiet waits again; do not ir_poll mid-mux; retry capture after short np.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -119,7 +123,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       436u   /* 4.36 — restore learn-era IR capture (np=55 path) */
+#define FW_VERSION       437u   /* 4.37 — quiet IR wait + post-glitch recapture */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -507,7 +511,8 @@ static void wait_1ms(void)
     while ((unsigned int)(g_ms - start) < 1u) {
         tick_service();
         tach_poll(); /* finer than 1 ms while mux is holding a slot */
-        ir_poll();   /* catch PE0 falling edge mid-mux hold */
+        /* FW437: do not ir_poll here — PE1 RMW mid-mux glitches PE0 and
+           starts a dead np=1 capture before the real NEC leader. */
     }
 }
 
@@ -3267,27 +3272,38 @@ static void ir_init(void)
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
-   FW436: restore learn-era tick_service (FW427 np=55 path). Quiet-mux
-   (FW431) coincided with later np=1 Fan aborts — prefer working capture. */
+   FW437: no tick_service — mux PE1 RMW during leader stretch falsely
+   rises PE0 (~1 ms) and aborts a real NEC the scope still shows. UART
+   RX IRQ stays on. */
 static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
     unsigned int now;
-    unsigned int spins;
 
     t0 = tim2_cnt();
-    spins = 0u;
     while (ir_pe0() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
         }
-        spins++;
-        if ((spins & 0x3Fu) == 0u) {
-            tick_service();
-        }
     }
     return 1u;
+}
+
+/* Wait for next PE0 falling edge (AGC/glitch → real leader). */
+static unsigned char ir_wait_fall_retry(void)
+{
+    unsigned char n;
+
+    if (ir_pe0() == 0u) {
+        (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+    }
+    for (n = 0u; n < IR_RETRY_CHUNKS; n++) {
+        if (ir_wait_level(0u, IR_T_RETRY_CHUNK) != 0u) {
+            return 1u;
+        }
+    }
+    return 0u;
 }
 
 static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat);
@@ -3579,17 +3595,20 @@ static unsigned char ir_decode_nec(void)
 
 /* Blocking capture once PE0 has fallen (mark started). Collect raw
    half-periods, then decode. IRQs stay on for Modbus RX.
-   FW436: restore FW427 learn-era loop (GAP_IDLE only) — that path got
-   np=55 Power bursts. Qualify/abandon/hunt (433–435) never restored
-   a second edge on Fan. */
+   FW437: quiet GAP_IDLE collect; if np<34 (mux glitch / AGC), hunt ~150 ms
+   for the next falling edge and recapture (scope proves full NEC exists). */
 static void ir_capture(void)
 {
     unsigned int t0;
     unsigned int dt;
     unsigned char lvl;
     unsigned char expect;
+    unsigned char tries;
 
     g_ir_busy = 1u;
+    tries = 0u;
+
+retry_capture:
     g_ir_npulses = 0u;
     g_ir_fail = IR_FAIL_NONE;
 
@@ -3600,6 +3619,10 @@ static void ir_capture(void)
         if (ir_wait_level(expect, IR_T_GAP_IDLE) == 0u) {
             /* Idle timeout: end of burst (or never saw edge). */
             if (g_ir_npulses == 0u) {
+                if (tries < IR_RETRY_MAX && ir_wait_fall_retry() != 0u) {
+                    tries++;
+                    goto retry_capture;
+                }
                 ir_fail(IR_FAIL_TIMEOUT);
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
@@ -3619,9 +3642,22 @@ static void ir_capture(void)
         }
     }
 
-    if (g_ir_npulses < 3u) {
+    /* Short stub = glitch before real NEC — hunt and recapture. */
+    if (g_ir_npulses < IR_NPULSES_MIN && tries < IR_RETRY_MAX) {
         if (g_ir_false_starts < 65535u) {
             g_ir_false_starts++;
+        }
+        tries++;
+        if (ir_wait_fall_retry() != 0u) {
+            goto retry_capture;
+        }
+        /* No follow-up frame. */
+        if (g_ir_npulses < 3u) {
+            g_ir_status = IR_STS_IDLE;
+            g_ir_fail = IR_FAIL_SHORT;
+            g_ir_busy = 0u;
+            g_ir_prev_pe0 = ir_pe0();
+            return;
         }
     }
 

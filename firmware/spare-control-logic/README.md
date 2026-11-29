@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 436** (restore learn-era capture; **46973**; bench map; Down follow-up)
+- FW **46901 = 437** (quiet IR wait + short-burst recapture; **46973**; bench map)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -72,6 +72,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 435:** FW434’s early return skipped post-AGC recapture. After a non-leader false start, hunt ~150–200 ms for the next falling edge and retry capture (optical AGC/preamble before real NEC).
 
 **FW 436:** Restore learn-era capture (np=55 Power path): immediate falling→capture, GAP_IDLE collect, `tick_service` in waits, no PE0 internal pull-up. Drop qualify/abandon/hunt from 433–435.
+
+**FW 437:** Scope showed full NEC at CN8 while FW stayed np=1 — `tick_service`/mux during IR wait glitched PE0 mid-leader. Quiet waits again; no `ir_poll` mid-mux; retry after short bursts.
 
 ## IR remote Modbus
 
