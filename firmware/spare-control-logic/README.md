@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 440** (IR pulse-tail extract; **46973** = bits|false_starts; bench map)
+- FW **46901 = 441** (Gree capture: GAP_IDLE ~32 ms, 140 pulses; **46973** bits|max_space_u100)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -81,6 +81,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 440:** Power np=57 head `[215,0xE8,144]` (same late-join head as Mode); extract from last 32–40 half-periods first; Modbus dump last 48; **46973** lo=bit count.
 
+**FW 441:** Gree-like HVAC — raise GAP_IDLE to ~32 ms (was 14.5 ms, truncated at ~20 ms mid-gap); **IR_PULSE_MAX=140**; **28506** dump base; **46973** hi = max space u100. Prove np≥100 + ~20 ms gap.
+
 ## IR remote Modbus
 
 | Reg | R/W | Meaning |
@@ -94,9 +96,10 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **46946** | R | Lo = pulse count; hi = fail reason (0 none, 1 short, 2 lead-hi, 3 bits, 4 check, 5 timeout) |
 | **46947** | R | Leader-low TIM2 ticks |
 | **46948** | R | Leader-high TIM2 ticks |
-| **46949–46972** | R | Pulse dump pairs in ~100 µs units; pulses[0..47] |
-| **46973** | R | False-start count (abandoned non-leader dips; FW434) |
+| **46949–46972** | R | Pulse dump pairs in ~100 µs units from **28506** base |
+| **46973** | R | lo=bit count; hi=max half-period u100 (Gree gap prove) |
 | **28505** | R/W | Learn next command: 0 off, 1 Power, 2 Mode, 3 Fan, 4 Up, 5 Down |
+| **28506** | R/W | Pulse dump start index (0..139) |
 | **28510** | R/W | Mapped NEC cmd — Power |
 | **28511** | R/W | Mapped NEC cmd — Mode |
 | **28512** | R/W | Mapped NEC cmd — Fan |

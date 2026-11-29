@@ -98,6 +98,10 @@
    late-join head (cmd in pulse tail). Extract from last 32 half-periods;
    Modbus dump last 48; publish best_nbits on 46973.
 
+   FW 441: Gree-like HVAC — GAP_IDLE was 14.5 ms, truncating at the ~20 ms
+   mid-gap (np≈57, no block2). Idle ≥32 ms; IR_PULSE_MAX 140; dump base
+   28506; 46973 hi = max space u100 (prove ≥100 pulses + ~20 ms gap).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -136,7 +140,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       440u   /* 4.40 — IR pulse-tail extract + tail dump */
+#define FW_VERSION       441u   /* 4.41 — Gree capture: long idle + 140 pulses */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -325,7 +329,7 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_BIT1_HI_MIN   950u
 #define IR_T_BIT1_HI_MAX  2500u  /* allow stretched 1-spaces */
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
-#define IR_T_GAP_IDLE    10000u  /* ~14.5 ms idle → end of burst */
+#define IR_T_GAP_IDLE    22000u  /* ~32 ms — span Gree ~20 ms inter-block gap */
 #define IR_T_RETRY_CHUNK 50000u  /* ~72 ms per wait (TIM2/uint16-safe) */
 #define IR_RETRY_CHUNKS      3u  /* 3× ≈ 216 ms hunt after AGC false start */
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
@@ -333,8 +337,10 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_SECOND_EDGE  1800u  /* ~2.6 ms — non-leader mark must see next edge */
 #define IR_RETRY_MAX         4u  /* false-start → wait-fall → recapture tries */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
-#define IR_PULSE_MAX        72u  /* half-periods: NEC needs ~66–68 */
-#define IR_NPULSES_MIN      34u  /* below this = AGC/glitch, not a NEC frame */
+#define IR_PULSE_MAX       140u  /* Gree full frame ~130–140 half-periods */
+#define IR_PULSE_SLIDE      40u  /* keep-tail drop when buffer full */
+#define IR_NPULSES_MIN      34u  /* below this = AGC/glitch, not a real frame */
+#define IR_T_GAP_GREE_MIN 10000u /* ~14.5 ms — mid-frame gap floor (diag) */
 #define IR_STS_IDLE        0u
 #define IR_STS_OK          1u
 #define IR_STS_BAD         2u
@@ -362,8 +368,10 @@ static unsigned char g_ir_npulses;
 static unsigned char g_ir_fail;          /* IR_FAIL_* */
 static unsigned int  g_ir_dbg_a;         /* last leader-lo ticks */
 static unsigned int  g_ir_dbg_b;         /* last leader-hi ticks */
-static unsigned int  g_ir_false_starts;  /* → 46973 hi — abandoned non-leader dips */
+static unsigned int  g_ir_false_starts;  /* abandoned non-leader dips */
 static unsigned char g_ir_bits_got;      /* → 46973 lo — best bit count last decode */
+static unsigned char g_ir_max_space_u100; /* → 46973 hi — longest half-period */
+static unsigned char g_ir_dump_base;     /* → 28506 — pulse dump start index */
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -1570,6 +1578,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28503u: return 0u; /* fan rpm override — follow-up */
     case 28504u: return (unsigned int)g_verbosity;
     case 28505u: return (unsigned int)g_ir_learn; /* 0 off; 1..5 learn slot */
+    case 28506u: return (unsigned int)g_ir_dump_base; /* pulse dump start idx */
     case 28510u: return (unsigned int)g_set.ir_power;
     case 28511u: return (unsigned int)g_set.ir_mode;
     case 28512u: return (unsigned int)g_set.ir_fan;
@@ -1873,6 +1882,13 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             g_ir_frames = 0u;
         }
         break;
+    case 28506u:
+        /* Pulse dump window start (0..IR_PULSE_MAX-1); 46949–46972. */
+        if (val >= IR_PULSE_MAX) {
+            return 3u;
+        }
+        g_ir_dump_base = (unsigned char)val;
+        break;
     case 28510u:
     case 28511u:
     case 28512u:
@@ -2043,10 +2059,9 @@ static unsigned int input_get(unsigned int addr)
     case 46948u:
         return reg_u16(g_ir_dbg_b); /* leader-high ticks */
     case 46973u:
-        /* lo = best bit count; hi = false-start count (sat 255). */
+        /* lo = best bit count; hi = max half-period in ~100 µs (gap prove). */
         return (unsigned int)g_ir_bits_got
-             | ((unsigned int)((g_ir_false_starts > 255u)
-                               ? 255u : (g_ir_false_starts & 0xFFu)) << 8);
+             | ((unsigned int)g_ir_max_space_u100 << 8);
     case 46949u:
     case 46950u:
     case 46951u:
@@ -2071,17 +2086,12 @@ static unsigned int input_get(unsigned int addr)
     case 46970u:
     case 46971u:
     case 46972u: {
-        /* Packed pulse dump: last 48 half-periods (cmd⊕inv lives there). */
+        /* Packed pulse dump: 48 half-periods from g_ir_dump_base (28506). */
         unsigned char base;
-        unsigned char off;
         unsigned char p0;
         unsigned char p1;
 
-        off = 0u;
-        if (g_ir_npulses > 48u) {
-            off = (unsigned char)(g_ir_npulses - 48u);
-        }
-        base = (unsigned char)((addr - 46949u) * 2u + off);
+        base = (unsigned char)(g_ir_dump_base + (unsigned char)((addr - 46949u) * 2u));
         p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
         p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
            ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
@@ -3290,6 +3300,9 @@ static void ir_init(void)
     g_ir_dbg_a = 0u;
     g_ir_dbg_b = 0u;
     g_ir_false_starts = 0u;
+    g_ir_bits_got = 0u;
+    g_ir_max_space_u100 = 0u;
+    g_ir_dump_base = 0u;
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
@@ -3679,14 +3692,16 @@ retry_capture:
             break;
         }
         dt = (unsigned int)(tim2_cnt() - t0);
-        /* Keep-tail: when full, drop oldest 24 half-periods so late-join
-           streams keep the cmd⊕inv end instead of freezing on the head. */
+        /* Keep-tail: when full, drop oldest IR_PULSE_SLIDE half-periods. */
         if (g_ir_npulses >= IR_PULSE_MAX) {
             unsigned char si;
-            for (si = 0u; si < 48u; si++) {
-                g_ir_pulses[si] = g_ir_pulses[(unsigned char)(si + 24u)];
+            unsigned char keep;
+
+            keep = (unsigned char)(IR_PULSE_MAX - IR_PULSE_SLIDE);
+            for (si = 0u; si < keep; si++) {
+                g_ir_pulses[si] = g_ir_pulses[(unsigned char)(si + IR_PULSE_SLIDE)];
             }
-            g_ir_npulses = 48u;
+            g_ir_npulses = keep;
         }
         g_ir_pulses[g_ir_npulses] = dt;
         g_ir_npulses++;
@@ -3694,7 +3709,7 @@ retry_capture:
         expect = (expect != 0u) ? 0u : 1u;
     }
 
-    /* Short stub = glitch before real NEC — hunt and recapture. */
+    /* Short stub = glitch before real frame — hunt and recapture. */
     if (g_ir_npulses < IR_NPULSES_MIN && tries < IR_RETRY_MAX) {
         if (g_ir_false_starts < 65535u) {
             g_ir_false_starts++;
@@ -3710,6 +3725,37 @@ retry_capture:
             g_ir_busy = 0u;
             g_ir_prev_pe0 = ir_pe0();
             return;
+        }
+    }
+
+    /* Diag: longest half-period (Gree ~20 ms mid-gap) + dump near it. */
+    {
+        unsigned char pi;
+        unsigned int best;
+        unsigned char best_i;
+
+        best = 0u;
+        best_i = 0u;
+        for (pi = 0u; pi < g_ir_npulses; pi++) {
+            if (g_ir_pulses[pi] > best) {
+                best = g_ir_pulses[pi];
+                best_i = pi;
+            }
+        }
+        g_ir_max_space_u100 = ir_pulse_u100(best);
+        if (g_ir_npulses > 48u) {
+            unsigned char db;
+            if (best_i > 16u) {
+                db = (unsigned char)(best_i - 16u);
+            } else {
+                db = 0u;
+            }
+            if ((unsigned char)(db + 48u) > g_ir_npulses) {
+                db = (unsigned char)(g_ir_npulses - 48u);
+            }
+            g_ir_dump_base = (unsigned char)(db & 0xFEu);
+        } else {
+            g_ir_dump_base = 0u;
         }
     }
 
