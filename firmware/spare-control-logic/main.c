@@ -120,6 +120,11 @@
    for fall, elapsed >~4 ms); debounce PE0 falls; early-abort non-leader
    first marks with short second-edge timeout (no 32 ms quiet sit).
 
+   FW 447: Mid-capture mux_poll looked like slow digit scan. Freeze blank
+   during IR (selects_off); restore with refresh_display after. Keep
+   early-abort. IR SP preview window 25 s (panel stays 8 s); baseline
+   frame opens preview so next Up within window bumps.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -158,7 +163,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       446u   /* 4.46 — mux during long IR spaces; less flicker */
+#define FW_VERSION       447u   /* 4.47 — blank during IR; long IR SP window */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -198,8 +203,9 @@
 #define BTN_DEBOUNCE_MS  30u
 #define MENU_TO_MS       20000u
 /* Main Up/Down setpoint preview: first press shows, further bump;
-   return to room temp after idle (spec 5–10 s). */
+   return to room temp after idle (spec 5–10 s). IR uses longer hold. */
 #define SP_TO_MS         8000u
+#define IR_SP_TO_MS      25000u  /* IR preview hold — next Up/Down applies */
 
 /* Board marking → AT24C02-class: 256 B, 1-byte word addr, 8-byte pages. */
 #define EE_ADDR_7BIT   0x50u
@@ -240,6 +246,7 @@ static unsigned char g_menu_value;
 static unsigned int  g_menu_idle_ms;
 static unsigned int  g_m_hold_ms;
 static unsigned char g_sp_show;       /* 1 = digits show active setpoint */
+static unsigned char g_sp_from_ir;    /* 1 = IR opened preview → IR_SP_TO_MS */
 static unsigned int  g_sp_idle_ms;
 
 /* ---- fan / tach ---- */
@@ -353,7 +360,6 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
 #define IR_T_GLITCH_MAX    200u  /* ~290 µs — first mark shorter = noise */
 #define IR_T_SECOND_EDGE  1800u  /* ~2.6 ms — non-leader mark must see next edge */
-#define IR_T_MUX_SPACE    3000u  /* ~4.3 ms — past bit-space; mux while waiting fall */
 #define IR_RETRY_MAX         4u  /* false-start → wait-fall → recapture tries */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
 #define IR_PULSE_MAX       140u  /* Gree full frame ~130–140 half-periods */
@@ -3356,60 +3362,22 @@ static void ir_init(void)
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
-   Never mux while waiting for rise (mark / leader) — PE1 couples into
-   PE0 and false-ends the mark (FW437). During long spaces (wait for
-   fall, elapsed > IR_T_MUX_SPACE) mux_poll keeps digits alive through
-   the Gree ~20 ms mid-gap and end idle. Falling edges are debounced
-   (~500 µs) so brief PE1 glitches are ignored. UART RX IRQ stays on. */
+   Quiet wait (no mux) — PE1 during capture couples into PE0 (FW437) and
+   sparse mux_poll looked like slow digit scan (FW446). Capture blanks
+   the panel instead; UART RX IRQ stays on. */
 static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
     unsigned int now;
-    unsigned int tfall;
-    unsigned char mux_ok;
 
     t0 = tim2_cnt();
-    mux_ok = 0u;
-    for (;;) {
+    while (ir_pe0() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
         }
-        if (ir_pe0() == level) {
-            if (level != 0u) {
-                return 1u; /* rise — accept immediately */
-            }
-            /* Bit spaces: accept fall immediately (timing-critical).
-               Long gaps (where we mux): debounce so PE1 glitches drop. */
-            if ((unsigned int)(now - t0) < IR_T_MUX_SPACE) {
-                return 1u;
-            }
-            tfall = tim2_cnt();
-            while (ir_pe0() == 0u) {
-                now = tim2_cnt();
-                if ((unsigned int)(now - tfall) >= IR_T_START_QUAL) {
-                    return 1u;
-                }
-                if ((unsigned int)(now - t0) >= timeout_ticks) {
-                    return 0u;
-                }
-            }
-            /* Bounced high — keep waiting for a real fall. */
-            continue;
-        }
-        /* Long space only: refresh one mux slot (past bit 0/1 spaces). */
-        if (level == 0u
-            && mux_ok == 0u
-            && (unsigned int)(now - t0) >= IR_T_MUX_SPACE) {
-            mux_poll();
-            mux_ok = 1u;
-        } else if (level == 0u
-                   && mux_ok != 0u
-                   && ((unsigned int)(now - t0) & 0x3FFu) == 0u) {
-            /* Occasional extra slot during ~20–32 ms gaps. */
-            mux_poll();
-        }
     }
+    return 1u;
 }
 
 /* Wait for next PE0 falling edge (AGC/glitch → real leader). */
@@ -3431,6 +3399,7 @@ static unsigned char ir_wait_fall_retry(void)
 static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat);
 static void ir_apply_gree(const unsigned char *st);
 static unsigned char ir_decode_gree(void);
+static void ir_sp_preview_open(void);
 
 static void ir_fail(unsigned char reason)
 {
@@ -3473,6 +3442,17 @@ static unsigned char ir_gree_fan_fc(unsigned char gfan)
         return CTRL_FAN_HIGH;
     }
     return CTRL_FAN_AUTO;
+}
+
+/* Open IR setpoint preview (cool/heat, unit on). Uses IR_SP_TO_MS hold. */
+static void ir_sp_preview_open(void)
+{
+    if (g_set.on_off != 0u
+        && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
+        g_sp_show = 1u;
+        g_sp_from_ir = 1u;
+        g_sp_idle_ms = 0u;
+    }
 }
 
 /* Apply Gree state: first frame = baseline only (keep EEPROM state);
@@ -3526,13 +3506,16 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* ---- First frame / cold start: delta baseline only — no state write. */
+    /* ---- First frame / cold start: delta baseline only — no state write.
+       Open long IR SP preview so the next Up/Down within IR_SP_TO_MS bumps. */
     if (g_ir_gree_have_prev == 0u) {
         g_ir_last_key = 0xFFu;
         for (i = 0u; i < 8u; i++) {
             g_ir_gree_prev[i] = st[i];
         }
         g_ir_gree_have_prev = 1u;
+        ir_sp_preview_open();
+        refresh_patterns();
         return;
     }
 
@@ -3591,16 +3574,16 @@ static void ir_apply_gree(const unsigned char *st)
             fan_apply_mode();
         }
     }
-    /* Temp delta only → panel ±1 °F (FW443); ignore absolute Gree °C. */
+    /* Temp delta → ±1 °F once preview is up (long IR window). */
     if (ch_temp != 0u
         && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
         if (g_set.on_off != 0u
             && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
             if (g_sp_show == 0u) {
-                g_sp_show = 1u;
-                g_sp_idle_ms = 0u;
+                ir_sp_preview_open();
             } else {
                 bump_active_setpoint((key == IR_MAP_UP) ? 1 : -1);
+                g_sp_from_ir = 1u;
                 g_sp_idle_ms = 0u;
             }
         }
@@ -4096,6 +4079,8 @@ static void ir_capture(void)
 
     g_ir_busy = 1u;
     tries = 0u;
+    /* Steady blank while quiet-capturing — avoids slow one-digit mux crawl. */
+    selects_off();
 
 retry_capture:
     g_ir_npulses = 0u;
@@ -4224,10 +4209,8 @@ retry_capture:
     }
     g_ir_busy = 0u;
     g_ir_prev_pe0 = ir_pe0();
-    /* Catch up display after quiet bit-phase. */
-    mux_poll();
-    mux_poll();
-    mux_poll();
+    /* Full 3-slot frame after blank capture. */
+    refresh_display();
 }
 
 static void ir_learn_store(unsigned char cmd)
@@ -4353,8 +4336,7 @@ static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat)
             return;
         }
         if (g_sp_show == 0u) {
-            g_sp_show = 1u;
-            g_sp_idle_ms = 0u;
+            ir_sp_preview_open();
             refresh_patterns();
             return;
         }
@@ -4363,6 +4345,7 @@ static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat)
         } else {
             bump_active_setpoint(-1);
         }
+        g_sp_from_ir = 1u;
         g_sp_idle_ms = 0u;
         refresh_patterns();
     }
@@ -4513,6 +4496,7 @@ static void bump_menu_value(int dir)
 static void sp_show_clear(void)
 {
     g_sp_show = 0u;
+    g_sp_from_ir = 0u;
     g_sp_idle_ms = 0u;
 }
 
@@ -4613,8 +4597,11 @@ static void buttons_task(void)
             refresh_patterns();
         }
         if (g_sp_show != 0u) {
+            unsigned int sp_limit;
+
             g_sp_idle_ms = (unsigned int)(g_sp_idle_ms + dt);
-            if (g_sp_idle_ms >= SP_TO_MS) {
+            sp_limit = (g_sp_from_ir != 0u) ? IR_SP_TO_MS : SP_TO_MS;
+            if (g_sp_idle_ms >= sp_limit) {
                 sp_show_clear();
                 refresh_patterns();
             }
@@ -4665,6 +4652,7 @@ static void buttons_task(void)
             && ((up != 0u && prev_up == 0u) || (dn != 0u && prev_dn == 0u))) {
             if (g_sp_show == 0u) {
                 g_sp_show = 1u;
+                g_sp_from_ir = 0u; /* panel preview → 8 s */
                 g_sp_idle_ms = 0u;
                 refresh_patterns();
             } else {
@@ -4674,6 +4662,7 @@ static void buttons_task(void)
                 if (dn != 0u && prev_dn == 0u) {
                     bump_active_setpoint(-1);
                 }
+                g_sp_from_ir = 0u;
                 g_sp_idle_ms = 0u;
                 refresh_patterns();
             }
@@ -4790,6 +4779,7 @@ void main(void)
     g_menu_idle_ms = 0u;
     g_m_hold_ms = 0u;
     g_sp_show = 0u;
+    g_sp_from_ir = 0u;
     g_sp_idle_ms = 0u;
 
     settings_load();
