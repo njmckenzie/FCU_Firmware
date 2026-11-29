@@ -58,6 +58,10 @@
 
    FW 423: Refuse to learn a NEC cmd already mapped to a different key
    (bench: Fan/Up/Down all stored 0 — Up collision). Stay LEARN-armed.
+
+   FW 424: Learn bit-alignment search — Down press decoded as Up (48) with
+   bad addr inverse (0x33^0x3A); try raw>>0..7 for addr/cmd pairs that both
+   pass ⊕0xFF and do not clash, then store.
 */
 
 #include "stm8s105.h"
@@ -67,14 +71,14 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       423u   /* 4.23 — IR learn: reject duplicate NEC cmds */
-/* AGENT_CONTEXT §9.3 — NEC command bytes unknown until scoped/learned.
-   0xFF = unmapped. Override here after a capture, or learn via 28505. */
-#define IR_DEF_POWER     0xFFu
-#define IR_DEF_MODE      0xFFu
-#define IR_DEF_FAN       0xFFu
-#define IR_DEF_UP        0xFFu
-#define IR_DEF_DOWN      0xFFu
+#define FW_VERSION       424u   /* 4.24 — IR learn: bit-align search for Down */
+/* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
+   Down filled after FW424 align; 0xFF = unmapped until then. */
+#define IR_DEF_POWER     188u   /* 0xBC */
+#define IR_DEF_MODE       24u   /* 0x18 */
+#define IR_DEF_FAN         0u   /* 0x00 */
+#define IR_DEF_UP         48u   /* 0x30 */
+#define IR_DEF_DOWN      0xFFu  /* pending distinct learn */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -3341,7 +3345,56 @@ static unsigned char ir_decode_nec(void)
         g_ir_frames++;
     }
 
-    /* Prefer cmd ⊕ ~cmd. */
+    /* Learn: late-join often misaligns bits (Down → Up's 48 with bad
+       addr inverse 0x33^0x3A). Prefer raw>>0..7 where addr+cmd both ⊕0xFF. */
+    if (g_ir_learn != 0u && bits_got >= 24u) {
+        unsigned char sh;
+        unsigned char found;
+
+        found = 0u;
+        for (sh = 0u; sh < 8u; sh++) {
+            unsigned long r;
+            unsigned char a;
+            unsigned char ai;
+            unsigned char c;
+            unsigned char ci;
+
+            if ((unsigned char)(bits_got - sh) < 24u) {
+                break;
+            }
+            r = raw >> sh;
+            a = (unsigned char)(r & 0xFFul);
+            ai = (unsigned char)((r >> 8) & 0xFFul);
+            c = (unsigned char)((r >> 16) & 0xFFul);
+            ci = (unsigned char)((r >> 24) & 0xFFul);
+            if ((unsigned char)(a ^ ai) != 0xFFu) {
+                continue;
+            }
+            if ((unsigned char)(c ^ ci) != 0xFFu) {
+                continue;
+            }
+            addr = a;
+            addr_inv = ai;
+            cmd = c;
+            cmd_inv = ci;
+            g_ir_last_addr = (unsigned int)addr | ((unsigned int)addr_inv << 8);
+            g_ir_last_cmd = cmd;
+            found = 1u;
+            break;
+        }
+        if (found != 0u) {
+            g_ir_status = IR_STS_OK;
+            g_ir_fail = IR_FAIL_NONE;
+            g_ir_have_last = 1u;
+            ir_apply_cmd(cmd, 0u);
+            return 1u;
+        }
+        /* Soft fail — stay armed for another press. */
+        ir_fail(IR_FAIL_CHECK);
+        return 0u;
+    }
+
+    /* Runtime / well-aligned frame: prefer cmd ⊕ ~cmd. */
     if (bits_got >= 24u && (unsigned char)(cmd ^ cmd_inv) == 0xFFu) {
         g_ir_status = IR_STS_OK;
         g_ir_fail = IR_FAIL_NONE;
@@ -3350,14 +3403,10 @@ static unsigned char ir_decode_nec(void)
         return 1u;
     }
 
-    /* Learn mode: Nate pressed on purpose — store cmd even if inverse
-       check fails or we only got 16–23 bits (late join truncated). */
     if (g_ir_learn != 0u && bits_got >= 16u) {
-        if (bits_got < 24u) {
-            /* Cmd may sit in different alignment; use mid bytes as cmd. */
-            cmd = (unsigned char)((raw >> 8) & 0xFFul);
-            g_ir_last_cmd = cmd;
-        }
+        /* Truncated learn: mid-byte guess (may clash — learn_store rejects). */
+        cmd = (unsigned char)((raw >> 8) & 0xFFul);
+        g_ir_last_cmd = cmd;
         g_ir_status = IR_STS_OK;
         g_ir_fail = IR_FAIL_NONE;
         g_ir_have_last = 1u;
