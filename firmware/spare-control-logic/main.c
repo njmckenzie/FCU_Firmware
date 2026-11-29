@@ -72,6 +72,10 @@
    14.5 ms GAP_IDLE commit. Non-leader first mark: wait only ~2.5 ms for
    second edge; abandon IDLE (not BAD); count false starts at 46973.
 
+   FW 435: FW434 early-return skipped post-AGC recapture. After a
+   non-leader false start, stay in capture and wait ~150 ms (chunked)
+   for the next falling edge, then retry (optical AGC before real NEC).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -110,7 +114,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       434u   /* 4.34 — fast-abandon non-leader IR dips + false-start cnt */
+#define FW_VERSION       435u   /* 4.35 — post-AGC recapture after false-start abandon */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -300,10 +304,12 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_BIT1_HI_MAX  2500u  /* allow stretched 1-spaces */
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    10000u  /* ~14.5 ms idle → end of burst */
-#define IR_T_RETRY_WAIT  45000u  /* ~65 ms — wait for real frame after glitch */
+#define IR_T_RETRY_CHUNK 50000u  /* ~72 ms per wait (TIM2/uint16-safe) */
+#define IR_RETRY_CHUNKS      3u  /* 3× ≈ 216 ms hunt after AGC false start */
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
 #define IR_T_GLITCH_MAX    200u  /* ~290 µs — first mark shorter = noise */
 #define IR_T_SECOND_EDGE  1800u  /* ~2.6 ms — non-leader mark must see next edge */
+#define IR_RETRY_MAX         4u  /* false-start → wait-fall → recapture tries */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
 #define IR_PULSE_MAX        72u  /* half-periods: NEC needs ~66–68 */
 #define IR_NPULSES_MIN      34u  /* below this = AGC/glitch, not a NEC frame */
@@ -3564,17 +3570,32 @@ static unsigned char ir_decode_nec(void)
    half-periods, then decode. IRQs stay on for Modbus RX.
    FW432: AGC/glitch often yields np=1 then GAP_IDLE; wait for the real
    NEC falling edge and recapture (Fan press was aborting here).
-   FW434: non-leader first mark waits only ~2.6 ms for second edge; else
-   abandon IDLE + bump 46973 (do not commit 14.5 ms / BAD). */
-static void ir_false_start(void)
+   FW434: non-leader first mark waits only ~2.6 ms for second edge.
+   FW435: do not early-return on that false start — hunt ~150–200 ms for
+   the real leader (optical AGC/preamble) and recapture. */
+static void ir_note_false_start(void)
 {
     if (g_ir_false_starts < 65535u) {
         g_ir_false_starts++;
     }
     g_ir_fail = IR_FAIL_SHORT;
     g_ir_status = IR_STS_IDLE;
-    g_ir_busy = 0u;
-    g_ir_prev_pe0 = ir_pe0();
+}
+
+/* Wait for PE0 falling edge up to IR_RETRY_CHUNKS × IR_T_RETRY_CHUNK. */
+static unsigned char ir_wait_fall_agc(void)
+{
+    unsigned char n;
+
+    if (ir_pe0() == 0u) {
+        (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+    }
+    for (n = 0u; n < IR_RETRY_CHUNKS; n++) {
+        if (ir_wait_level(0u, IR_T_RETRY_CHUNK) != 0u) {
+            return 1u;
+        }
+    }
+    return 0u;
 }
 
 static void ir_capture(void)
@@ -3585,6 +3606,7 @@ static void ir_capture(void)
     unsigned char lvl;
     unsigned char expect;
     unsigned char tries;
+    unsigned char want_retry;
 
     g_ir_busy = 1u;
     tries = 0u;
@@ -3592,6 +3614,7 @@ static void ir_capture(void)
 retry_capture:
     g_ir_npulses = 0u;
     g_ir_fail = IR_FAIL_NONE;
+    want_retry = 0u;
 
     /* Pulse 0: remaining mark-low already in progress. */
     expect = 1u; /* waiting for high */
@@ -3609,10 +3632,11 @@ retry_capture:
                 g_ir_prev_pe0 = ir_pe0();
                 return;
             }
-            /* np=1 and no second edge within ~2.6 ms → false start. */
+            /* np=1 and no second edge within ~2.6 ms → AGC/preamble. */
             if (g_ir_npulses == 1u && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
-                ir_false_start();
-                return;
+                ir_note_false_start();
+                want_retry = 1u;
+                break;
             }
             /* Real burst end (or leader with trailing idle). */
             break;
@@ -3622,10 +3646,11 @@ retry_capture:
             g_ir_pulses[g_ir_npulses] = dt;
             g_ir_npulses++;
         }
-        /* First rising edge after a tiny mark = PE0 noise; abort & rearm. */
+        /* First rising edge after a tiny mark = PE0 noise. */
         if (g_ir_npulses == 1u && dt < IR_T_GLITCH_MAX) {
-            ir_false_start();
-            return;
+            ir_note_false_start();
+            want_retry = 1u;
+            break;
         }
         t0 = tim2_cnt();
         expect = (expect != 0u) ? 0u : 1u;
@@ -3634,22 +3659,24 @@ retry_capture:
         }
     }
 
-    /* Short burst = glitch/AGC before the real frame (bench Fan: np=1). */
-    if (g_ir_npulses < IR_NPULSES_MIN && tries < 2u) {
+    /* Short / abandoned burst → hunt for the real NEC leader (FW435). */
+    if ((want_retry != 0u || g_ir_npulses < IR_NPULSES_MIN)
+        && tries < IR_RETRY_MAX) {
         tries++;
-        /* Drain to high, then wait for next mark-low (real leader). */
-        if (ir_pe0() == 0u) {
-            (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+        if (ir_wait_fall_agc() != 0u) {
+            goto retry_capture;
         }
-        if (ir_wait_level(0u, IR_T_RETRY_WAIT) != 0u) {
-            goto retry_capture; /* PE0 fell — collect the real burst */
-        }
-        /* No follow-up: count as false start if still a stub burst. */
-        if (g_ir_npulses < 3u) {
-            ir_false_start();
+        if (want_retry != 0u || g_ir_npulses < 3u) {
+            /* Gave up — stay IDLE, already counted. */
+            g_ir_busy = 0u;
+            g_ir_prev_pe0 = ir_pe0();
             return;
         }
         /* Partial late-join fragment — decode what we have. */
+    } else if (want_retry != 0u) {
+        g_ir_busy = 0u;
+        g_ir_prev_pe0 = ir_pe0();
+        return;
     }
 
     (void)ir_decode_nec();

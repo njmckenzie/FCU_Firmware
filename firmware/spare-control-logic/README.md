@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 434** (fast-abandon non-leader dips; false-start **46973**; bench map; Down follow-up)
+- FW **46901 = 435** (post-AGC recapture after false-start; **46973**; bench map; Down follow-up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -68,6 +68,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 433:** PE1 mux RMW can glitch PE0 into a dead np=1 capture. Qualify start: PE0 must stay low ~500 µs after the falling edge; reject tiny first marks (~&lt;290 µs); enable PE0 internal pull-up.
 
 **FW 434:** Fan still hit np=1 with ~800 µs dips (cleared FW433 gates) then a 14.5 ms GAP_IDLE commit. Non-leader first mark waits only ~2.6 ms for the next edge; abandon **IDLE** (not BAD) and bump false-start counter **46973**.
+
+**FW 435:** FW434’s early return skipped post-AGC recapture. After a non-leader false start, hunt ~150–200 ms for the next falling edge and retry capture (optical AGC/preamble before real NEC).
 
 ## IR remote Modbus
 
