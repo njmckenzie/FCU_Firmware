@@ -55,6 +55,9 @@
    FW 422: Deeper late-join while learning — Fan press had np=55 but
    leader-hi ≈684 (<1400), fail SHORT. Learn + npulses≥50 always attempts
    bit decode regardless of remaining leader timing.
+
+   FW 423: Refuse to learn a NEC cmd already mapped to a different key
+   (bench: Fan/Up/Down all stored 0 — Up collision). Stay LEARN-armed.
 */
 
 #include "stm8s105.h"
@@ -64,7 +67,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       422u   /* 4.22 — IR learn: deeper late-join (Fan SHORT) */
+#define FW_VERSION       423u   /* 4.23 — IR learn: reject duplicate NEC cmds */
 /* AGENT_CONTEXT §9.3 — NEC command bytes unknown until scoped/learned.
    0xFF = unmapped. Override here after a capture, or learn via 28505. */
 #define IR_DEF_POWER     0xFFu
@@ -3424,8 +3427,33 @@ static void ir_capture(void)
 static void ir_learn_store(unsigned char cmd)
 {
     unsigned char slot;
+    unsigned char clash;
 
     slot = g_ir_learn;
+    if (slot < 1u || slot > 5u) {
+        return;
+    }
+
+    /* Do not bind the same NEC cmd to two keys (Fan/Up both got 0). */
+    clash = 0u;
+    if (slot != 1u && g_set.ir_power != 0xFFu && cmd == g_set.ir_power) {
+        clash = 1u;
+    } else if (slot != 2u && g_set.ir_mode != 0xFFu && cmd == g_set.ir_mode) {
+        clash = 1u;
+    } else if (slot != 3u && g_set.ir_fan != 0xFFu && cmd == g_set.ir_fan) {
+        clash = 1u;
+    } else if (slot != 4u && g_set.ir_up != 0xFFu && cmd == g_set.ir_up) {
+        clash = 1u;
+    } else if (slot != 5u && g_set.ir_down != 0xFFu && cmd == g_set.ir_down) {
+        clash = 1u;
+    }
+    if (clash != 0u) {
+        g_ir_last_cmd = cmd;
+        g_ir_status = IR_STS_LEARN; /* stay armed for another press */
+        g_ir_fail = IR_FAIL_CHECK;
+        return;
+    }
+
     if (slot == 1u) {
         g_set.ir_power = cmd;
     } else if (slot == 2u) {
@@ -3434,10 +3462,8 @@ static void ir_learn_store(unsigned char cmd)
         g_set.ir_fan = cmd;
     } else if (slot == 4u) {
         g_set.ir_up = cmd;
-    } else if (slot == 5u) {
-        g_set.ir_down = cmd;
     } else {
-        return;
+        g_set.ir_down = cmd;
     }
     g_set.ir_map_ok = 1u;
     g_ir_learn = 0u;
