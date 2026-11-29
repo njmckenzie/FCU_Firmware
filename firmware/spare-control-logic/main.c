@@ -55,6 +55,11 @@
    runtime required take≥24 with cmd at >>16. Hunt mapped cmd⊕inv at any
    16-bit alignment; multi pstart; skip junk pairs; accept ≥34 pulses.
 
+   FW 431: Nate Mode press → np=41, first dump bits 0xE8 ≠ 24; Mode lives
+   in the undumped tail and mux tick_service during ir_wait_level corrupts
+   widths (flicker). Stop mux during IR timing; midpoint 0/1 classify;
+   prefer tail windows for mapped cmd⊕inv; dump pulses 0..47 (46949–46972).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -93,7 +98,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       430u   /* 4.30 — mapped cmd+inv hunt (deep late-join) */
+#define FW_VERSION       431u   /* 4.31 — quiet IR timing + tail mapped hunt */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -277,10 +282,11 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_LEAD_HI_MAX  4500u  /* ~6.5 ms */
 #define IR_T_LEAD_RPT_MAX 2200u  /* repeat space ~2.25 ms */
 #define IR_T_BIT_LO_MIN    150u  /* ~220 µs mark */
-#define IR_T_BIT_LO_MAX    900u  /* ~1.3 ms */
-#define IR_T_BIT0_HI_MAX   850u  /* 0-bit space ~560 µs */
-#define IR_T_BIT1_HI_MIN   950u  /* 1-bit space ~1.69 ms */
-#define IR_T_BIT1_HI_MAX  2200u
+#define IR_T_BIT_LO_MAX   1100u  /* ~1.6 ms — allow stretched marks */
+#define IR_T_BIT0_HI_MAX   850u  /* legacy; classify uses IR_T_BIT_MID */
+#define IR_T_BIT1_HI_MIN   950u
+#define IR_T_BIT1_HI_MAX  2500u  /* allow stretched 1-spaces */
+#define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    10000u  /* ~14.5 ms idle → end of burst */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
 #define IR_PULSE_MAX        72u  /* half-periods: NEC needs ~66–68 */
@@ -1523,7 +1529,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28514u: return (unsigned int)g_set.ir_down;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46956u) {
+        if (addr >= 46801u && addr <= 46972u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28514u) {
@@ -1995,9 +2001,25 @@ static unsigned int input_get(unsigned int addr)
     case 46953u:
     case 46954u:
     case 46955u:
-    case 46956u: {
-        /* Packed pulse dump: eight regs × two pulses (100 µs units).
-           46949 = pulses[0]|[1]<<8 … 46956 = pulses[14]|[15]<<8. */
+    case 46956u:
+    case 46957u:
+    case 46958u:
+    case 46959u:
+    case 46960u:
+    case 46961u:
+    case 46962u:
+    case 46963u:
+    case 46964u:
+    case 46965u:
+    case 46966u:
+    case 46967u:
+    case 46968u:
+    case 46969u:
+    case 46970u:
+    case 46971u:
+    case 46972u: {
+        /* Packed pulse dump: 24 regs × two pulses (100 µs units) = 48.
+           46949 = pulses[0]|[1]<<8 … 46972 = pulses[46]|[47]<<8. */
         unsigned char base;
         unsigned char p0;
         unsigned char p1;
@@ -2009,9 +2031,9 @@ static unsigned int input_get(unsigned int addr)
         return (unsigned int)p0 | ((unsigned int)p1 << 8);
     }
     default:
-        /* Contiguous poll window: holes in 46801–46956 are 0 stubs so a
+        /* Contiguous poll window: holes in 46801–46972 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46956u) {
+        if (addr >= 46801u && addr <= 46972u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -3213,23 +3235,18 @@ static void ir_init(void)
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
-   tick_service sparingly so bit timing stays tight. */
+   No mux/tick_service here — FW431: service during bit waits stretched
+   pulse widths (Mode late-join → bad bits / flicker). UART RX IRQ stays on. */
 static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
     unsigned int now;
-    unsigned int spins;
 
     t0 = tim2_cnt();
-    spins = 0u;
     while (ir_pe0() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
-        }
-        spins++;
-        if ((spins & 0x3Fu) == 0u) {
-            tick_service();
         }
     }
     return 1u;
@@ -3267,7 +3284,6 @@ static unsigned char ir_decode_nec(void)
     unsigned int lo;
     unsigned int hi;
     unsigned long raw;
-    unsigned char bit;
     unsigned char idx;
     unsigned char addr;
     unsigned char addr_inv;
@@ -3373,13 +3389,11 @@ static unsigned char ir_decode_nec(void)
                 }
                 hi = g_ir_pulses[idx];
                 idx++;
-                if (hi >= IR_T_BIT1_HI_MIN && hi <= IR_T_BIT1_HI_MAX) {
-                    bitbuf[nbits] = 1u;
-                } else if (hi > IR_T_BIT0_HI_MAX && hi < IR_T_BIT1_HI_MIN) {
+                /* Midpoint classify — no dead-zone break (FW431). */
+                if (hi > IR_T_BIT1_HI_MAX) {
                     break;
-                } else {
-                    bitbuf[nbits] = 0u;
                 }
+                bitbuf[nbits] = (hi >= IR_T_BIT_MID) ? 1u : 0u;
                 nbits++;
             }
             if (nbits > best_nbits) {
@@ -3391,7 +3405,10 @@ static unsigned char ir_decode_nec(void)
                 continue;
             }
 
-            for (w = 0u; (unsigned char)(w + 16u) <= nbits; w++) {
+            /* Prefer tail windows first — late-join keeps cmd⊕inv at end
+               (Mode press: head bits 0xE8, Mode 24 in undumped tail). */
+            w = (unsigned char)(nbits - 16u);
+            for (;;) {
                 unsigned char b;
                 unsigned char a;
                 unsigned char ai;
@@ -3435,66 +3452,64 @@ static unsigned char ir_decode_nec(void)
                     ai = 0u;
                     ok = 1u;
                 }
-                if (ok == 0u) {
-                    continue;
+                if (ok != 0u) {
+                    mapped = 0u;
+                    if ((g_set.ir_power != 0xFFu && c == g_set.ir_power)
+                        || (g_set.ir_mode != 0xFFu && c == g_set.ir_mode)
+                        || (g_set.ir_fan != 0xFFu && c == g_set.ir_fan)
+                        || (g_set.ir_up != 0xFFu && c == g_set.ir_up)
+                        || (g_set.ir_down != 0xFFu && c == g_set.ir_down)) {
+                        mapped = 1u;
+                    }
+
+                    if (g_ir_learn != 0u) {
+                        unsigned char slot;
+                        unsigned char clash;
+
+                        slot = g_ir_learn;
+                        clash = 0u;
+                        if (slot != 1u && g_set.ir_power != 0xFFu
+                            && c == g_set.ir_power) {
+                            clash = 1u;
+                        }
+                        if (slot != 2u && g_set.ir_mode != 0xFFu
+                            && c == g_set.ir_mode) {
+                            clash = 1u;
+                        }
+                        if (slot != 3u && g_set.ir_fan != 0xFFu
+                            && c == g_set.ir_fan) {
+                            clash = 1u;
+                        }
+                        if (slot != 4u && g_set.ir_up != 0xFFu
+                            && c == g_set.ir_up) {
+                            clash = 1u;
+                        }
+                        if (slot != 5u && g_set.ir_down != 0xFFu
+                            && c == g_set.ir_down) {
+                            clash = 1u;
+                        }
+                        if (clash == 0u) {
+                            addr = a;
+                            addr_inv = ai;
+                            cmd = c;
+                            cmd_inv = ci;
+                            found = 1u;
+                            break;
+                        }
+                    } else if (mapped != 0u) {
+                        addr = a;
+                        addr_inv = ai;
+                        cmd = c;
+                        cmd_inv = ci;
+                        found = 1u;
+                        break;
+                    }
                 }
 
-                mapped = 0u;
-                if ((g_set.ir_power != 0xFFu && c == g_set.ir_power)
-                    || (g_set.ir_mode != 0xFFu && c == g_set.ir_mode)
-                    || (g_set.ir_fan != 0xFFu && c == g_set.ir_fan)
-                    || (g_set.ir_up != 0xFFu && c == g_set.ir_up)
-                    || (g_set.ir_down != 0xFFu && c == g_set.ir_down)) {
-                    mapped = 1u;
-                }
-
-                if (g_ir_learn != 0u) {
-                    unsigned char slot;
-                    unsigned char clash;
-
-                    slot = g_ir_learn;
-                    clash = 0u;
-                    if (slot != 1u && g_set.ir_power != 0xFFu
-                        && c == g_set.ir_power) {
-                        clash = 1u;
-                    }
-                    if (slot != 2u && g_set.ir_mode != 0xFFu
-                        && c == g_set.ir_mode) {
-                        clash = 1u;
-                    }
-                    if (slot != 3u && g_set.ir_fan != 0xFFu
-                        && c == g_set.ir_fan) {
-                        clash = 1u;
-                    }
-                    if (slot != 4u && g_set.ir_up != 0xFFu
-                        && c == g_set.ir_up) {
-                        clash = 1u;
-                    }
-                    if (slot != 5u && g_set.ir_down != 0xFFu
-                        && c == g_set.ir_down) {
-                        clash = 1u;
-                    }
-                    if (clash != 0u) {
-                        continue;
-                    }
-                    addr = a;
-                    addr_inv = ai;
-                    cmd = c;
-                    cmd_inv = ci;
-                    found = 1u;
+                if (w == 0u) {
                     break;
                 }
-
-                /* Runtime: only accept mapped cmds (no false ⊕0xFF apply). */
-                if (mapped == 0u) {
-                    continue;
-                }
-                addr = a;
-                addr_inv = ai;
-                cmd = c;
-                cmd_inv = ci;
-                found = 1u;
-                break;
+                w--;
             }
             if (found != 0u) {
                 break;

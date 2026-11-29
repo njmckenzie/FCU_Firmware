@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 430** (mapped cmd+inv hunt; bench map; Down follow-up)
+- FW **46901 = 431** (quiet IR timing + tail hunt; bench map; Down follow-up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -61,6 +61,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 430:** Deep late-join left only a cmd⊕inv tail; runtime required take≥24 with cmd at >>16 so frames incremented but `last_key=NONE`. Now hunt mapped cmd⊕inv at any 16-bit alignment (≥34 pulses, multi pstart).
 
+**FW 431:** Mode press had np=41 / head bits 0xE8 (Mode=24 in tail). Stop mux `tick_service` during IR waits; midpoint 0/1 classify; prefer tail windows; pulse dump **46949–46972** (48 half-periods).
+
 ## IR remote Modbus
 
 | Reg | R/W | Meaning |
@@ -74,7 +76,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **46946** | R | Lo = pulse count; hi = fail reason (0 none, 1 short, 2 lead-hi, 3 bits, 4 check, 5 timeout) |
 | **46947** | R | Leader-low TIM2 ticks |
 | **46948** | R | Leader-high TIM2 ticks |
-| **46949–46956** | R | Pulse dump pairs in ~100 µs units (lo=p[2i], hi=p[2i+1]) |
+| **46949–46972** | R | Pulse dump pairs in ~100 µs units (lo=p[2i], hi=p[2i+1]); 48 half-periods |
 | **28505** | R/W | Learn next command: 0 off, 1 Power, 2 Mode, 3 Fan, 4 Up, 5 Down |
 | **28510** | R/W | Mapped NEC cmd — Power |
 | **28511** | R/W | Mapped NEC cmd — Mode |
