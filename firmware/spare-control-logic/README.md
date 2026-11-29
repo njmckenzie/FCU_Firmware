@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 433** (start-edge qualify; short-burst recapture; bench map; Down follow-up)
+- FW **46901 = 434** (fast-abandon non-leader dips; false-start **46973**; bench map; Down follow-up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -67,6 +67,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 433:** PE1 mux RMW can glitch PE0 into a dead np=1 capture. Qualify start: PE0 must stay low ~500 µs after the falling edge; reject tiny first marks (~&lt;290 µs); enable PE0 internal pull-up.
 
+**FW 434:** Fan still hit np=1 with ~800 µs dips (cleared FW433 gates) then a 14.5 ms GAP_IDLE commit. Non-leader first mark waits only ~2.6 ms for the next edge; abandon **IDLE** (not BAD) and bump false-start counter **46973**.
+
 ## IR remote Modbus
 
 | Reg | R/W | Meaning |
@@ -81,6 +83,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **46947** | R | Leader-low TIM2 ticks |
 | **46948** | R | Leader-high TIM2 ticks |
 | **46949–46972** | R | Pulse dump pairs in ~100 µs units (lo=p[2i], hi=p[2i+1]); 48 half-periods |
+| **46973** | R | False-start count (abandoned non-leader dips; FW434) |
 | **28505** | R/W | Learn next command: 0 off, 1 Power, 2 Mode, 3 Fan, 4 Up, 5 Down |
 | **28510** | R/W | Mapped NEC cmd — Power |
 | **28511** | R/W | Mapped NEC cmd — Mode |

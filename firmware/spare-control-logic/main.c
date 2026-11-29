@@ -68,6 +68,10 @@
    start: require PE0 still low after ~500 µs; ignore tiny first marks;
    enable PE0 internal pull-up.
 
+   FW 434: Fan still np=1 with ~800 µs dip (cleared FW433 gates) then
+   14.5 ms GAP_IDLE commit. Non-leader first mark: wait only ~2.5 ms for
+   second edge; abandon IDLE (not BAD); count false starts at 46973.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -106,7 +110,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       433u   /* 4.33 — IR start-edge qualify (reject PE0 glitches) */
+#define FW_VERSION       434u   /* 4.34 — fast-abandon non-leader IR dips + false-start cnt */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -299,6 +303,7 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_RETRY_WAIT  45000u  /* ~65 ms — wait for real frame after glitch */
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
 #define IR_T_GLITCH_MAX    200u  /* ~290 µs — first mark shorter = noise */
+#define IR_T_SECOND_EDGE  1800u  /* ~2.6 ms — non-leader mark must see next edge */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
 #define IR_PULSE_MAX        72u  /* half-periods: NEC needs ~66–68 */
 #define IR_NPULSES_MIN      34u  /* below this = AGC/glitch, not a NEC frame */
@@ -329,6 +334,7 @@ static unsigned char g_ir_npulses;
 static unsigned char g_ir_fail;          /* IR_FAIL_* */
 static unsigned int  g_ir_dbg_a;         /* last leader-lo ticks */
 static unsigned int  g_ir_dbg_b;         /* last leader-hi ticks */
+static unsigned int  g_ir_false_starts;  /* → 46973 — abandoned non-leader dips */
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -1541,7 +1547,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28514u: return (unsigned int)g_set.ir_down;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46972u) {
+        if (addr >= 46801u && addr <= 46973u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28514u) {
@@ -2006,6 +2012,8 @@ static unsigned int input_get(unsigned int addr)
         return reg_u16(g_ir_dbg_a); /* leader-low ticks */
     case 46948u:
         return reg_u16(g_ir_dbg_b); /* leader-high ticks */
+    case 46973u:
+        return reg_u16(g_ir_false_starts); /* FW434: abandoned non-leader dips */
     case 46949u:
     case 46950u:
     case 46951u:
@@ -2043,9 +2051,9 @@ static unsigned int input_get(unsigned int addr)
         return (unsigned int)p0 | ((unsigned int)p1 << 8);
     }
     default:
-        /* Contiguous poll window: holes in 46801–46972 are 0 stubs so a
+        /* Contiguous poll window: holes in 46801–46973 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46972u) {
+        if (addr >= 46801u && addr <= 46973u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -3244,6 +3252,7 @@ static void ir_init(void)
     g_ir_fail = IR_FAIL_NONE;
     g_ir_dbg_a = 0u;
     g_ir_dbg_b = 0u;
+    g_ir_false_starts = 0u;
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
@@ -3554,11 +3563,25 @@ static unsigned char ir_decode_nec(void)
 /* Blocking capture once PE0 has fallen (mark started). Collect raw
    half-periods, then decode. IRQs stay on for Modbus RX.
    FW432: AGC/glitch often yields np=1 then GAP_IDLE; wait for the real
-   NEC falling edge and recapture (Fan press was aborting here). */
+   NEC falling edge and recapture (Fan press was aborting here).
+   FW434: non-leader first mark waits only ~2.6 ms for second edge; else
+   abandon IDLE + bump 46973 (do not commit 14.5 ms / BAD). */
+static void ir_false_start(void)
+{
+    if (g_ir_false_starts < 65535u) {
+        g_ir_false_starts++;
+    }
+    g_ir_fail = IR_FAIL_SHORT;
+    g_ir_status = IR_STS_IDLE;
+    g_ir_busy = 0u;
+    g_ir_prev_pe0 = ir_pe0();
+}
+
 static void ir_capture(void)
 {
     unsigned int t0;
     unsigned int dt;
+    unsigned int edge_to;
     unsigned char lvl;
     unsigned char expect;
     unsigned char tries;
@@ -3574,14 +3597,24 @@ retry_capture:
     expect = 1u; /* waiting for high */
     t0 = tim2_cnt();
     for (;;) {
-        if (ir_wait_level(expect, IR_T_GAP_IDLE) == 0u) {
-            /* Idle timeout: end of burst (or never saw edge). */
+        /* After a non-leader first mark, demand the next edge quickly. */
+        edge_to = IR_T_GAP_IDLE;
+        if (g_ir_npulses == 1u && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
+            edge_to = IR_T_SECOND_EDGE;
+        }
+        if (ir_wait_level(expect, edge_to) == 0u) {
             if (g_ir_npulses == 0u) {
                 ir_fail(IR_FAIL_TIMEOUT);
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
                 return;
             }
+            /* np=1 and no second edge within ~2.6 ms → false start. */
+            if (g_ir_npulses == 1u && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
+                ir_false_start();
+                return;
+            }
+            /* Real burst end (or leader with trailing idle). */
             break;
         }
         dt = (unsigned int)(tim2_cnt() - t0);
@@ -3591,10 +3624,7 @@ retry_capture:
         }
         /* First rising edge after a tiny mark = PE0 noise; abort & rearm. */
         if (g_ir_npulses == 1u && dt < IR_T_GLITCH_MAX) {
-            g_ir_busy = 0u;
-            g_ir_prev_pe0 = ir_pe0();
-            g_ir_fail = IR_FAIL_SHORT;
-            g_ir_status = IR_STS_IDLE;
+            ir_false_start();
             return;
         }
         t0 = tim2_cnt();
@@ -3614,7 +3644,12 @@ retry_capture:
         if (ir_wait_level(0u, IR_T_RETRY_WAIT) != 0u) {
             goto retry_capture; /* PE0 fell — collect the real burst */
         }
-        /* No follow-up frame; fall through and decode what we have. */
+        /* No follow-up: count as false start if still a stub burst. */
+        if (g_ir_npulses < 3u) {
+            ir_false_start();
+            return;
+        }
+        /* Partial late-join fragment — decode what we have. */
     }
 
     (void)ir_decode_nec();
