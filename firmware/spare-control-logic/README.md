@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 420** (IR late-join NEC when npulses≥50; includes FW 419 dump)
+- FW **46901 = 421** (IR learn clears have_last + accepts repeat; FW 420 late-join)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -40,6 +40,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 419:** Tougher IR capture after FW418 Power-press → status BAD. Raw half-period dump (**46946–46956**), require a real leader before NEC, keep LEARN armed on soft fails, looser bit windows.
 
 **FW 420:** Late-join fix — bench Power showed **npulses=55** but fail SHORT (joined end of leader, lead_hi≈2.4 ms). When npulses≥50 accept shortened leader space and decode; while **28505** learn is armed, store cmd even if inverse check is incomplete.
+
+**FW 421:** Mode learn — writing **28505** clears NEC `have_last` / frame count; learn stores on NEC repeats; learn + npulses≥50 with repeat-looking leader falls through to full-frame decode (late-join Mode was misclassified as Power repeat).
 
 ## IR remote Modbus
 
@@ -87,7 +89,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**420**) |
+| **46901** | R | Firmware version (**421**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |

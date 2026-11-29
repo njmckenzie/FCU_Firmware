@@ -48,6 +48,9 @@
    FW 420: Late-join NEC — when npulses ≥ 50, accept a shortened leader
    space (~2.2 ms) and still decode bits; while learn is armed, store the
    cmd even if addr/cmd inverse check fails (bench: 55 pulses, fail SHORT).
+
+   FW 421: Mode learn fix — arming 28505 clears NEC have_last so the next
+   key is not treated as a Power repeat; learn also accepts repeat frames.
 */
 
 #include "stm8s105.h"
@@ -57,7 +60,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       420u   /* 4.20 — IR late-join NEC when npulses≥50 */
+#define FW_VERSION       421u   /* 4.21 — IR learn: clear have_last; allow repeat */
 /* AGENT_CONTEXT §9.3 — NEC command bytes unknown until scoped/learned.
    0xFF = unmapped. Override here after a capture, or learn via 28505. */
 #define IR_DEF_POWER     0xFFu
@@ -1772,6 +1775,11 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         g_ir_learn = (unsigned char)val;
         g_ir_status = (g_ir_learn != 0u) ? IR_STS_LEARN : IR_STS_IDLE;
+        /* Forget prior key so the next press is not a NEC repeat of Power. */
+        if (g_ir_learn != 0u) {
+            g_ir_have_last = 0u;
+            g_ir_frames = 0u;
+        }
         break;
     case 28510u:
     case 28511u:
@@ -3241,9 +3249,14 @@ static unsigned char ir_decode_nec(void)
     g_ir_dbg_b = hi;
     late = 0u;
 
-    /* Repeat: long low + ~2.25 ms high (only if we already have a cmd). */
+    /* Repeat: long low + ~2.25 ms high (only if we already have a cmd).
+       While learning a *new* key, a late-joined full frame often has the
+       same shortened leader-high (~2.4 ms) as a NEC repeat — do not treat
+       that as a Power repeat when npulses still looks like a full frame. */
     if (lo >= IR_T_LEAD_LO_MIN && hi <= IR_T_LEAD_RPT_MAX) {
-        if (g_ir_have_last != 0u) {
+        if (g_ir_learn != 0u && g_ir_npulses >= 50u) {
+            late = 1u; /* fall through to bit decode */
+        } else if (g_ir_have_last != 0u) {
             g_ir_status = IR_STS_REPEAT;
             g_ir_fail = IR_FAIL_NONE;
             if (g_ir_frames < 65535u) {
@@ -3251,24 +3264,27 @@ static unsigned char ir_decode_nec(void)
             }
             ir_apply_cmd(g_ir_last_cmd, 1u);
             return 1u;
-        }
-        ir_fail(IR_FAIL_SHORT);
-        return 0u;
-    }
-
-    if (lo < IR_T_LEAD_LO_MIN) {
-        /* Late join into leader mark. Bench saw lead_hi ≈ 2.4 ms with
-           55 half-periods — still enough for a usable bit stream. */
-        if (g_ir_npulses >= 50u
-            && hi >= 1400u && hi <= IR_T_LEAD_HI_MAX) {
-            late = 1u; /* continue; data at idx 2 */
-        } else if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
+        } else {
             ir_fail(IR_FAIL_SHORT);
             return 0u;
         }
-    } else if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
-        ir_fail(IR_FAIL_LEAD_HI);
-        return 0u;
+    }
+
+    if (late == 0u) {
+        if (lo < IR_T_LEAD_LO_MIN) {
+            /* Late join into leader mark. Bench saw lead_hi ≈ 2.4 ms with
+               55 half-periods — still enough for a usable bit stream. */
+            if (g_ir_npulses >= 50u
+                && hi >= 1400u && hi <= IR_T_LEAD_HI_MAX) {
+                late = 1u; /* continue; data at idx 2 */
+            } else if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
+                ir_fail(IR_FAIL_SHORT);
+                return 0u;
+            }
+        } else if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
+            ir_fail(IR_FAIL_LEAD_HI);
+            return 0u;
+        }
     }
 
     /* Leader + data. Full NEC ≈ 66 half-periods; late-join may be shorter. */
@@ -3435,9 +3451,10 @@ static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat)
     unsigned char key;
 
     if (g_ir_learn != 0u) {
-        if (is_repeat == 0u) {
-            ir_learn_store(cmd);
-        }
+        /* Learn accepts first frame and NEC repeats (hold/repeat would
+           otherwise skip Mode/Fan after Power was learned). */
+        (void)is_repeat;
+        ir_learn_store(cmd);
         return;
     }
 
