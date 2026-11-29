@@ -25,6 +25,8 @@
 
    FW 413: main-screen fan speed LEDs LED4/5/6 follow 28303 (CXI table);
    Low/Med/High steady, Auto chase High→Med→Low; ultra-low has no LED.
+
+   FW 414: DHT22 host start pulse shortened from 18 ms to 8 ms.
 */
 
 #include "stm8s105.h"
@@ -34,7 +36,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       413u   /* 4.13 — fan speed LEDs LED4/5/6 */
+#define FW_VERSION       414u   /* 4.14 — DHT22 start pulse 8 ms */
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -169,7 +171,7 @@ static unsigned char g_dbg_have_last;
 
 /* ---- DHT22 on CN6 pin 2 → PB0 / package pin 21 ---- */
 #define DHT_INTERVAL_MS   2000u
-#define DHT_START_MS      18u     /* host start low; datasheet ≥1 ms; visible on scope */
+#define DHT_START_MS      8u      /* host start low; datasheet ≥1 ms; visible on scope */
 #define DHT_FAULT_STREAK  3u
 /* TIM2 @ HSE/16 ≈ 1.45 µs/tick.
    Bit0 high ~28 µs (~19 ticks), bit1 ~70 µs (~48 ticks). Mid ≈ 34. */
@@ -2219,7 +2221,7 @@ static void refresh_patterns(void)
 }
 
 /* ---- DHT22 (AM2302): CN6 pin 2 → PB0 / pin 21; CN6 pin 1 = GND;
-   +5 V from PROG1. Start = ~18 ms OD low. Bits = tight TIM2 poll of PB0
+   +5 V from PROG1. Start = ~8 ms OD low. Bits = tight TIM2 poll of PB0
    (EXTI only got ~13/40 — edges too fast vs ISR latency). Global IRQs stay
    on so Modbus RX is not masked for the ~5 ms frame. ---- */
 
@@ -2414,7 +2416,7 @@ static void dht22_poll(void)
     }
     g_dht_last_ms = now;
 
-    /* Host start: ~18 ms low (mux kept alive). */
+    /* Host start: ~8 ms low (mux kept alive). */
     dht_line_drive_low();
     t0 = g_ms;
     while ((unsigned int)(g_ms - t0) < DHT_START_MS) {
