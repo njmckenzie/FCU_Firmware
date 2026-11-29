@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 429** (runtime late-join IR; bench map; Down follow-up)
+- FW **46901 = 430** (mapped cmd+inv hunt; bench map; Down follow-up)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -58,6 +58,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 428:** `28301` / IR Power / panel Power clamp **on_off** to **0/1** only (never store NEC cmd). Logs of `28301=188` were bus-desync with dual Modbus masters; get/load still sanitize.
 
 **FW 429:** Runtime late-join decode — FW422's npulses≥50 bit attempt was learn-only; Power/Mode/Fan only flickered (capture) with BAD/frames=0. Truncated leaders now decode at runtime; sliding window prefers mapped cmds.
+
+**FW 430:** Deep late-join left only a cmd⊕inv tail; runtime required take≥24 with cmd at >>16 so frames incremented but `last_key=NONE`. Now hunt mapped cmd⊕inv at any 16-bit alignment (≥34 pulses, multi pstart).
 
 ## IR remote Modbus
 

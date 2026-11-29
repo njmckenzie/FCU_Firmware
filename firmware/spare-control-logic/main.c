@@ -50,6 +50,11 @@
    with status BAD / frames=0. Same gate now applies whenever the leader
    looks truncated, so mapped keys fire without 28505 armed.
 
+   FW 430: Runtime still BAD/BITS with frames≥1 but last_key=NONE — deep
+   late-join only leaves a cmd+inv tail (≤16–20 bits). Learn had take≥16;
+   runtime required take≥24 with cmd at >>16. Hunt mapped cmd⊕inv at any
+   16-bit alignment; multi pstart; skip junk pairs; accept ≥34 pulses.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -88,7 +93,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       429u   /* 4.29 — runtime late-join IR decode */
+#define FW_VERSION       430u   /* 4.30 — mapped cmd+inv hunt (deep late-join) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3282,12 +3287,9 @@ static unsigned char ir_decode_nec(void)
     g_ir_dbg_b = hi;
     late = 0u;
 
-    /* Full-looking burst with truncated/odd leader: always attempt bit
-       decode. FW422 did this for learn only; runtime Power/Mode/Fan also
-       late-join (bench Fan lead_hi≈684 < old 1400 floor → SHORT / flicker).
-       Clean frames (lo/hi in leader windows) keep late=0 so pstart skips
-       the leader pair. */
-    if (g_ir_npulses >= 50u
+    /* Truncated/odd leader → late-join. ≥34 half-periods ≈ cmd+inv tail.
+       Clean frames keep late=0 so bit extract skips the leader pair. */
+    if (g_ir_npulses >= 34u
         && (lo < IR_T_LEAD_LO_MIN
             || hi < IR_T_LEAD_HI_MIN
             || hi > IR_T_LEAD_HI_MAX)) {
@@ -3306,8 +3308,6 @@ static unsigned char ir_decode_nec(void)
         ir_fail(IR_FAIL_SHORT);
         return 0u;
     } else if (lo < IR_T_LEAD_LO_MIN) {
-        /* Short remaining mark but leader-hi still in-band and burst short
-           of 50 pulses — not enough to decode. */
         ir_fail(IR_FAIL_SHORT);
         return 0u;
     } else if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
@@ -3315,14 +3315,18 @@ static unsigned char ir_decode_nec(void)
         return 0u;
     }
 
-    /* Leader + data. Full NEC ≈ 66 half-periods; late-join may be shorter. */
-    if (g_ir_npulses < 50u) {
+    if (late != 0u) {
+        if (g_ir_npulses < 34u) {
+            ir_fail(IR_FAIL_BITS);
+            return 0u;
+        }
+    } else if (g_ir_npulses < 50u) {
         ir_fail(IR_FAIL_BITS);
         return 0u;
     }
 
-    /* Collect every data bit, then slide a 32-bit NEC window.
-       Late-join often drops the frame head; the tail still holds cmd. */
+    /* Collect bits (try several pulse starts when late), then hunt a
+       mapped cmd⊕inv — deep late-join often only keeps the 16-bit tail. */
     addr = 0u;
     addr_inv = 0u;
     cmd = 0u;
@@ -3333,45 +3337,61 @@ static unsigned char ir_decode_nec(void)
         unsigned char w;
         unsigned char found;
         unsigned char pstart;
+        unsigned char ptry;
+        unsigned char best_nbits;
 
-        nbits = 0u;
         found = 0u;
-        pstart = (late != 0u) ? 0u : 2u;
-        idx = pstart;
-        while (nbits < 40u && (unsigned char)(idx + 1u) < g_ir_npulses) {
-            lo = g_ir_pulses[idx];
-            idx++;
-            if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
-                if (!(late != 0u && nbits == 0u && lo < IR_T_BIT_LO_MIN)) {
+        best_nbits = 0u;
+        bits_got = 0u;
+
+        for (ptry = 0u; ptry < 12u; ptry++) {
+            pstart = (late != 0u) ? (unsigned char)(ptry * 2u) : 2u;
+            if (late == 0u && ptry != 0u) {
+                break; /* clean frame: only leader-skip start */
+            }
+            if ((unsigned char)(pstart + 1u) >= g_ir_npulses) {
+                break;
+            }
+
+            nbits = 0u;
+            idx = pstart;
+            while (nbits < 40u && (unsigned char)(idx + 1u) < g_ir_npulses) {
+                lo = g_ir_pulses[idx];
+                idx++;
+                if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
+                    if (late != 0u && nbits == 0u) {
+                        /* Skip junk leader remnant; drop matching space. */
+                        if (idx < g_ir_npulses) {
+                            idx++;
+                        }
+                        continue;
+                    }
                     break;
                 }
+                if (idx >= g_ir_npulses) {
+                    break;
+                }
+                hi = g_ir_pulses[idx];
+                idx++;
+                if (hi >= IR_T_BIT1_HI_MIN && hi <= IR_T_BIT1_HI_MAX) {
+                    bitbuf[nbits] = 1u;
+                } else if (hi > IR_T_BIT0_HI_MAX && hi < IR_T_BIT1_HI_MIN) {
+                    break;
+                } else {
+                    bitbuf[nbits] = 0u;
+                }
+                nbits++;
             }
-            if (idx >= g_ir_npulses) {
-                break;
+            if (nbits > best_nbits) {
+                best_nbits = nbits;
             }
-            hi = g_ir_pulses[idx];
-            idx++;
-            if (hi >= IR_T_BIT1_HI_MIN && hi <= IR_T_BIT1_HI_MAX) {
-                bitbuf[nbits] = 1u;
-            } else if (hi > IR_T_BIT0_HI_MAX && hi < IR_T_BIT1_HI_MIN) {
-                break;
-            } else {
-                bitbuf[nbits] = 0u;
+            bits_got = best_nbits;
+
+            if (nbits < 16u) {
+                continue;
             }
-            nbits++;
-        }
-        bits_got = nbits;
 
-        if (nbits < 24u) {
-            ir_fail(IR_FAIL_BITS);
-            return 0u;
-        }
-
-        {
-            unsigned char mapped_hit;
-
-            mapped_hit = 0u;
-            for (w = 0u; (unsigned char)(w + 24u) <= nbits; w++) {
+            for (w = 0u; (unsigned char)(w + 16u) <= nbits; w++) {
                 unsigned char b;
                 unsigned char a;
                 unsigned char ai;
@@ -3379,6 +3399,7 @@ static unsigned char ir_decode_nec(void)
                 unsigned char ci;
                 unsigned char take;
                 unsigned char mapped;
+                unsigned char ok;
 
                 raw = 0ul;
                 take = ((unsigned char)(nbits - w) >= 32u) ? 32u
@@ -3392,29 +3413,39 @@ static unsigned char ir_decode_nec(void)
                 ai = (unsigned char)((raw >> 8) & 0xFFul);
                 c = (unsigned char)((raw >> 16) & 0xFFul);
                 ci = (unsigned char)((raw >> 24) & 0xFFul);
+                ok = 0u;
 
                 if (take >= 32u
                     && (unsigned char)(a ^ ai) == 0xFFu
                     && (unsigned char)(c ^ ci) == 0xFFu) {
-                    /* Full frame window. */
+                    ok = 1u;
                 } else if (take >= 24u
-                           && (unsigned char)(c ^ ci) == 0xFFu
-                           && g_ir_learn == 0u) {
-                    /* Runtime: cmd+inv enough when addr truncated. */
+                           && (unsigned char)(c ^ ci) == 0xFFu) {
                     a = 0u;
                     ai = 0u;
+                    ok = 1u;
                 } else if (take >= 16u
-                           && g_ir_learn != 0u
-                           && (unsigned char)((unsigned char)(raw & 0xFFu)
+                           && (unsigned char)((unsigned char)(raw & 0xFFul)
                               ^ (unsigned char)((raw >> 8) & 0xFFul))
                                   == 0xFFu) {
-                    /* Learn truncated: treat low 16 as cmd+inv. */
+                    /* Tail-only: low 16 = cmd+inv (learn + runtime). */
                     c = (unsigned char)(raw & 0xFFul);
                     ci = (unsigned char)((raw >> 8) & 0xFFul);
                     a = 0u;
                     ai = 0u;
-                } else {
+                    ok = 1u;
+                }
+                if (ok == 0u) {
                     continue;
+                }
+
+                mapped = 0u;
+                if ((g_set.ir_power != 0xFFu && c == g_set.ir_power)
+                    || (g_set.ir_mode != 0xFFu && c == g_set.ir_mode)
+                    || (g_set.ir_fan != 0xFFu && c == g_set.ir_fan)
+                    || (g_set.ir_up != 0xFFu && c == g_set.ir_up)
+                    || (g_set.ir_down != 0xFFu && c == g_set.ir_down)) {
+                    mapped = 1u;
                 }
 
                 if (g_ir_learn != 0u) {
@@ -3454,39 +3485,29 @@ static unsigned char ir_decode_nec(void)
                     break;
                 }
 
-                /* Runtime: prefer a cmd that matches the learned map so a
-                   false ⊕0xFF window does not beat Power/Mode/Fan/Up. */
-                mapped = 0u;
-                if ((g_set.ir_power != 0xFFu && c == g_set.ir_power)
-                    || (g_set.ir_mode != 0xFFu && c == g_set.ir_mode)
-                    || (g_set.ir_fan != 0xFFu && c == g_set.ir_fan)
-                    || (g_set.ir_up != 0xFFu && c == g_set.ir_up)
-                    || (g_set.ir_down != 0xFFu && c == g_set.ir_down)) {
-                    mapped = 1u;
+                /* Runtime: only accept mapped cmds (no false ⊕0xFF apply). */
+                if (mapped == 0u) {
+                    continue;
                 }
-                if (found == 0u || (mapped != 0u && mapped_hit == 0u)) {
-                    addr = a;
-                    addr_inv = ai;
-                    cmd = c;
-                    cmd_inv = ci;
-                    found = 1u;
-                    mapped_hit = mapped;
-                }
-                if (mapped != 0u
-                    && take >= 32u
-                    && (unsigned char)(a ^ ai) == 0xFFu) {
-                    break; /* best: mapped + full frame */
-                }
+                addr = a;
+                addr_inv = ai;
+                cmd = c;
+                cmd_inv = ci;
+                found = 1u;
+                break;
+            }
+            if (found != 0u) {
+                break;
             }
         }
 
         g_ir_last_addr = (unsigned int)addr | ((unsigned int)addr_inv << 8);
         g_ir_last_cmd = cmd;
-        if (g_ir_frames < 65535u) {
-            g_ir_frames++;
-        }
 
         if (found != 0u) {
+            if (g_ir_frames < 65535u) {
+                g_ir_frames++;
+            }
             g_ir_status = IR_STS_OK;
             g_ir_fail = IR_FAIL_NONE;
             g_ir_have_last = 1u;
