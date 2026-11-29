@@ -1,11 +1,12 @@
 # FCU Controller Test Plan
 
 Nov 27, 2026 · @Nate  
-Updated Nov 28, 2026 — added Option C RPM / generator-Hz tables from the firmware math, firmware 408 caveats, and pin-level bench setup.
+Updated Nov 28, 2026 — added Option C RPM / generator-Hz tables from the firmware math, firmware 408 caveats, and pin-level bench setup.  
+Updated Nov 29, 2026 — FW 416 matrix expect sync (useful-coil pots for B06–B09, B10 8 s Up/Down, fixed Heat follows SP, Result in column B with Pass/Fail row colors).
 
 ## How to use the matrix
 
-The [FCU Controller Test Matrix](FCU%20Controller%20Test%20Matrix.xlsx) has 75 tests: 63 on the bench, then 12 in the unit. Each row gives the mode, fan setting, setpoints, room and coil temperatures, what to do, the expected result and which registers or indicators to watch. Fill in Actual and Result (Pass, Fail, Blocked, Not run) as you go.
+The [FCU Controller Test Matrix](FCU%20Controller%20Test%20Matrix.xlsx) has 75 tests: 63 on the bench, then 12 in the unit. Each row gives the mode, fan setting, setpoints, room and coil temperatures, what to do, the expected result and which registers or indicators to watch. **Result** is column **B** (next to ID); the sheet freezes ID + Result, and rows turn green on Pass / red on Fail. Fill in Actual and Result (Pass, Fail, Blocked, Not run) as you go.
 
 **Order:** run the bench tests in ID order. The core group (B01–B24) proves basic functions before the seasonal groups rely on them. Then run the unit tests in each season as it arrives.
 
@@ -66,8 +67,8 @@ Writing expected results turned up five places where the written spec was unclea
    **Expect:** valve closed and fan off. Do not expect “1 minute every 15” cycling unless that feature is added later.
 
 4. **Fan fault recovery (B09).**  
-   **408 today:** if the fan is still commanded on and the tach returns, E0 clears by itself and the fan loop restarts — no Power press required.  
-   **Recommend:** auto-clear is expected. Stop the generator (E0), start it again, expect 46808 → 0 without a restart.
+   **408+ today:** if the fan is still commanded on and the tach returns, E0 clears by itself and the fan loop restarts — no Power press required.  
+   **Expect:** auto-clear. Stop the generator (E0), start it again, expect 46808 → 0 without a restart. Matrix Notes match this (no longer a SPEC GAP).
 
 5. **Room temperature on two digits (SH05).**  
    **408 today:** the panel shows whole °F, rounded (`(tenths + 5) / 10`). So 67.4 °F shows as 67. Tenths stay in Modbus 46801.  
@@ -140,9 +141,9 @@ With Kp = 200 and Ti off, a **4 °F** error is only about **8 % → 588 rpm**, n
 
 Fan target **0** (FW 416+). Fan why-code **8** = `OFF_SP` (no climate demand). Do not expect Cool min-after-valve-close.
 
-### Fixed speeds (matrix B06–B08)
+### Fixed speeds (matrix B06–B09)
 
-FW 416+: fixed speeds in Cool/Heat only run while SP demand is active. B06–B09 use Cool SP **68** / Heat SP **78** so room ~70 °F has cool demand.
+FW 416+: fixed speeds in Cool/Heat only run while SP demand is active. B06–B09 use Cool SP **68** / Heat SP **78** so room ~70 °F has cool demand. That is not enough by itself: with Coil = Room = 70 °F the unit stays **`46921 = 3 OFF_COIL`** and **`46815 = 0`**. Set the coil pot to about **50–60 °F** (ΔT ≥ 10 °F on) and leave OFF_COIL before scoring speeds. Restore Heat **68** / Cool **78** after B09 (or before W01). Fixed Heat (W11) also follows SP: demand → fixed rpm; close side → fan 0.
 
 | Fan (28303) | Target rpm | Generator Hz |
 | --- | --- | --- |
@@ -151,6 +152,10 @@ FW 416+: fixed speeds in Cool/Heat only run while SP demand is active. B06–B09
 | Medium (3) | 1300 | 260 |
 | High (4) | 1600 | 320 |
 | Custom (7), e.g. 1150 | value in 28407 | rpm ÷ 5 (1150 → 230 Hz) |
+
+### Main-screen Up/Down setpoint (B10)
+
+FW 415+: on the main screen in **Cool** or **Heat** only (unit ON), edge presses show then adjust the active SP (±1 °F). Idle **~8 s** returns the digits to room temp. Clamps are param **01/02** (default 86 / 46). Cool writes **28310**; Heat writes **28311**. Ignored in Auto / Fan / Dehum / Power off. Modbus writes to those registers update EEPROM but **do not** enter the 8 s SP-show.
 
 ### What to watch on each PI step
 
