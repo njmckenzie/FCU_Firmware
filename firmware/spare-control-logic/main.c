@@ -115,6 +115,11 @@
    adopt; EEPROM state stays). Relative ±1 °F Up/Down. EEPROM/menu/Modbus
    IR remote lockout (param 15 / 28322); panel never locked.
 
+   FW 446: Display flicker — quiet IR waits froze mux ~100–180 ms (and
+   32 ms on PE0 glitches from panel). Mux during long spaces only (wait
+   for fall, elapsed >~4 ms); debounce PE0 falls; early-abort non-leader
+   first marks with short second-edge timeout (no 32 ms quiet sit).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -153,7 +158,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       445u   /* 4.45 — baseline-only first IR + remote lock */
+#define FW_VERSION       446u   /* 4.46 — mux during long IR spaces; less flicker */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -348,6 +353,7 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
 #define IR_T_GLITCH_MAX    200u  /* ~290 µs — first mark shorter = noise */
 #define IR_T_SECOND_EDGE  1800u  /* ~2.6 ms — non-leader mark must see next edge */
+#define IR_T_MUX_SPACE    3000u  /* ~4.3 ms — past bit-space; mux while waiting fall */
 #define IR_RETRY_MAX         4u  /* false-start → wait-fall → recapture tries */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
 #define IR_PULSE_MAX       140u  /* Gree full frame ~130–140 half-periods */
@@ -3350,22 +3356,60 @@ static void ir_init(void)
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
-   FW437: no tick_service — mux PE1 RMW during leader stretch falsely
-   rises PE0 (~1 ms) and aborts a real NEC the scope still shows. UART
-   RX IRQ stays on. */
+   Never mux while waiting for rise (mark / leader) — PE1 couples into
+   PE0 and false-ends the mark (FW437). During long spaces (wait for
+   fall, elapsed > IR_T_MUX_SPACE) mux_poll keeps digits alive through
+   the Gree ~20 ms mid-gap and end idle. Falling edges are debounced
+   (~500 µs) so brief PE1 glitches are ignored. UART RX IRQ stays on. */
 static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
     unsigned int now;
+    unsigned int tfall;
+    unsigned char mux_ok;
 
     t0 = tim2_cnt();
-    while (ir_pe0() != level) {
+    mux_ok = 0u;
+    for (;;) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
         }
+        if (ir_pe0() == level) {
+            if (level != 0u) {
+                return 1u; /* rise — accept immediately */
+            }
+            /* Bit spaces: accept fall immediately (timing-critical).
+               Long gaps (where we mux): debounce so PE1 glitches drop. */
+            if ((unsigned int)(now - t0) < IR_T_MUX_SPACE) {
+                return 1u;
+            }
+            tfall = tim2_cnt();
+            while (ir_pe0() == 0u) {
+                now = tim2_cnt();
+                if ((unsigned int)(now - tfall) >= IR_T_START_QUAL) {
+                    return 1u;
+                }
+                if ((unsigned int)(now - t0) >= timeout_ticks) {
+                    return 0u;
+                }
+            }
+            /* Bounced high — keep waiting for a real fall. */
+            continue;
+        }
+        /* Long space only: refresh one mux slot (past bit 0/1 spaces). */
+        if (level == 0u
+            && mux_ok == 0u
+            && (unsigned int)(now - t0) >= IR_T_MUX_SPACE) {
+            mux_poll();
+            mux_ok = 1u;
+        } else if (level == 0u
+                   && mux_ok != 0u
+                   && ((unsigned int)(now - t0) & 0x3FFu) == 0u) {
+            /* Occasional extra slot during ~20–32 ms gaps. */
+            mux_poll();
+        }
     }
-    return 1u;
 }
 
 /* Wait for next PE0 falling edge (AGC/glitch → real leader). */
@@ -4061,7 +4105,16 @@ retry_capture:
     expect = 1u; /* waiting for high */
     t0 = tim2_cnt();
     for (;;) {
-        if (ir_wait_level(expect, IR_T_GAP_IDLE) == 0u) {
+        unsigned int edge_to;
+
+        /* Non-leader first mark: don't sit quiet for full GAP_IDLE (flicker). */
+        edge_to = IR_T_GAP_IDLE;
+        if (expect == 0u
+            && g_ir_npulses == 1u
+            && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
+            edge_to = IR_T_SECOND_EDGE;
+        }
+        if (ir_wait_level(expect, edge_to) == 0u) {
             /* Idle timeout: end of burst (or never saw edge). */
             if (g_ir_npulses == 0u) {
                 if (tries < IR_RETRY_MAX && ir_wait_fall_retry() != 0u) {
@@ -4069,6 +4122,22 @@ retry_capture:
                     goto retry_capture;
                 }
                 ir_fail(IR_FAIL_TIMEOUT);
+                g_ir_busy = 0u;
+                g_ir_prev_pe0 = ir_pe0();
+                return;
+            }
+            /* Short first mark + no follow-up → glitch; drop quietly. */
+            if (g_ir_npulses == 1u
+                && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
+                if (g_ir_false_starts < 65535u) {
+                    g_ir_false_starts++;
+                }
+                if (tries < IR_RETRY_MAX && ir_wait_fall_retry() != 0u) {
+                    tries++;
+                    goto retry_capture;
+                }
+                g_ir_status = IR_STS_IDLE;
+                g_ir_fail = IR_FAIL_SHORT;
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
                 return;
@@ -4155,6 +4224,10 @@ retry_capture:
     }
     g_ir_busy = 0u;
     g_ir_prev_pe0 = ir_pe0();
+    /* Catch up display after quiet bit-phase. */
+    mux_poll();
+    mux_poll();
+    mux_poll();
 }
 
 static void ir_learn_store(unsigned char cmd)

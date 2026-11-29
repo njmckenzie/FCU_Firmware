@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 445** (baseline-only first IR; ±1 °F; remote lock **28322** / menu **15**)
+- FW **46901 = 446** (mux during long IR spaces; baseline-only first IR; lock **28322**)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -90,6 +90,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 444:** Apply only Gree fields that **changed vs last frame**. First frame **adopts** Power/Mode/Fan once (no SP bump); later Up/Down stay ±1 °F.
 
 **FW 445:** Design lock — first IR frame is **baseline only** (no Power/Mode/Fan adopt; keep EEPROM state). Later frames still delta-only with **±1 °F** Up/Down. **IR remote lockout** (not panel): menu **param 15**, Modbus **28322** (0=remote OK, 1=ignore IR apply); EEPROM bit in settings byte 29; panel buttons always work.
+
+**FW 446:** Cut display flicker during IR — `mux_poll` during long spaces only (Gree ~20 ms mid-gap / end idle; never while waiting for mark rise). Debounce long-gap falls. Non-leader first marks early-abort (~2.6 ms) instead of sitting quiet for 32 ms.
 
 ## IR remote Modbus
 
