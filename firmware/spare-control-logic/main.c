@@ -66,6 +66,10 @@
    FW 425: Learn pulse-start search — deep late-join leaves a data bit in
    pulses[0]/[1] (bench Down: lo=667 hi=1669 = NEC 1-bit). Try extracting
    NEC bits starting at pulse idx 0,2,4,… then require addr+cmd ⊕0xFF.
+
+   FW 426: Sliding 32-bit window over all captured data bits (late-join loses
+   the frame head; Down kept finding Fan's 0). Prefer windows where addr+cmd
+   both ⊕0xFF and cmd is not already mapped (learn).
 */
 
 #include "stm8s105.h"
@@ -75,7 +79,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       425u   /* 4.25 — IR learn: pulse-start search */
+#define FW_VERSION       426u   /* 4.26 — IR: sliding NEC window for late-join */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29). */
 #define IR_DEF_POWER     188u   /* 0xBC */
 #define IR_DEF_MODE       24u   /* 0x18 */
@@ -3302,128 +3306,128 @@ static unsigned char ir_decode_nec(void)
         return 0u;
     }
 
-    /* Extract NEC bits starting at pulse index `start`. */
+    /* Collect every data bit, then slide a 32-bit NEC window.
+       Late-join often drops the frame head; the tail still holds cmd. */
     addr = 0u;
     addr_inv = 0u;
     cmd = 0u;
     cmd_inv = 0u;
     {
-        unsigned char start;
-        unsigned char start_max;
+        unsigned char bitbuf[40];
+        unsigned char nbits;
+        unsigned char w;
         unsigned char found;
+        unsigned char pstart;
 
+        nbits = 0u;
         found = 0u;
-        /* Learn + late: pulses[0]/[1] may already be a data bit — try
-           several even start indices. Runtime: start at 2 (after leader). */
-        if (g_ir_learn != 0u && late != 0u) {
-            start = 0u;
-            start_max = 10u;
-        } else {
-            start = 2u;
-            start_max = 2u;
+        pstart = (late != 0u) ? 0u : 2u;
+        idx = pstart;
+        while (nbits < 40u && (unsigned char)(idx + 1u) < g_ir_npulses) {
+            lo = g_ir_pulses[idx];
+            idx++;
+            if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
+                if (!(late != 0u && nbits == 0u && lo < IR_T_BIT_LO_MIN)) {
+                    break;
+                }
+            }
+            if (idx >= g_ir_npulses) {
+                break;
+            }
+            hi = g_ir_pulses[idx];
+            idx++;
+            if (hi >= IR_T_BIT1_HI_MIN && hi <= IR_T_BIT1_HI_MAX) {
+                bitbuf[nbits] = 1u;
+            } else if (hi > IR_T_BIT0_HI_MAX && hi < IR_T_BIT1_HI_MIN) {
+                break;
+            } else {
+                bitbuf[nbits] = 0u;
+            }
+            nbits++;
+        }
+        bits_got = nbits;
+
+        if (nbits < 24u) {
+            ir_fail(IR_FAIL_BITS);
+            return 0u;
         }
 
-        for (; start <= start_max; start = (unsigned char)(start + 2u)) {
-            unsigned char sh;
+        for (w = 0u; (unsigned char)(w + 24u) <= nbits; w++) {
+            unsigned char b;
+            unsigned char a;
+            unsigned char ai;
+            unsigned char c;
+            unsigned char ci;
+            unsigned char take;
 
             raw = 0ul;
-            idx = start;
-            bits_got = 0u;
-            for (bit = 0u; bit < 32u; bit++) {
-                if (idx >= g_ir_npulses) {
-                    break;
+            take = ((unsigned char)(nbits - w) >= 32u) ? 32u
+                 : (unsigned char)(nbits - w);
+            for (b = 0u; b < take; b++) {
+                if (bitbuf[(unsigned char)(w + b)] != 0u) {
+                    raw |= (1ul << b);
                 }
-                lo = g_ir_pulses[idx];
-                idx++;
-                if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
-                    if (!(late != 0u && bit == 0u && lo < IR_T_BIT_LO_MIN)) {
-                        break;
-                    }
-                }
-                if (idx >= g_ir_npulses) {
-                    bits_got = (unsigned char)(bit + 1u);
-                    break;
-                }
-                hi = g_ir_pulses[idx];
-                idx++;
-                if (hi >= IR_T_BIT1_HI_MIN && hi <= IR_T_BIT1_HI_MAX) {
-                    raw |= (1ul << bit);
-                } else if (hi > IR_T_BIT0_HI_MAX && hi < IR_T_BIT1_HI_MIN) {
-                    break;
-                }
-                bits_got = (unsigned char)(bit + 1u);
             }
+            a = (unsigned char)(raw & 0xFFul);
+            ai = (unsigned char)((raw >> 8) & 0xFFul);
+            c = (unsigned char)((raw >> 16) & 0xFFul);
+            ci = (unsigned char)((raw >> 24) & 0xFFul);
 
-            if (bits_got < 24u) {
+            if (take >= 32u
+                && (unsigned char)(a ^ ai) == 0xFFu
+                && (unsigned char)(c ^ ci) == 0xFFu) {
+                /* Full frame window. */
+            } else if (take >= 24u
+                       && (unsigned char)(c ^ ci) == 0xFFu
+                       && g_ir_learn == 0u) {
+                /* Runtime: cmd+inv enough when addr truncated. */
+                a = 0u;
+                ai = 0u;
+            } else if (take >= 16u
+                       && g_ir_learn != 0u
+                       && (unsigned char)((unsigned char)(raw & 0xFFu)
+                          ^ (unsigned char)((raw >> 8) & 0xFFul)) == 0xFFu) {
+                /* Learn truncated: treat low 16 as cmd+inv. */
+                c = (unsigned char)(raw & 0xFFul);
+                ci = (unsigned char)((raw >> 8) & 0xFFul);
+                a = 0u;
+                ai = 0u;
+            } else {
                 continue;
             }
 
-            /* Bit-shift refine within this pulse alignment. */
-            for (sh = 0u; sh < 8u; sh++) {
-                unsigned long r;
-                unsigned char a;
-                unsigned char ai;
-                unsigned char c;
-                unsigned char ci;
+            if (g_ir_learn != 0u) {
+                unsigned char slot;
+                unsigned char clash;
 
-                if ((unsigned char)(bits_got - sh) < 24u) {
-                    break;
+                slot = g_ir_learn;
+                clash = 0u;
+                if (slot != 1u && g_set.ir_power != 0xFFu && c == g_set.ir_power) {
+                    clash = 1u;
                 }
-                r = raw >> sh;
-                a = (unsigned char)(r & 0xFFul);
-                ai = (unsigned char)((r >> 8) & 0xFFul);
-                c = (unsigned char)((r >> 16) & 0xFFul);
-                ci = (unsigned char)((r >> 24) & 0xFFul);
-                if ((unsigned char)(a ^ ai) != 0xFFu) {
+                if (slot != 2u && g_set.ir_mode != 0xFFu && c == g_set.ir_mode) {
+                    clash = 1u;
+                }
+                if (slot != 3u && g_set.ir_fan != 0xFFu && c == g_set.ir_fan) {
+                    clash = 1u;
+                }
+                if (slot != 4u && g_set.ir_up != 0xFFu && c == g_set.ir_up) {
+                    clash = 1u;
+                }
+                if (slot != 5u && g_set.ir_down != 0xFFu && c == g_set.ir_down) {
+                    clash = 1u;
+                }
+                if (clash != 0u) {
                     continue;
                 }
-                if ((unsigned char)(c ^ ci) != 0xFFu) {
-                    continue;
-                }
-                /* Learn: skip cmds already mapped to another key. */
-                if (g_ir_learn != 0u) {
-                    unsigned char slot;
-                    unsigned char clash;
-
-                    slot = g_ir_learn;
-                    clash = 0u;
-                    if (slot != 1u && g_set.ir_power != 0xFFu && c == g_set.ir_power) {
-                        clash = 1u;
-                    } else if (slot != 2u && g_set.ir_mode != 0xFFu && c == g_set.ir_mode) {
-                        clash = 1u;
-                    } else if (slot != 3u && g_set.ir_fan != 0xFFu && c == g_set.ir_fan) {
-                        clash = 1u;
-                    } else if (slot != 4u && g_set.ir_up != 0xFFu && c == g_set.ir_up) {
-                        clash = 1u;
-                    } else if (slot != 5u && g_set.ir_down != 0xFFu && c == g_set.ir_down) {
-                        clash = 1u;
-                    }
-                    if (clash != 0u) {
-                        continue;
-                    }
-                }
-                addr = a;
-                addr_inv = ai;
-                cmd = c;
-                cmd_inv = ci;
-                found = 1u;
-                break;
-            }
-            if (found != 0u) {
-                break;
             }
 
-            /* Runtime path: accept cmd⊕inv even if addr inverse weak. */
-            if (g_ir_learn == 0u) {
-                cmd = (unsigned char)((raw >> 16) & 0xFFul);
-                cmd_inv = (unsigned char)((raw >> 24) & 0xFFul);
-                if ((unsigned char)(cmd ^ cmd_inv) == 0xFFu) {
-                    addr = (unsigned char)(raw & 0xFFul);
-                    addr_inv = (unsigned char)((raw >> 8) & 0xFFul);
-                    found = 1u;
-                    break;
-                }
-            }
+            addr = a;
+            addr_inv = ai;
+            cmd = c;
+            cmd_inv = ci;
+            found = 1u;
+            break;
         }
 
         g_ir_last_addr = (unsigned int)addr | ((unsigned int)addr_inv << 8);
