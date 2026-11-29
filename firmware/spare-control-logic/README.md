@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 413** (fan speed LEDs LED4/5/6; on top of FW 412 mode LEDs)
+- FW **46901 = 414** (DHT22 start pulse 8 ms; on top of FW 413 fan speed LEDs)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -27,6 +27,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 413:** Main-screen fan speed LEDs follow **28303** / **46803**: **LED6** Low, **LED5** Med, **LED4** High (steady); Auto chases High→Med→Low every 500 ms; ultra-low has no dedicated LED.
 
+**FW 414:** DHT22 host start pulse shortened from ~18 ms to **8 ms** (`DHT_START_MS`).
+
 ## DHT22 / humidity Modbus (Poll these)
 
 | Reg | R/W | Meaning |
@@ -43,7 +45,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**413**) |
+| **46901** | R | Firmware version (**414**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |
@@ -90,7 +92,7 @@ Freeze/faults still win.
 **Primary (no new clip):** use the USB–RS-485 adapter you already have.
 
 1. Confirm spare board and DHT22 hookup unchanged (CN6 pin 1 GND, CN6 pin 2 → **PB0 / pin 21**, +5 V from PROG1).
-2. After Nate OK to flash FW 413, expect **46901 = 413**. With **28301=0**, digits and LEDs should be dark. Mode LEDs must match **28302**; speed LEDs must match **28303**.
+2. After Nate OK to flash FW 414, expect **46901 = 414**. With **28301=0**, digits and LEDs should be dark. Mode LEDs must match **28302**; speed LEDs must match **28303**.
 3. Watch live why-codes:
    `mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 2 /dev/ttyUSB0`
 4. Watch the event ring (poll when **46930** changes):
@@ -119,12 +121,12 @@ cd tools/control-harness && make run
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
 3. ST-LINK: **SWIM / GND / RST** only when flashing.
 4. `cd firmware/spare-control-logic && make && make flash`
-5. Expect **46901 = 413**.
+5. Expect **46901 = 414**.
 
 ### Retest after flash
 
 ```
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 413
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 414
 mbpoll -a 15 -b 9600 -t 3 -r 46811 -c 6 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46914 -c 1 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0   # hi byte → bits (want 40 = 0x28xx)
