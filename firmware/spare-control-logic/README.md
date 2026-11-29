@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 419** (IR raw pulse dump + tougher NEC; includes FW 418 IR)
+- FW **46901 = 420** (IR late-join NEC when npulses≥50; includes FW 419 dump)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -38,6 +38,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 418:** IR remote on **PE0 / package pin 36** (display REC1). NEC demod decode via TIM2 µs timing (no Port-E EXTI — PE1 mux would flood it). Power / Mode / Fan / Up / Down match the panel actions. Command bytes are AGENT_CONTEXT §9.3 unknowns (`IR_DEF_*` = `0xFF` unmapped until learned). Learn: write **28505** = 1..5 then press the remote key (saves to EEPROM). Or write **28510–28514** directly.
 
 **FW 419:** Tougher IR capture after FW418 Power-press → status BAD. Raw half-period dump (**46946–46956**), require a real leader before NEC, keep LEARN armed on soft fails, looser bit windows.
+
+**FW 420:** Late-join fix — bench Power showed **npulses=55** but fail SHORT (joined end of leader, lead_hi≈2.4 ms). When npulses≥50 accept shortened leader space and decode; while **28505** learn is armed, store cmd even if inverse check is incomplete.
 
 ## IR remote Modbus
 
@@ -85,7 +87,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**419**) |
+| **46901** | R | Firmware version (**420**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |

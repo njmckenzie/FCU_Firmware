@@ -44,6 +44,10 @@
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
+
+   FW 420: Late-join NEC — when npulses ≥ 50, accept a shortened leader
+   space (~2.2 ms) and still decode bits; while learn is armed, store the
+   cmd even if addr/cmd inverse check fails (bench: 55 pulses, fail SHORT).
 */
 
 #include "stm8s105.h"
@@ -53,7 +57,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       419u   /* 4.19 — IR raw pulse dump + tougher NEC capture */
+#define FW_VERSION       420u   /* 4.20 — IR late-join NEC when npulses≥50 */
 /* AGENT_CONTEXT §9.3 — NEC command bytes unknown until scoped/learned.
    0xFF = unmapped. Override here after a capture, or learn via 28505. */
 #define IR_DEF_POWER     0xFFu
@@ -3210,7 +3214,8 @@ static unsigned char ir_pulse_u100(unsigned int ticks)
     return (unsigned char)v;
 }
 
-/* Decode NEC from g_ir_pulses[] (index 0 = leader low). Returns 1 on OK. */
+/* Decode NEC from g_ir_pulses[] (index 0 = leader low). Returns 1 on OK.
+   FW420: late-join path when npulses ≥ 50 (bench Power: 55 pulses, SHORT). */
 static unsigned char ir_decode_nec(void)
 {
     unsigned int lo;
@@ -3222,6 +3227,8 @@ static unsigned char ir_decode_nec(void)
     unsigned char addr_inv;
     unsigned char cmd;
     unsigned char cmd_inv;
+    unsigned char late;
+    unsigned char bits_got;
 
     if (g_ir_npulses < 3u) {
         ir_fail(IR_FAIL_BITS);
@@ -3232,6 +3239,7 @@ static unsigned char ir_decode_nec(void)
     hi = g_ir_pulses[1];
     g_ir_dbg_a = lo;
     g_ir_dbg_b = hi;
+    late = 0u;
 
     /* Repeat: long low + ~2.25 ms high (only if we already have a cmd). */
     if (lo >= IR_T_LEAD_LO_MIN && hi <= IR_T_LEAD_RPT_MAX) {
@@ -3249,8 +3257,12 @@ static unsigned char ir_decode_nec(void)
     }
 
     if (lo < IR_T_LEAD_LO_MIN) {
-        /* Late join or data-bit — only continue if space looks like leader. */
-        if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
+        /* Late join into leader mark. Bench saw lead_hi ≈ 2.4 ms with
+           55 half-periods — still enough for a usable bit stream. */
+        if (g_ir_npulses >= 50u
+            && hi >= 1400u && hi <= IR_T_LEAD_HI_MAX) {
+            late = 1u; /* continue; data at idx 2 */
+        } else if (hi < IR_T_LEAD_HI_MIN || hi > IR_T_LEAD_HI_MAX) {
             ir_fail(IR_FAIL_SHORT);
             return 0u;
         }
@@ -3259,7 +3271,7 @@ static unsigned char ir_decode_nec(void)
         return 0u;
     }
 
-    /* Leader + 32×(mark+space) ≈ 66 half-periods; stop may omit last space. */
+    /* Leader + data. Full NEC ≈ 66 half-periods; late-join may be shorter. */
     if (g_ir_npulses < 50u) {
         ir_fail(IR_FAIL_BITS);
         return 0u;
@@ -3267,27 +3279,21 @@ static unsigned char ir_decode_nec(void)
 
     raw = 0ul;
     idx = 2u; /* first data mark */
+    bits_got = 0u;
     for (bit = 0u; bit < 32u; bit++) {
-        if ((unsigned char)(idx + 1u) > g_ir_npulses) {
-            /* Last bit space omitted (idle) — treat as 0 if mark was OK. */
-            if (bit == 31u && idx < g_ir_npulses) {
-                lo = g_ir_pulses[idx];
-                if (lo >= IR_T_BIT_LO_MIN && lo <= IR_T_BIT_LO_MAX) {
-                    /* space missing → bit 0 */
-                    break;
-                }
-            }
-            ir_fail(IR_FAIL_BITS);
-            return 0u;
+        if (idx >= g_ir_npulses) {
+            break;
         }
         lo = g_ir_pulses[idx];
         idx++;
+        /* Late-join first mark may be a remnant — allow shorter. */
         if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
-            ir_fail(IR_FAIL_BITS);
-            return 0u;
+            if (!(late != 0u && bit == 0u && lo < IR_T_BIT_LO_MIN)) {
+                break;
+            }
         }
         if (idx >= g_ir_npulses) {
-            /* No space — bit 0 */
+            bits_got = (unsigned char)(bit + 1u);
             break;
         }
         hi = g_ir_pulses[idx];
@@ -3295,10 +3301,15 @@ static unsigned char ir_decode_nec(void)
         if (hi >= IR_T_BIT1_HI_MIN && hi <= IR_T_BIT1_HI_MAX) {
             raw |= (1ul << bit);
         } else if (hi > IR_T_BIT0_HI_MAX && hi < IR_T_BIT1_HI_MIN) {
-            ir_fail(IR_FAIL_BITS);
-            return 0u;
+            break;
         }
-        /* else bit 0 */
+        bits_got = (unsigned char)(bit + 1u);
+    }
+
+    /* Need enough bits to form addr+cmd (16) at least; prefer 24+. */
+    if (bits_got < 16u) {
+        ir_fail(IR_FAIL_BITS);
+        return 0u;
     }
 
     addr = (unsigned char)(raw & 0xFFul);
@@ -3312,8 +3323,8 @@ static unsigned char ir_decode_nec(void)
         g_ir_frames++;
     }
 
-    /* Prefer cmd ⊕ ~cmd; also accept if addr looks extended. */
-    if ((unsigned char)(cmd ^ cmd_inv) == 0xFFu) {
+    /* Prefer cmd ⊕ ~cmd. */
+    if (bits_got >= 24u && (unsigned char)(cmd ^ cmd_inv) == 0xFFu) {
         g_ir_status = IR_STS_OK;
         g_ir_fail = IR_FAIL_NONE;
         g_ir_have_last = 1u;
@@ -3321,8 +3332,27 @@ static unsigned char ir_decode_nec(void)
         return 1u;
     }
 
-    /* Non-NEC / check fail: still publish raw cmd for diagnosis. */
-    ir_fail(IR_FAIL_CHECK);
+    /* Learn mode: Nate pressed on purpose — store cmd even if inverse
+       check fails or we only got 16–23 bits (late join truncated). */
+    if (g_ir_learn != 0u && bits_got >= 16u) {
+        if (bits_got < 24u) {
+            /* Cmd may sit in different alignment; use mid bytes as cmd. */
+            cmd = (unsigned char)((raw >> 8) & 0xFFul);
+            g_ir_last_cmd = cmd;
+        }
+        g_ir_status = IR_STS_OK;
+        g_ir_fail = IR_FAIL_NONE;
+        g_ir_have_last = 1u;
+        ir_apply_cmd(cmd, 0u);
+        return 1u;
+    }
+
+    if (bits_got >= 24u && (unsigned char)(cmd ^ cmd_inv) != 0xFFu) {
+        ir_fail(IR_FAIL_CHECK);
+        return 0u;
+    }
+
+    ir_fail(IR_FAIL_BITS);
     return 0u;
 }
 
