@@ -90,6 +90,10 @@
    when full (drop oldest 24, keep 48); Modbus dump shows last 48; late-join
    skips long gaps instead of aborting bit extract; more pstart tries.
 
+   FW 439: Power np=57 still BITS — tail dump alone had no 188⊕inv; FW438
+   skip-both on bad lo ate the next mark after phase slip. Dump first 48
+   again (frame head); single-half-period resync; try odd + even pstarts.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -128,7 +132,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       438u   /* 4.38 — keep-tail IR capture + late-join gaps */
+#define FW_VERSION       439u   /* 4.39 — IR phase resync + head pulse dump */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -2060,17 +2064,12 @@ static unsigned int input_get(unsigned int addr)
     case 46971u:
     case 46972u: {
         /* Packed pulse dump: 24 regs × two pulses (100 µs units) = 48.
-           When np>48, show the *last* 48 (cmd⊕inv lives in the tail). */
+           Always pulses[0..47] so late-join head is visible (FW439). */
         unsigned char base;
-        unsigned char off;
         unsigned char p0;
         unsigned char p1;
 
-        off = 0u;
-        if (g_ir_npulses > 48u) {
-            off = (unsigned char)(g_ir_npulses - 48u);
-        }
-        base = (unsigned char)((addr - 46949u) * 2u + off);
+        base = (unsigned char)((addr - 46949u) * 2u);
         p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
         p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
            ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
@@ -3425,7 +3424,13 @@ static unsigned char ir_decode_nec(void)
         bits_got = 0u;
 
         for (ptry = 0u; ptry < 24u; ptry++) {
-            pstart = (late != 0u) ? (unsigned char)(ptry * 2u) : 2u;
+            /* Late: even then odd half-period starts (phase slip). */
+            if (late != 0u) {
+                pstart = (ptry < 12u) ? (unsigned char)(ptry * 2u)
+                       : (unsigned char)(1u + (unsigned char)(ptry - 12u) * 2u);
+            } else {
+                pstart = 2u;
+            }
             if (late == 0u && ptry != 0u) {
                 break; /* clean frame: only leader-skip start */
             }
@@ -3440,10 +3445,8 @@ static unsigned char ir_decode_nec(void)
                 idx++;
                 if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
                     if (late != 0u) {
-                        /* Skip junk / phase-slip mark; drop matching space. */
-                        if (idx < g_ir_npulses) {
-                            idx++;
-                        }
+                        /* Phase slip: skip only this half-period so the
+                           next edge can become the mark (FW439). */
                         continue;
                     }
                     break;
@@ -3456,8 +3459,9 @@ static unsigned char ir_decode_nec(void)
                 /* Midpoint classify — no dead-zone break (FW431). */
                 if (hi > IR_T_BIT1_HI_MAX) {
                     if (late != 0u) {
-                        /* Frame gap / stretch — keep hunting past it. */
-                        continue;
+                        /* Long gap: do not consume as space — put back. */
+                        idx--;
+                        break;
                     }
                     break;
                 }
