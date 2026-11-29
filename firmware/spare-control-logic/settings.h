@@ -38,7 +38,14 @@
 #define SET_OFF_CUSTOM_LO  21u
 #define SET_OFF_CUSTOM_HI  22u
 #define SET_OFF_MB_TEMP_F  23u
-/* 24..29 reserved */
+/* 24..28 = IR NEC command bytes (Power/Mode/Fan/Up/Down); 29 = map magic */
+#define SET_OFF_IR_POWER   24u
+#define SET_OFF_IR_MODE    25u
+#define SET_OFF_IR_FAN     26u
+#define SET_OFF_IR_UP      27u
+#define SET_OFF_IR_DOWN    28u
+#define SET_OFF_IR_MAGIC   29u
+#define SET_IR_MAGIC       0xC1u  /* present → IR map bytes are valid */
 #define SET_OFF_SUM_LO     30u
 #define SET_OFF_SUM_HI     31u
 #define SETTINGS_SUM_LEN   30u  /* bytes before checksum */
@@ -64,6 +71,13 @@ typedef struct {
     unsigned int  fan_max_rpm;
     unsigned int  custom_rpm;
     unsigned char mb_temp_f;
+    /* NEC command bytes for panel-equivalent remote keys (0xFF = unmapped). */
+    unsigned char ir_power;
+    unsigned char ir_mode;
+    unsigned char ir_fan;
+    unsigned char ir_up;
+    unsigned char ir_down;
+    unsigned char ir_map_ok; /* 1 = EEPROM magic matched / learned */
 } settings_t;
 
 /* EEPROM driver errors (46918). */

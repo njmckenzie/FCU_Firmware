@@ -61,9 +61,9 @@ Where the bench work stands. Details live under `firmware/` READMEs and Project 
 - `firmware/spare-settings-writes` — step 4: AT24C02-class EEPROM (PB5/PB6), settings menu, FC 06/16 writes; on **main** (PR #23/#24, FW 205).
 - `firmware/spare-fan-loop` — step 5: TIM3 PD2 / pin 39 PWM (active low), PE2 / pin 34 tach **poll-only**, PI rpm loop, E0; FW **310** on **main** (PR #25).
 - `firmware/spare-valve-relay` — step 6 (partial): **PB4 / pin 17** → ULN IN3 → **RLY1** valve; Modbus **46805**; bench override **28501/28502** (30 min auto-clear); FW **401**; on **main** (PR #26). Hardware-only; no climate logic.
-- `firmware/spare-control-logic` — step 6–7 (climate + DHT22): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; FW **411** (E0 clears when **PE2 / pin 34** tach returns + 3 s fan-arm grace; on top of FW **410** blank-off / debounce); **not flashed** until Nate OK. (Step 6 climate = PR #27 / FW 403; DHT = PR #28 / FW 406; TIM2 = PR #31 / FW 408; why-ring = PR #30 / FW 409; blank-off = PR #33 / FW 410.) Chip on spare may report **46901=410** until flash.
+- `firmware/spare-control-logic` — step 6–8 (climate + DHT22 + IR): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; **IR REC1 → PE0 / pin 36** NEC decode + learn map (**28505**, **28510–28514**, diag **46940–46945**); FW **418**. (Step 6 climate = PR #27 / FW 403; DHT = PR #28 / FW 406; TIM2 = PR #31 / FW 408; why-ring = PR #30 / FW 409; blank-off = PR #33 / FW 410; IR = FW 418.)
 
-**Still ahead:** IR remote, EEPROM save of 284xx tuning, PID step test in the unit, full control polish (sections 5–8).
+**Still ahead:** EEPROM save of 284xx tuning, PID step test in the unit, full control polish; IR key codes still §9.3 until learned/captured (F.Cool / F.Heat / timers / sleep optional).
 
 **Safety (do not skip):**
 - Unlock and flash **only with Nate’s explicit OK**, and only on the named board (spare until he says otherwise). Unlock erases the chip.
@@ -142,7 +142,7 @@ The pin numbers are the physical package pins. Nate's original count started at 
 | 32 | PG0 | Digit 1 select (display Q3) — **right** digit | **Active low** |
 | 34 | PE2 | Fan tach in (via IC4, 10 k pull-up, 1 k series, C10) | PE2 is a true open-drain pin (I2C SDA alternate function) |
 | 35 | PE1 | 74HC164 data | **True open-drain pin** (I2C SCL alternate function); 19.5 k pull-up on the display board |
-| 36 | PE0 | IR receiver REC1 | Protocol unknown |
+| 36 | PE0 | IR receiver REC1 | NEC demod (FW 418); command bytes learned via Modbus or `IR_DEF_*` |
 | 37 | PD0 | 74HC164 clock | |
 | 38 | SWIM | Programming | PROG1 |
 | 39 | PD2 (TIM3_CH1) | Fan speed PWM → IC3 → fan Vsp | **Active low** |
@@ -619,7 +619,7 @@ Plain English for Nate:
 
 1. **Segment map:** which '164 output drives which segment and LED. Needed for build step 1 to show real digits (all-on works without it).
 2. **Fan PWM frequency and duty:** scope on STM8 pin 39 at Low, Medium and High.
-3. **IR remote protocol:** scope on CN8 pin 1 while pressing buttons.
+3. **IR remote key codes:** FW 418 decodes NEC on PE0; exact command bytes still need a one-time learn (28505) or scope on CN8 pin 1 / **46941**.
 4. **Negative-temperature encoding:** a below-freezing Modbus reading of the coil temperature.
 5. **Buzzer:** polarity and type (active, or passive needing a tone).
 6. **PID step test** (later, in the unit):

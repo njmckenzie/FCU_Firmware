@@ -35,6 +35,11 @@
    FW 417: cut Mode / Up-Down display flicker — no trailing mux blank
    after Modbus TX; mux during EEPROM page bytes; defer EEPROM while
    setpoint preview is up so rapid bumps save once when preview ends.
+
+   FW 418: IR remote on PE0 / pin 36 (REC1). NEC demod decode (TIM2 µs);
+   Power/Mode/Fan/Up/Down map to the same actions as the panel. Key
+   codes are AGENT_CONTEXT §9.3 unknowns — change the IR_DEF_* defines
+   after a capture, or learn via Modbus 28505 / 28510–28514 (EEPROM).
 */
 
 #include "stm8s105.h"
@@ -44,7 +49,14 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       417u   /* 4.17 — Mode/SP mux flicker (TX blank, EE mux, SP defer) */
+#define FW_VERSION       418u   /* 4.18 — IR remote PE0 / pin 36 NEC + learn map */
+/* AGENT_CONTEXT §9.3 — NEC command bytes unknown until scoped/learned.
+   0xFF = unmapped. Override here after a capture, or learn via 28505. */
+#define IR_DEF_POWER     0xFFu
+#define IR_DEF_MODE      0xFFu
+#define IR_DEF_FAN       0xFFu
+#define IR_DEF_UP        0xFFu
+#define IR_DEF_DOWN      0xFFu
 #define MB_SLAVE_ADDR_DEFAULT 15u
 #define MB_RX_MAX        64u
 #define MB_TX_MAX        64u
@@ -206,6 +218,42 @@ static unsigned char g_dht_last_bits;     /* bits seen last attempt (→ 46919 h
 static unsigned char g_dht_bit_i;
 static unsigned char g_dht_hi_one[40];
 
+/* ---- IR remote REC1 → PE0 / package pin 36 (NEC demod, active-low) ----
+   TIM2 free-runs (~1.45 µs/tick) for pulse timing. Port-E EXTI is not used
+   (PE1 mux would flood it). Capture is a short busy-wait when PE0 falls. */
+#define IR_MAP_POWER  0u
+#define IR_MAP_MODE   1u
+#define IR_MAP_FAN    2u
+#define IR_MAP_UP     3u
+#define IR_MAP_DOWN   4u
+/* TIM2 ticks @ HSE/16 ≈ 1.45 µs. Windows tolerate ±30 %. */
+#define IR_T_LEAD_LO_MIN  4500u  /* ~6.5 ms */
+#define IR_T_LEAD_LO_MAX  8000u  /* ~11.6 ms */
+#define IR_T_LEAD_HI_MIN  2000u  /* ~2.9 ms (full frame ~4.5 ms) */
+#define IR_T_LEAD_HI_MAX  4000u  /* ~5.8 ms */
+#define IR_T_LEAD_RPT_MAX 2000u  /* repeat space ~2.25 ms */
+#define IR_T_BIT_LO_MIN    200u  /* ~290 µs mark */
+#define IR_T_BIT_LO_MAX    700u  /* ~1.0 ms */
+#define IR_T_BIT0_HI_MAX   700u  /* 0-bit space ~560 µs */
+#define IR_T_BIT1_HI_MIN   700u  /* 1-bit space ~1.69 ms */
+#define IR_T_BIT1_HI_MAX  1800u
+#define IR_T_GAP_IDLE     7000u  /* ~10 ms idle → abort/end */
+#define IR_STS_IDLE        0u
+#define IR_STS_OK          1u
+#define IR_STS_BAD         2u
+#define IR_STS_REPEAT      3u
+#define IR_STS_LEARN       4u
+
+static unsigned char g_ir_prev_pe0;
+static unsigned char g_ir_busy;          /* 1 while capturing (skip re-entry) */
+static unsigned char g_ir_learn;         /* 0=off, 1..5 = Power..Down */
+static unsigned char g_ir_last_cmd;
+static unsigned int  g_ir_last_addr;
+static unsigned char g_ir_status;        /* → 46941 hi */
+static unsigned int  g_ir_frames;        /* → 46942 */
+static unsigned char g_ir_last_key;      /* IR_MAP_* or 0xFF */
+static unsigned char g_ir_have_last;     /* 1 = last_cmd valid for repeat */
+
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
     (unsigned char)(SEG_B | SEG_C),
@@ -268,6 +316,12 @@ static unsigned int input_get(unsigned int addr);
 static void dht22_init(void);
 static void dht22_poll(void);
 static void mode_cycle_next(void);
+static void fan_button_cycle(void);
+static void sp_show_clear(void);
+static void bump_active_setpoint(int dir);
+static void ir_init(void);
+static void ir_poll(void);
+static unsigned char ir_pe0(void);
 static unsigned char dht_ok_for_dehum(void);
 static void dbg_uart_idle_high(void);
 static void dbg_trace_control(void);
@@ -359,6 +413,7 @@ static void wait_1ms(void)
     while ((unsigned int)(g_ms - start) < 1u) {
         tick_service();
         tach_poll(); /* finer than 1 ms while mux is holding a slot */
+        ir_poll();   /* catch PE0 falling edge mid-mux hold */
     }
 }
 
@@ -983,6 +1038,12 @@ static void settings_pack(unsigned char *b, const settings_t *s)
     b[SET_OFF_CUSTOM_LO] = (unsigned char)(s->custom_rpm & 0xFFu);
     b[SET_OFF_CUSTOM_HI] = (unsigned char)(s->custom_rpm >> 8);
     b[SET_OFF_MB_TEMP_F] = s->mb_temp_f;
+    b[SET_OFF_IR_POWER] = s->ir_power;
+    b[SET_OFF_IR_MODE] = s->ir_mode;
+    b[SET_OFF_IR_FAN] = s->ir_fan;
+    b[SET_OFF_IR_UP] = s->ir_up;
+    b[SET_OFF_IR_DOWN] = s->ir_down;
+    b[SET_OFF_IR_MAGIC] = (s->ir_map_ok != 0u) ? SET_IR_MAGIC : 0u;
     sum = blob_checksum(b);
     b[SET_OFF_SUM_LO] = (unsigned char)(sum & 0xFFu);
     b[SET_OFF_SUM_HI] = (unsigned char)(sum >> 8);
@@ -1031,6 +1092,22 @@ static unsigned char settings_unpack(settings_t *s, const unsigned char *b)
     s->custom_rpm = (unsigned int)b[SET_OFF_CUSTOM_LO]
                   | ((unsigned int)b[SET_OFF_CUSTOM_HI] << 8);
     s->mb_temp_f = b[SET_OFF_MB_TEMP_F];
+    /* IR map lives in formerly-reserved bytes; older blobs have 0s there. */
+    if (b[SET_OFF_IR_MAGIC] == SET_IR_MAGIC) {
+        s->ir_power = b[SET_OFF_IR_POWER];
+        s->ir_mode = b[SET_OFF_IR_MODE];
+        s->ir_fan = b[SET_OFF_IR_FAN];
+        s->ir_up = b[SET_OFF_IR_UP];
+        s->ir_down = b[SET_OFF_IR_DOWN];
+        s->ir_map_ok = 1u;
+    } else {
+        s->ir_power = IR_DEF_POWER;
+        s->ir_mode = IR_DEF_MODE;
+        s->ir_fan = IR_DEF_FAN;
+        s->ir_up = IR_DEF_UP;
+        s->ir_down = IR_DEF_DOWN;
+        s->ir_map_ok = 0u;
+    }
     return 1u;
 }
 
@@ -1055,6 +1132,12 @@ static void settings_defaults(settings_t *s)
     s->fan_max_rpm = 1600u;
     s->custom_rpm = 800u;
     s->mb_temp_f = 1u;
+    s->ir_power = IR_DEF_POWER;
+    s->ir_mode = IR_DEF_MODE;
+    s->ir_fan = IR_DEF_FAN;
+    s->ir_up = IR_DEF_UP;
+    s->ir_down = IR_DEF_DOWN;
+    s->ir_map_ok = 0u;
 }
 
 static void settings_save(void);
@@ -1368,12 +1451,18 @@ static unsigned int holding_get(unsigned int addr)
     case 28502u: return (unsigned int)g_ovrd_valve;
     case 28503u: return 0u; /* fan rpm override — follow-up */
     case 28504u: return (unsigned int)g_verbosity;
+    case 28505u: return (unsigned int)g_ir_learn; /* 0 off; 1..5 learn slot */
+    case 28510u: return (unsigned int)g_set.ir_power;
+    case 28511u: return (unsigned int)g_set.ir_mode;
+    case 28512u: return (unsigned int)g_set.ir_fan;
+    case 28513u: return (unsigned int)g_set.ir_up;
+    case 28514u: return (unsigned int)g_set.ir_down;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46939u) {
+        if (addr >= 46801u && addr <= 46945u) {
             return input_get(addr);
         }
-        if (addr >= 28301u && addr <= 28504u) {
+        if (addr >= 28301u && addr <= 28514u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -1652,8 +1741,39 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             dbg_uart_idle_high();
         }
         break;
+    case 28505u:
+        /* Arm IR learn: next valid NEC command becomes that key.
+           0=cancel, 1=Power, 2=Mode, 3=Fan, 4=Up, 5=Down. */
+        if (val > 5u) {
+            return 3u;
+        }
+        g_ir_learn = (unsigned char)val;
+        g_ir_status = (g_ir_learn != 0u) ? IR_STS_LEARN : IR_STS_IDLE;
+        break;
+    case 28510u:
+    case 28511u:
+    case 28512u:
+    case 28513u:
+    case 28514u:
+        if (val > 255u) {
+            return 3u;
+        }
+        if (addr == 28510u) {
+            g_set.ir_power = (unsigned char)val;
+        } else if (addr == 28511u) {
+            g_set.ir_mode = (unsigned char)val;
+        } else if (addr == 28512u) {
+            g_set.ir_fan = (unsigned char)val;
+        } else if (addr == 28513u) {
+            g_set.ir_up = (unsigned char)val;
+        } else {
+            g_set.ir_down = (unsigned char)val;
+        }
+        g_set.ir_map_ok = 1u;
+        changed = 1u;
+        break;
     default:
-        if (addr >= 28301u && addr <= 28504u) {
+        if (addr >= 28301u && addr <= 28514u) {
             return 0u; /* ignore unknown in range */
         }
         return 2u;
@@ -1779,10 +1899,22 @@ static unsigned int input_get(unsigned int addr)
     case 46937u: return g_dbg_ring[5];
     case 46938u: return g_dbg_ring[6];
     case 46939u: return g_dbg_ring[7];
+    /* IR remote diagnostics (PE0 / pin 36). */
+    case 46940u: return reg_u16(g_ir_last_addr);
+    case 46941u:
+        return (unsigned int)g_ir_last_cmd
+             | ((unsigned int)g_ir_status << 8);
+    case 46942u: return reg_u16(g_ir_frames);
+    case 46943u: return (unsigned int)ir_pe0(); /* live PE0 level */
+    case 46944u:
+        return (unsigned int)g_set.ir_map_ok
+             | ((unsigned int)g_ir_learn << 8);
+    case 46945u:
+        return (unsigned int)g_ir_last_key; /* IR_MAP_* or 0xFF */
     default:
-        /* Contiguous poll window: holes in 46801–46939 are 0 stubs so a
+        /* Contiguous poll window: holes in 46801–46945 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46939u) {
+        if (addr >= 46801u && addr <= 46945u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -2955,6 +3087,314 @@ static void sample_sensors(void)
     refresh_patterns();
 }
 
+/* ---- IR remote (PE0 / pin 36) ---- */
+
+static unsigned char ir_pe0(void)
+{
+    return (unsigned char)(((PE_IDR & (1u << 0)) != 0u) ? 1u : 0u);
+}
+
+static void ir_init(void)
+{
+    /* Input; board pull-up keeps idle high. No Port-E EXTI (PE1 mux). */
+    BIT_CLR(PE_DDR, 1u << 0);
+    BIT_CLR(PE_CR1, 1u << 0);
+    BIT_CLR(PE_CR2, 1u << 0);
+    g_ir_prev_pe0 = ir_pe0();
+    g_ir_busy = 0u;
+    g_ir_learn = 0u;
+    g_ir_last_cmd = 0u;
+    g_ir_last_addr = 0u;
+    g_ir_status = IR_STS_IDLE;
+    g_ir_frames = 0u;
+    g_ir_last_key = 0xFFu;
+    g_ir_have_last = 0u;
+}
+
+/* Wait until PE0 == level or TIM2 timeout. Returns 1 on success. */
+static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
+{
+    unsigned int t0;
+    unsigned int now;
+
+    t0 = tim2_cnt();
+    while (ir_pe0() != level) {
+        now = tim2_cnt();
+        if ((unsigned int)(now - t0) >= timeout_ticks) {
+            return 0u;
+        }
+        tick_service();
+    }
+    return 1u;
+}
+
+static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat);
+
+/* Blocking NEC capture once the leader mark (PE0 low) has begun.
+   IRQs stay on so Modbus RX is not starved for the ~70 ms frame. */
+static void ir_capture(void)
+{
+    unsigned int t0;
+    unsigned int dt;
+    unsigned long raw;
+    unsigned char bit;
+    unsigned char addr;
+    unsigned char addr_inv;
+    unsigned char cmd;
+    unsigned char cmd_inv;
+    unsigned char ok;
+
+    g_ir_busy = 1u;
+    raw = 0ul;
+    ok = 0u;
+
+    /* Measure remaining leader-low (we may have joined mid-mark). */
+    t0 = tim2_cnt();
+    if (ir_wait_level(1u, IR_T_LEAD_LO_MAX) == 0u) {
+        g_ir_status = IR_STS_BAD;
+        g_ir_busy = 0u;
+        g_ir_prev_pe0 = ir_pe0();
+        return;
+    }
+    dt = (unsigned int)(tim2_cnt() - t0);
+    /* Full leader low is ~9 ms; if we joined late, dt is shorter — still
+       accept if the following space looks like a leader or repeat. */
+    (void)dt;
+
+    t0 = tim2_cnt();
+    if (ir_wait_level(0u, IR_T_LEAD_HI_MAX) == 0u) {
+        /* Space ended by going idle high too long, or never fell. */
+        g_ir_status = IR_STS_BAD;
+        g_ir_busy = 0u;
+        g_ir_prev_pe0 = ir_pe0();
+        return;
+    }
+    dt = (unsigned int)(tim2_cnt() - t0);
+
+    if (dt <= IR_T_LEAD_RPT_MAX) {
+        /* NEC repeat: 9 ms low + ~2.25 ms high. */
+        if (g_ir_have_last != 0u) {
+            g_ir_status = IR_STS_REPEAT;
+            if (g_ir_frames < 65535u) {
+                g_ir_frames++;
+            }
+            ir_apply_cmd(g_ir_last_cmd, 1u);
+        } else {
+            g_ir_status = IR_STS_BAD;
+        }
+        /* Consume stop mark briefly. */
+        (void)ir_wait_level(1u, IR_T_BIT_LO_MAX);
+        g_ir_busy = 0u;
+        g_ir_prev_pe0 = ir_pe0();
+        return;
+    }
+
+    if (dt < IR_T_LEAD_HI_MIN || dt > IR_T_LEAD_HI_MAX) {
+        g_ir_status = IR_STS_BAD;
+        g_ir_busy = 0u;
+        g_ir_prev_pe0 = ir_pe0();
+        return;
+    }
+
+    /* 32 data bits, LSB first. Each: mark low ~560 µs, space high 560/1690. */
+    for (bit = 0u; bit < 32u; bit++) {
+        t0 = tim2_cnt();
+        if (ir_wait_level(1u, IR_T_BIT_LO_MAX) == 0u) {
+            break;
+        }
+        dt = (unsigned int)(tim2_cnt() - t0);
+        if (dt < IR_T_BIT_LO_MIN) {
+            break;
+        }
+
+        t0 = tim2_cnt();
+        if (ir_wait_level(0u, IR_T_BIT1_HI_MAX) == 0u) {
+            /* Final stop bit leaves line high — treat as end if we have 32. */
+            if (bit == 31u) {
+                dt = (unsigned int)(tim2_cnt() - t0);
+                if (dt >= IR_T_BIT1_HI_MIN) {
+                    raw |= (1ul << bit);
+                }
+                bit = 32u;
+                ok = 1u;
+            }
+            break;
+        }
+        dt = (unsigned int)(tim2_cnt() - t0);
+        if (dt >= IR_T_BIT1_HI_MIN) {
+            raw |= (1ul << bit);
+        } else if (dt > IR_T_BIT0_HI_MAX) {
+            break; /* ambiguous */
+        }
+        /* else bit 0 */
+    }
+
+    if (bit < 32u) {
+        g_ir_status = IR_STS_BAD;
+        g_ir_busy = 0u;
+        g_ir_prev_pe0 = ir_pe0();
+        return;
+    }
+
+    addr = (unsigned char)(raw & 0xFFul);
+    addr_inv = (unsigned char)((raw >> 8) & 0xFFul);
+    cmd = (unsigned char)((raw >> 16) & 0xFFul);
+    cmd_inv = (unsigned char)((raw >> 24) & 0xFFul);
+
+    g_ir_last_addr = (unsigned int)addr | ((unsigned int)addr_inv << 8);
+    g_ir_last_cmd = cmd;
+    if (g_ir_frames < 65535u) {
+        g_ir_frames++;
+    }
+
+    /* Accept if command inverse matches; address inverse is preferred but
+       some OEM remotes skip it (extended NEC). */
+    if ((unsigned char)(cmd ^ cmd_inv) == 0xFFu
+        && ((unsigned char)(addr ^ addr_inv) == 0xFFu
+            || addr_inv == 0xFFu || addr == addr_inv)) {
+        g_ir_status = IR_STS_OK;
+        g_ir_have_last = 1u;
+        ir_apply_cmd(cmd, 0u);
+        (void)ok;
+    } else if ((unsigned char)(cmd ^ cmd_inv) == 0xFFu) {
+        /* Command check OK — still dispatch (addr layout variants). */
+        g_ir_status = IR_STS_OK;
+        g_ir_have_last = 1u;
+        ir_apply_cmd(cmd, 0u);
+    } else {
+        g_ir_status = IR_STS_BAD;
+    }
+
+    (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+    g_ir_busy = 0u;
+    g_ir_prev_pe0 = ir_pe0();
+}
+
+static void ir_learn_store(unsigned char cmd)
+{
+    unsigned char slot;
+
+    slot = g_ir_learn;
+    if (slot == 1u) {
+        g_set.ir_power = cmd;
+    } else if (slot == 2u) {
+        g_set.ir_mode = cmd;
+    } else if (slot == 3u) {
+        g_set.ir_fan = cmd;
+    } else if (slot == 4u) {
+        g_set.ir_up = cmd;
+    } else if (slot == 5u) {
+        g_set.ir_down = cmd;
+    } else {
+        return;
+    }
+    g_set.ir_map_ok = 1u;
+    g_ir_learn = 0u;
+    g_ir_status = IR_STS_OK;
+    settings_mark_dirty();
+}
+
+static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat)
+{
+    unsigned char key;
+
+    if (g_ir_learn != 0u) {
+        if (is_repeat == 0u) {
+            ir_learn_store(cmd);
+        }
+        return;
+    }
+
+    key = 0xFFu;
+    if (cmd == g_set.ir_power && cmd != 0xFFu) {
+        key = IR_MAP_POWER;
+    } else if (cmd == g_set.ir_mode && cmd != 0xFFu) {
+        key = IR_MAP_MODE;
+    } else if (cmd == g_set.ir_fan && cmd != 0xFFu) {
+        key = IR_MAP_FAN;
+    } else if (cmd == g_set.ir_up && cmd != 0xFFu) {
+        key = IR_MAP_UP;
+    } else if (cmd == g_set.ir_down && cmd != 0xFFu) {
+        key = IR_MAP_DOWN;
+    }
+    g_ir_last_key = key;
+    if (key == 0xFFu) {
+        return;
+    }
+
+    /* Repeats: only Up/Down keep stepping; Power/Mode/Fan are one-shot. */
+    if (is_repeat != 0u
+        && key != IR_MAP_UP && key != IR_MAP_DOWN) {
+        return;
+    }
+
+    /* Menu screens: ignore remote (panel owns settings). */
+    if (g_ui != UI_MAIN) {
+        return;
+    }
+
+    if (key == IR_MAP_POWER) {
+        sp_show_clear();
+        g_set.on_off = (g_set.on_off != 0u) ? 0u : 1u;
+        settings_mark_dirty();
+        fan_apply_mode();
+        refresh_patterns();
+        return;
+    }
+    if (key == IR_MAP_MODE) {
+        sp_show_clear();
+        mode_cycle_next();
+        refresh_patterns();
+        return;
+    }
+    if (key == IR_MAP_FAN) {
+        sp_show_clear();
+        if (g_set.on_off == 0u) {
+            g_set.on_off = 1u;
+            settings_mark_dirty();
+        }
+        fan_button_cycle();
+        return;
+    }
+    if (key == IR_MAP_UP || key == IR_MAP_DOWN) {
+        if (g_set.on_off == 0u) {
+            return;
+        }
+        if (g_set.mode != CTRL_MODE_COOL && g_set.mode != CTRL_MODE_HEAT) {
+            return;
+        }
+        if (g_sp_show == 0u) {
+            g_sp_show = 1u;
+            g_sp_idle_ms = 0u;
+            refresh_patterns();
+            return;
+        }
+        if (key == IR_MAP_UP) {
+            bump_active_setpoint(1);
+        } else {
+            bump_active_setpoint(-1);
+        }
+        g_sp_idle_ms = 0u;
+        refresh_patterns();
+    }
+}
+
+static void ir_poll(void)
+{
+    unsigned char lvl;
+
+    if (g_ir_busy != 0u) {
+        return;
+    }
+    lvl = ir_pe0();
+    /* Falling edge (idle high → mark low) starts a capture. */
+    if (g_ir_prev_pe0 != 0u && lvl == 0u) {
+        ir_capture();
+        return;
+    }
+    g_ir_prev_pe0 = lvl;
+}
+
 /* ---- buttons / menu ---- */
 
 static void buttons_init(void)
@@ -3318,6 +3758,7 @@ void main(void)
     uart2_init();
     adc_init();
     buttons_init();
+    ir_init();
     __asm__("rim");
 
     selects_off();
@@ -3384,6 +3825,7 @@ void main(void)
         g_ms_accum = (unsigned int)(g_ms_accum + 6u);
         since_sample = (unsigned int)(since_sample + 6u);
         buttons_task();
+        ir_poll();
         tach_poll();
         fan_loop();
         dht22_poll();
