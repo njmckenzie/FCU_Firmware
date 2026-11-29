@@ -105,6 +105,9 @@
    FW 442: Gree state decode — find block1 + 010 footer (byte3 0x50);
    apply Power/Mode/Fan from state fields; expose state at 46974–46977.
 
+   FW 443: IR Up/Down use ±1 °F bumps (panel path), not absolute Gree °C→°F
+   snaps (~1.8 °F). 28310/28311 stay tenths-of-°F on the wire (*10 whole).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -143,7 +146,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       442u   /* 4.42 — Gree state decode → Power/Mode/Fan */
+#define FW_VERSION       443u   /* 4.43 — IR Up/Down ±1 °F (not Gree °C snap) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3460,33 +3463,18 @@ static void ir_apply_gree(const unsigned char *st)
         settings_mark_dirty();
         fan_apply_mode();
     }
-    /* Temp nibble → active setpoint when cool/heat (Up/Down edge). */
+    /* Up/Down: Gree only sends whole °C; snapping °C→°F jumps ~1.8 °F.
+       Drive the panel path instead — ±1 °F on 28310/28311 (wire = °F×10). */
     if (key == IR_MAP_UP || key == IR_MAP_DOWN) {
         if (g_set.on_off != 0u
             && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
-            unsigned char t_c;
-            unsigned char t_f;
-            t_c = (unsigned char)((st[1] & 0x0Fu) + 16u);
-            /* °C→°F approx: F = C*9/5+32 */
-            t_f = (unsigned char)((unsigned int)t_c * 9u / 5u + 32u);
-            if (g_set.mode == CTRL_MODE_COOL) {
-                if (t_f < g_set.sp_lo_f) {
-                    t_f = g_set.sp_lo_f;
-                }
-                if (t_f > g_set.sp_hi_f) {
-                    t_f = g_set.sp_hi_f;
-                }
-                g_set.cool_sp_f = t_f;
+            if (g_sp_show == 0u) {
+                g_sp_show = 1u;
+                g_sp_idle_ms = 0u;
             } else {
-                if (t_f < g_set.sp_lo_f) {
-                    t_f = g_set.sp_lo_f;
-                }
-                if (t_f > g_set.sp_hi_f) {
-                    t_f = g_set.sp_hi_f;
-                }
-                g_set.heat_sp_f = t_f;
+                bump_active_setpoint((key == IR_MAP_UP) ? 1 : -1);
+                g_sp_idle_ms = 0u;
             }
-            settings_mark_dirty();
         }
     }
     refresh_patterns();

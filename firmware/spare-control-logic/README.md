@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 442** (Gree state decode → Power/Mode/Fan; **46974–46977** state)
+- FW **46901 = 443** (IR Up/Down ±1 °F; Gree Power/Mode/Fan; **46974–46977**)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -84,6 +84,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 441:** Gree-like HVAC — raise GAP_IDLE to ~32 ms (was 14.5 ms, truncated at ~20 ms mid-gap); **IR_PULSE_MAX=140**; **28506** dump base; **46973** hi = max space u100. Prove np≥100 + ~20 ms gap.
 
 **FW 442:** Gree state decode (block1 + `010` footer, byte3 `0x50`); apply Power/Mode/Fan from fields; state at **46974–46977**.
+
+**FW 443:** IR Up/Down no longer snap absolute Gree °C→°F (~1.8 °F jumps). Each Up/Down is **±1 °F** on cool/heat SP (same as panel; **28310/28311** = °F×10). True 0.1 °F storage would need control/settings migration — not done.
 
 ## IR remote Modbus
 
