@@ -64,6 +64,10 @@
    the real NEC burst is missed. On short bursts (np<34) wait for the next
    falling edge and recapture; require a real burst before decode.
 
+   FW 433: PE1 mux RMW can glitch PE0 (np=1, pulses[0]≈0.1–1.3 ms). Qualify
+   start: require PE0 still low after ~500 µs; ignore tiny first marks;
+   enable PE0 internal pull-up.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -102,7 +106,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       432u   /* 4.32 — retry capture after short AGC glitch */
+#define FW_VERSION       433u   /* 4.33 — IR start-edge qualify (reject PE0 glitches) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -293,6 +297,8 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    10000u  /* ~14.5 ms idle → end of burst */
 #define IR_T_RETRY_WAIT  45000u  /* ~65 ms — wait for real frame after glitch */
+#define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
+#define IR_T_GLITCH_MAX    200u  /* ~290 µs — first mark shorter = noise */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
 #define IR_PULSE_MAX        72u  /* half-periods: NEC needs ~66–68 */
 #define IR_NPULSES_MIN      34u  /* below this = AGC/glitch, not a NEC frame */
@@ -3221,9 +3227,9 @@ static unsigned char ir_pe0(void)
 
 static void ir_init(void)
 {
-    /* Input; board pull-up keeps idle high. No Port-E EXTI (PE1 mux). */
+    /* Input + internal pull-up (plus board pull-up). No Port-E EXTI (PE1 mux). */
     BIT_CLR(PE_DDR, 1u << 0);
-    BIT_CLR(PE_CR1, 1u << 0);
+    BIT_SET(PE_CR1, 1u << 0); /* FW433: harden against PE1 RMW coupling */
     BIT_CLR(PE_CR2, 1u << 0);
     g_ir_prev_pe0 = ir_pe0();
     g_ir_busy = 0u;
@@ -3583,6 +3589,14 @@ retry_capture:
             g_ir_pulses[g_ir_npulses] = dt;
             g_ir_npulses++;
         }
+        /* First rising edge after a tiny mark = PE0 noise; abort & rearm. */
+        if (g_ir_npulses == 1u && dt < IR_T_GLITCH_MAX) {
+            g_ir_busy = 0u;
+            g_ir_prev_pe0 = ir_pe0();
+            g_ir_fail = IR_FAIL_SHORT;
+            g_ir_status = IR_STS_IDLE;
+            return;
+        }
         t0 = tim2_cnt();
         expect = (expect != 0u) ? 0u : 1u;
         if (g_ir_npulses >= IR_PULSE_MAX) {
@@ -3755,14 +3769,28 @@ static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat)
 static void ir_poll(void)
 {
     unsigned char lvl;
+    unsigned int t0;
 
     if (g_ir_busy != 0u) {
         return;
     }
     lvl = ir_pe0();
-    /* Falling edge (idle high → mark low) starts a capture. */
+    /* Falling edge (idle high → mark low). Qualify: still low after ~500 µs
+       so PE1 mux RMW glitches do not start a dead np=1 capture. */
     if (g_ir_prev_pe0 != 0u && lvl == 0u) {
-        ir_capture();
+        t0 = tim2_cnt();
+        while ((unsigned int)(tim2_cnt() - t0) < IR_T_START_QUAL) {
+            if (ir_pe0() != 0u) {
+                /* Glitch — bounced high before qualify window. */
+                g_ir_prev_pe0 = 1u;
+                return;
+            }
+        }
+        if (ir_pe0() == 0u) {
+            ir_capture();
+            return;
+        }
+        g_ir_prev_pe0 = ir_pe0();
         return;
     }
     g_ir_prev_pe0 = lvl;
