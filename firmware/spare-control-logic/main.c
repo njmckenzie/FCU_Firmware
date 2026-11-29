@@ -108,6 +108,9 @@
    FW 443: IR Up/Down use ±1 °F bumps (panel path), not absolute Gree °C→°F
    snaps (~1.8 °F). 28310/28311 stay tenths-of-°F on the wire (*10 whole).
 
+   FW 444: Apply only Gree fields that changed vs last frame. First frame
+   adopts Power/Mode/Fan once (no SP bump); later Up/Down stay ±1 °F.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -146,7 +149,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       443u   /* 4.43 — IR Up/Down ±1 °F (not Gree °C snap) */
+#define FW_VERSION       444u   /* 4.44 — Gree delta-only apply + first adopt */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3387,7 +3390,28 @@ static unsigned char ir_pulse_u100(unsigned int ticks)
     return (unsigned char)v;
 }
 
-/* Apply Gree 8-byte state: Power/Mode/Fan fields → panel settings. */
+/* Map Gree mode/fan nibbles → FCU CTRL_* (0xFF = invalid mode). */
+static unsigned char ir_gree_mode_fc(unsigned char gmode)
+{
+    return (gmode <= 4u) ? gmode : 0xFFu;
+}
+
+static unsigned char ir_gree_fan_fc(unsigned char gfan)
+{
+    if (gfan == 1u) {
+        return CTRL_FAN_LOW;
+    }
+    if (gfan == 2u) {
+        return CTRL_FAN_MED;
+    }
+    if (gfan == 3u) {
+        return CTRL_FAN_HIGH;
+    }
+    return CTRL_FAN_AUTO;
+}
+
+/* Apply Gree state: first frame adopts Power/Mode/Fan once (no SP);
+   later frames apply only fields that changed vs last; Up/Down ±1 °F. */
 static void ir_apply_gree(const unsigned char *st)
 {
     unsigned char gmode;
@@ -3397,75 +3421,129 @@ static void ir_apply_gree(const unsigned char *st)
     unsigned char mode;
     unsigned char fan;
     unsigned char i;
+    unsigned char prev_power;
+    unsigned char prev_gmode;
+    unsigned char prev_gfan;
+    unsigned char prev_temp;
+    unsigned char temp;
+    unsigned char ch_power;
+    unsigned char ch_mode;
+    unsigned char ch_fan;
+    unsigned char ch_temp;
 
     power = (unsigned char)((st[0] >> 3) & 1u);
     gmode = (unsigned char)(st[0] & 7u);
     gfan = (unsigned char)((st[0] >> 4) & 3u);
+    temp = (unsigned char)(st[1] & 0x0Fu);
+    mode = ir_gree_mode_fc(gmode);
+    fan = ir_gree_fan_fc(gfan);
 
-    /* Gree Auto/Cool/Dry/Fan/Heat → FCU Auto/Cool/Dehum/Fan/Heat. */
-    mode = 0xFFu;
-    if (gmode <= 4u) {
-        mode = gmode; /* numeric match CTRL_MODE_* */
-    }
-    fan = CTRL_FAN_AUTO;
-    if (gfan == 1u) {
-        fan = CTRL_FAN_LOW;
-    } else if (gfan == 2u) {
-        fan = CTRL_FAN_MED;
-    } else if (gfan == 3u) {
-        fan = CTRL_FAN_HIGH;
-    }
-
-    key = 0xFFu;
-    if (g_ir_gree_have_prev != 0u) {
-        if (((g_ir_gree_prev[0] >> 3) & 1u) != power) {
-            key = IR_MAP_POWER;
-        } else if ((g_ir_gree_prev[0] & 7u) != gmode) {
-            key = IR_MAP_MODE;
-        } else if (((g_ir_gree_prev[0] >> 4) & 3u) != gfan) {
-            key = IR_MAP_FAN;
-        } else if ((g_ir_gree_prev[1] & 0x0Fu) != (st[1] & 0x0Fu)) {
-            key = ((st[1] & 0x0Fu) > (g_ir_gree_prev[1] & 0x0Fu))
-                ? IR_MAP_UP : IR_MAP_DOWN;
-        }
-    } else {
-        /* First frame: treat as Power if on_off would change, else Mode. */
-        key = (power != g_set.on_off) ? IR_MAP_POWER : IR_MAP_MODE;
-    }
-    g_ir_last_key = key;
     g_ir_last_cmd = st[0];
     g_ir_last_addr = (unsigned int)st[0] | ((unsigned int)st[1] << 8);
 
     if (g_ir_learn != 0u) {
-        /* Learn still stores NEC-style byte; keep armed on Gree for now. */
         g_ir_status = IR_STS_LEARN;
         g_ir_fail = IR_FAIL_NONE;
+        for (i = 0u; i < 8u; i++) {
+            g_ir_gree_prev[i] = st[i];
+        }
+        g_ir_gree_have_prev = 1u;
+        g_ir_last_key = 0xFFu;
         return;
     }
     if (g_ui != UI_MAIN) {
+        for (i = 0u; i < 8u; i++) {
+            g_ir_gree_prev[i] = st[i];
+        }
+        g_ir_gree_have_prev = 1u;
+        g_ir_last_key = 0xFFu;
         return;
     }
 
-    sp_show_clear();
-    if (g_set.on_off != power) {
-        g_set.on_off = power;
-        settings_mark_dirty();
-        fan_apply_mode();
+    /* ---- First frame: adopt Power/Mode/Fan once; remember temp; no SP. */
+    if (g_ir_gree_have_prev == 0u) {
+        key = 0xFFu;
+        if (g_set.on_off != power) {
+            g_set.on_off = power;
+            settings_mark_dirty();
+            fan_apply_mode();
+            key = IR_MAP_POWER;
+        }
+        if (mode != 0xFFu && g_set.mode != mode) {
+            if (!(mode == CTRL_MODE_DEHUM && dht_ok_for_dehum() == 0u)) {
+                g_set.mode = mode;
+                settings_mark_dirty();
+                if (key == 0xFFu) {
+                    key = IR_MAP_MODE;
+                }
+            }
+        }
+        if (g_set.fan != fan) {
+            g_set.fan = fan;
+            settings_mark_dirty();
+            fan_apply_mode();
+            if (key == 0xFFu) {
+                key = IR_MAP_FAN;
+            }
+        }
+        g_ir_last_key = key;
+        refresh_patterns();
+        for (i = 0u; i < 8u; i++) {
+            g_ir_gree_prev[i] = st[i];
+        }
+        g_ir_gree_have_prev = 1u;
+        return;
     }
-    if (mode != 0xFFu && g_set.mode != mode) {
-        if (!(mode == CTRL_MODE_DEHUM && dht_ok_for_dehum() == 0u)) {
+
+    /* ---- Later frames: only changed fields vs last Gree state. */
+    prev_power = (unsigned char)((g_ir_gree_prev[0] >> 3) & 1u);
+    prev_gmode = (unsigned char)(g_ir_gree_prev[0] & 7u);
+    prev_gfan = (unsigned char)((g_ir_gree_prev[0] >> 4) & 3u);
+    prev_temp = (unsigned char)(g_ir_gree_prev[1] & 0x0Fu);
+    ch_power = (prev_power != power) ? 1u : 0u;
+    ch_mode = (prev_gmode != gmode) ? 1u : 0u;
+    ch_fan = (prev_gfan != gfan) ? 1u : 0u;
+    ch_temp = (prev_temp != temp) ? 1u : 0u;
+
+    key = 0xFFu;
+    if (ch_power != 0u) {
+        key = IR_MAP_POWER;
+    } else if (ch_mode != 0u) {
+        key = IR_MAP_MODE;
+    } else if (ch_fan != 0u) {
+        key = IR_MAP_FAN;
+    } else if (ch_temp != 0u) {
+        key = (temp > prev_temp) ? IR_MAP_UP : IR_MAP_DOWN;
+    }
+    g_ir_last_key = key;
+
+    if (ch_power != 0u) {
+        sp_show_clear();
+        if (g_set.on_off != power) {
+            g_set.on_off = power;
+            settings_mark_dirty();
+            fan_apply_mode();
+        }
+    }
+    if (ch_mode != 0u && mode != 0xFFu) {
+        sp_show_clear();
+        if (g_set.mode != mode
+            && !(mode == CTRL_MODE_DEHUM && dht_ok_for_dehum() == 0u)) {
             g_set.mode = mode;
             settings_mark_dirty();
         }
     }
-    if (g_set.fan != fan) {
-        g_set.fan = fan;
-        settings_mark_dirty();
-        fan_apply_mode();
+    if (ch_fan != 0u) {
+        sp_show_clear();
+        if (g_set.fan != fan) {
+            g_set.fan = fan;
+            settings_mark_dirty();
+            fan_apply_mode();
+        }
     }
-    /* Up/Down: Gree only sends whole °C; snapping °C→°F jumps ~1.8 °F.
-       Drive the panel path instead — ±1 °F on 28310/28311 (wire = °F×10). */
-    if (key == IR_MAP_UP || key == IR_MAP_DOWN) {
+    /* Temp delta only → panel ±1 °F (FW443); ignore absolute Gree °C. */
+    if (ch_temp != 0u
+        && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
         if (g_set.on_off != 0u
             && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
             if (g_sp_show == 0u) {
@@ -3477,12 +3555,11 @@ static void ir_apply_gree(const unsigned char *st)
             }
         }
     }
-    refresh_patterns();
 
+    refresh_patterns();
     for (i = 0u; i < 8u; i++) {
         g_ir_gree_prev[i] = st[i];
     }
-    g_ir_gree_have_prev = 1u;
 }
 
 /* Decode Gree-like HVAC: 32-bit block1 + 010 footer (+ optional block2). */
