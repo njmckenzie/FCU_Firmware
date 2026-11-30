@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 463** (raw-arm 1 s PE0 edge dump, no leader gate; publish any np≥1)
+- FW **46901 = 464** (absolute °F from b4 when bit7 set; C/F = b4 bit6)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -126,6 +126,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 462:** IR capture reliability — **IR_PULSE_MAX 200** (was 140; Gree needs ≥140 edges), raw window **~300 ms**, Modbus reads a **frozen publish snapshot** of pulses + Gree (no torn/stale re-reads while the next press captures), **46942** increments on every real burst (`np≥34`) not only decode-OK, raw_arm polls **PE0** during Modbus TX so dump traffic cannot drop the next press, block2 prefers head-aligned continuous rem (static bitbufs; no post-gap replace when rem≥16).
 
 **FW 463:** Raw-arm (**28507=1**) PE0 edge dump — any falling edge opens a **~1 s** tick log with **no** start/leader / short-glitch abandon; idle does not end the window early. Publish + bump **46942** for any `np≥1` so C/F / non-Gree / short bursts still get a unique dump. Non-raw path unchanged (`np≥34`, ~300 ms).
+
+**FW 464:** Absolute remote °F from Gree **b4** when bit7 set: `°F = (b4 & 0x3F) + 60`, reject unless `16+(b1&0xF) == trunc((°F-32)*5/9)`. Ignore **b6/b7** for setpoint. **b4 bit6** rising edge = C/F (toggle **28319**, SP unchanged). History `ir_infer_remote_f` only when bit7 clear.
 
 ## IR remote Modbus
 
