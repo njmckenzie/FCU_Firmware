@@ -1,0 +1,16 @@
+pack,file,label,step,fw,fr,np,gree_fw,b4,b6,b7,F_from_b4,bit6,units_28319,ir_f_28323,UseF,fp,identical,off_bytes,off_bit6,off_F
+pass1,01_cf1.json,cf1,1,464,2,131,3C 08 00 50 90 E8 D0 02,90,D0,02,76,False,1,76,0,682a982506cd,False,3C 08 00 50 90 E8 D0 02,False,76
+pass1,02_cf2.json,cf2,2,464,4,131,3C 08 00 50 90 E8 D0 02,90,D0,02,76,False,0,76,0,e0e2fbdca0e2,False,3C 08 00 50 90 E8 D0 02,False,76
+pass1,03_cf3.json,cf3,3,464,5,131,3C 09 00 50 D1 E8 20 04,D1,20,04,77,True,0,76,0,7ede477ee900,False,3C 09 00 50 D1 E8 20 04,True,77
+pass1,04_cf4.json,cf4,4,464,6,131,3C 0A 00 50 D3 E8 30 06,D3,30,06,79,True,0,76,0,e149265c675a,False,3C 0B 00 50 D5 E8 40 08,True,81
+pass1,05_up1.json,up1,5,464,8,131,3C 0B 00 50 95 E8 00 08,95,00,08,81,False,0,76,0,6324cc193760,False,3C 0B 00 50 95 E8 00 08,False,81
+pass1,06_up2.json,up2,6,464,9,131,3C 0B 00 50 D5 E8 40 08,D5,40,08,81,True,1,76,0,ff367b9a16a6,False,3C 0B 00 50 D5 E8 40 08,True,81
+redo,01_cf1.json,cf1,1,464,12,200,3C 09 00 50 91 E8 E0 03,91,E0,03,77,False,1,77,0,bc1a9f49ee12,False,3C 09 00 50 91 E8 E0 03,False,77
+redo,02_cf2.json,cf2,2,464,13,131,3C 08 00 50 D0 E8 10 03,D0,10,03,76,True,1,77,0,77a97e3584cb,False,3C 08 00 50 D0 E8 10 03,True,76
+redo,03_cf3.json,cf3,3,464,14,131,3C 08 00 50 90 E8 D0 02,90,D0,02,76,False,1,77,0,40c96234cff5,False,3C 08 00 50 90 E8 D0 02,False,76
+redo,04_cf4.json,cf4,4,464,15,131,3C 08 00 50 D0 E8 10 03,D0,10,03,76,True,0,77,0,516bf0df1715,False,3C 08 00 50 D0 E8 10 03,True,76
+redo,05_up1.json,up1,5,464,16,131,3C 08 00 50 90 E8 D0 02,90,D0,02,76,False,0,77,0,04c42ba93a9e,False,3C 08 00 50 90 E8 D0 02,False,76
+redo,06_up2.json,up2,6,464,17,131,3C 09 00 50 91 E8 E0 03,91,E0,03,77,False,0,77,0,452f3e9cb0cb,False,3C 09 00 50 91 C8 A3 02,False,77
+redo,07_up3.json,up3,7,464,19,131,3C 0B 00 50 95 E8 00 08,95,00,08,81,False,0,81,0,59852ef69b45,False,3C 0B 00 50 95 E8 00 08,False,81
+redo,08_cf5.json,cf5,8,464,20,131,3C 0B 00 50 D5 E8 40 08,D5,40,08,81,True,1,81,0,9103dd44b03d,False,3C 0B 00 50 D5 E8 40 08,True,81
+redo,09_cf6.json,cf6,9,464,21,131,3C 0B 00 50 95 E8 00 08,95,00,08,81,False,1,81,0,0d82528d858b,False,3C 0B 00 50 95 E8 00 08,False,81
