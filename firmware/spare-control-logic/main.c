@@ -169,6 +169,11 @@
    set UseF (b3 always 0x50): toggle units_f on identical frames (debounced)
    when no UseF=1 has been seen — C/F on this bench remote.
 
+   FW 459: C/F identical frames were falling into same-C Down when
+   temp_dir!=0 (Nate 4× C/F → heat 72→68, units stuck °F). Toggle units
+   on mid-range identical frames even if temp_dir set; only keep same-C
+   at nibble min/max (0 / ≥0xE).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -207,7 +212,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       458u   /* 4.58 — C/F toggle both ways (°C↔°F) */
+#define FW_VERSION       459u   /* 4.59 — C/F identical ≠ same-C Down */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3798,15 +3803,19 @@ static void ir_apply_gree(const unsigned char *st)
             g_ir_units_ms = g_ms;
         } else if (g_ir_saw_use_f == 0u
                    && same != 0u
-                   && g_ir_temp_dir == 0u
                    && g_ir_gree_rx_prev != 0u) {
-            /* Bench remote never sets UseF — C/F re-sends same state. */
-            since_u = (unsigned int)(g_ms - g_ir_units_ms);
-            if (since_u >= 400u) {
-                g_set.units_f = (g_set.units_f != 0u) ? 0u : 1u;
-                settings_mark_dirty();
-                ch_units = 1u;
-                g_ir_units_ms = g_ms;
+            /* Bench remote never sets UseF — C/F re-sends same state.
+               Mid-range identical → toggle units (even if temp_dir set;
+               that was C/F→Down). Nibble min/max keeps same-C Up/Down. */
+            if (!(g_ir_temp_dir != 0u
+                  && (temp == 0u || temp >= 0x0Eu))) {
+                since_u = (unsigned int)(g_ms - g_ir_units_ms);
+                if (since_u >= 400u) {
+                    g_set.units_f = (g_set.units_f != 0u) ? 0u : 1u;
+                    settings_mark_dirty();
+                    ch_units = 1u;
+                    g_ir_units_ms = g_ms;
+                }
             }
         }
 
@@ -3814,9 +3823,7 @@ static void ir_apply_gree(const unsigned char *st)
         if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u
             && (same == 0u || ch_units != 0u)) {
             g_ir_last_key = 0xFFu;
-            if (ch_units == 0u) {
-                g_ir_temp_dir = 0u;
-            }
+            g_ir_temp_dir = 0u; /* C/F must not leave Down for next press */
             for (i = 0u; i < 8u; i++) {
                 g_ir_gree_prev[i] = st[i];
             }
