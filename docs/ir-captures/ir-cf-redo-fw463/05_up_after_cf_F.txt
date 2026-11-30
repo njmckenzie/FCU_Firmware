@@ -1,0 +1,21 @@
+# up_after_cf_F fr=76 np=19 total_us=190210 fp=a83dfb2870e0
+# gree_fw=00 00 00 00 00 00 00 00 off={'ok': False, 'nbits': 0, 'reason': 'no_010', 'total_us': 190210}
+  0 mark      9     13
+  1 space 16577  24036
+  2 mark    325    471
+  3 space 15950  23127
+  4 mark    708   1026
+  5 space  5413   7848
+  6 mark    315    456
+  7 space  7932  11501
+  8 mark    710   1029
+  9 space 15953  23131
+ 10 mark    285    413
+ 11 space 16415  23801
+ 12 mark    668    968
+ 13 space 15955  23134
+ 14 mark    260    377
+ 15 space 16400  23780
+ 16 mark    708   1026
+ 17 space 15952  23130
+ 18 mark    651    943
