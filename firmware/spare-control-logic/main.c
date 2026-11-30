@@ -146,6 +146,11 @@
    unknown (that false-Downed a seeded 74→73). Ignore same-C until dir
    is known from a nibble change (or prior directed press).
 
+   FW 454: Clock / Clock ON / Clock OFF / schedule-timer bits never affect
+   the board. Ignore frames whose only deltas are timer fields (b1[4:7],
+   b2[0:3]); never apply those bits. Identical frames still allow same-C
+   Up/Down when dir is known.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -184,7 +189,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       453u   /* 4.53 — no same-C dir invent from bin edges */
+#define FW_VERSION       454u   /* 4.54 — ignore clock/timer-only IR frames */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3614,6 +3619,42 @@ static unsigned char ir_infer_remote_f(unsigned char prev_nib,
     return ir_c_bin_hi(c);
 }
 
+/* Timer/schedule/clock live in b1[4:7] + b2[0:3]. True if those differ. */
+static unsigned char ir_gree_timer_bits_differ(const unsigned char *a,
+                                              const unsigned char *b)
+{
+    if (((a[1] ^ b[1]) & 0xF0u) != 0u) {
+        return 1u;
+    }
+    if (((a[2] ^ b[2]) & 0x0Fu) != 0u) {
+        return 1u;
+    }
+    return 0u;
+}
+
+/* True if all non-timer fields match (power/mode/fan/swing/sleep/temp/features/b3–7). */
+static unsigned char ir_gree_non_timer_equal(const unsigned char *a,
+                                            const unsigned char *b)
+{
+    unsigned char i;
+
+    if (a[0] != b[0]) {
+        return 0u;
+    }
+    if ((a[1] & 0x0Fu) != (b[1] & 0x0Fu)) {
+        return 0u;
+    }
+    if ((a[2] & 0xF0u) != (b[2] & 0xF0u)) {
+        return 0u;
+    }
+    for (i = 3u; i < 8u; i++) {
+        if (a[i] != b[i]) {
+            return 0u;
+        }
+    }
+    return 1u;
+}
+
 /* Apply Gree state. Temp: infer remote °F from IR °C + history, apply absolute.
    ir_lockout ignores apply but still refreshes baseline. Panel never locked. */
 static void ir_apply_gree(const unsigned char *st)
@@ -3674,6 +3715,17 @@ static void ir_apply_gree(const unsigned char *st)
     /* Remote lockout: keep baseline fresh; do not change unit state. */
     if (g_set.ir_lockout != 0u) {
         g_ir_last_key = 0xFFu;
+        for (i = 0u; i < 8u; i++) {
+            g_ir_gree_prev[i] = st[i];
+        }
+        return;
+    }
+
+    /* Clock / Clock ON / OFF / schedule: only timer bits changed → zero effect. */
+    if (ir_gree_non_timer_equal(g_ir_gree_prev, st) != 0u
+        && ir_gree_timer_bits_differ(g_ir_gree_prev, st) != 0u) {
+        g_ir_last_key = 0xFFu;
+        g_ir_temp_dir = 0u; /* don't leave Up/Down dir for same-C */
         for (i = 0u; i < 8u; i++) {
             g_ir_gree_prev[i] = st[i];
         }
