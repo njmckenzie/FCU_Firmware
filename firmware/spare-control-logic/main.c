@@ -260,7 +260,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       468u   /* 4.68 — Modbus °C scale via 28420 */
+#define FW_VERSION       469u   /* 4.69 — display P5 on coil fault */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -2896,6 +2896,12 @@ static void refresh_patterns(void)
     if (g_fault_room != 0u) {
         g_pat_d2 = FONT_P;
         g_pat_d1 = digit_pattern(FAULT_ROOM);
+        return;
+    }
+
+    if (g_fault_coil != 0u) {
+        g_pat_d2 = FONT_P;
+        g_pat_d1 = digit_pattern(FAULT_COIL); /* P5 */
         return;
     }
 
