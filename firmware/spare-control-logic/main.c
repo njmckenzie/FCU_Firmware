@@ -177,8 +177,15 @@
    FW 460: Raw IR dump arm (28507=1): no keep-tail (freeze first 140 from
    start), dump_base=0, pulse regs return TIM2 ticks (not u100), mask
    UART RX IRQ during edge waits so Modbus cannot stretch marks/spaces.
-   Accumululated capture window ~200 ms from first edge (still spans
+   Accumulated capture window ~200 ms from first edge (still spans
    Gree ~20 ms mid-gap; idle end unchanged at ~32 ms).
+
+   FW 461: YAP/Gree both-half decode — LSB-first 32 + 010 connector + block2
+   often arrives *before* the ~20 ms gap (final gap, not mid). Was requiring
+   32 post-footer bits then falling through to empty post-gap → b4–b7 stuck
+   00 and b3 looked “stuck” 0x50 with no half-2 to compare. Pack rem bits
+   into st[4..7] (≥16); prefer Kelvinator checksum when complete; still
+   accept high-nibble 0x5 (UseF/TempExtra in low). Clear pulse buf on start.
 
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
@@ -218,7 +225,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       460u   /* 4.60 — raw IR tick dump arm (28507) */
+#define FW_VERSION       461u   /* 4.61 — Gree both-half / block2 rem pack */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3964,6 +3971,47 @@ static void ir_apply_gree(const unsigned char *st)
 }
 
 /* Decode Gree-like HVAC: 32-bit block1 + 010 footer (+ optional block2). */
+/* Kelvinator/Gree block checksum → high nibble of byte7 (ESPHome / IRremote). */
+static unsigned char ir_gree_kelv_sum(const unsigned char *st)
+{
+    unsigned char sum;
+    unsigned char pos;
+
+    sum = 0x0Au;
+    for (pos = 0u; pos < 4u; pos++) {
+        sum = (unsigned char)(sum + (st[pos] & 0x0Fu));
+    }
+    for (pos = 4u; pos < 7u; pos++) {
+        sum = (unsigned char)(sum + (st[pos] >> 4));
+    }
+    return (unsigned char)((sum & 0x0Fu) << 4);
+}
+
+/* Pack up to 4 LSB-first bytes from bitbuf[boff ..) into dst[0..nb). */
+static void ir_gree_pack_bytes(const unsigned char *bitbuf,
+                               unsigned char boff,
+                               unsigned char avail,
+                               unsigned char *dst,
+                               unsigned char nb)
+{
+    unsigned char b;
+    unsigned char bit;
+    unsigned char byte;
+    unsigned char n;
+
+    for (b = 0u; b < nb; b++) {
+        byte = 0u;
+        n = (unsigned char)(b * 8u);
+        for (bit = 0u; bit < 8u; bit++) {
+            if ((unsigned char)(n + bit) < avail
+                && bitbuf[(unsigned char)(boff + n + bit)] != 0u) {
+                byte = (unsigned char)(byte | (unsigned char)(1u << bit));
+            }
+        }
+        dst[b] = byte;
+    }
+}
+
 static unsigned char ir_decode_gree(void)
 {
     unsigned char bitbuf[72];
@@ -3975,6 +4023,8 @@ static unsigned char ir_decode_gree(void)
     unsigned char off;
     unsigned char b;
     unsigned char st[8];
+    unsigned char best[8];
+    unsigned char best_score;
     unsigned int lo;
     unsigned int hi;
 
@@ -3986,7 +4036,11 @@ static unsigned char ir_decode_gree(void)
     }
 
     found = 0u;
-    for (ptry = 0u; ptry < 16u && found == 0u; ptry++) {
+    best_score = 0u;
+    for (b = 0u; b < 8u; b++) {
+        best[b] = 0u;
+    }
+    for (ptry = 0u; ptry < 16u; ptry++) {
         pstart = (ptry < 8u) ? (unsigned char)(ptry * 2u)
                : (unsigned char)(1u + (unsigned char)(ptry - 8u) * 2u);
         if ((unsigned char)(pstart + 1u) >= g_ir_npulses) {
@@ -4006,7 +4060,7 @@ static unsigned char ir_decode_gree(void)
             hi = g_ir_pulses[idx];
             idx++;
             if (hi >= IR_T_GAP_GREE_MIN) {
-                break; /* mid-frame ~20 ms gap */
+                break; /* ~20 ms gap (YAP: often final, after both halves) */
             }
             if (hi > IR_T_BIT1_HI_MAX) {
                 idx--;
@@ -4021,8 +4075,14 @@ static unsigned char ir_decode_gree(void)
         if (nbits < 35u) {
             continue;
         }
-        /* Hunt 010 footer with block1 byte3 == 0x50 (Gree const). */
+        /* Hunt 010 connector; block1 byte3 high nibble 0x5 (UseF in low). */
         for (off = 0u; (unsigned char)(off + 35u) <= nbits; off++) {
+            unsigned char rem;
+            unsigned char score;
+            unsigned char gi;
+            unsigned char n2;
+            unsigned char bitbuf2[40];
+
             if (bitbuf[(unsigned char)(off + 32u)] != 0u) {
                 continue;
             }
@@ -4032,46 +4092,28 @@ static unsigned char ir_decode_gree(void)
             if (bitbuf[(unsigned char)(off + 34u)] != 0u) {
                 continue;
             }
-            for (b = 0u; b < 4u; b++) {
-                unsigned char byte;
-                unsigned char bit;
-                byte = 0u;
-                for (bit = 0u; bit < 8u; bit++) {
-                    if (bitbuf[(unsigned char)(off + b * 8u + bit)] != 0u) {
-                        byte = (unsigned char)(byte | (unsigned char)(1u << bit));
-                    }
-                }
-                st[b] = byte;
-            }
+            ir_gree_pack_bytes(bitbuf, off, 32u, st, 4u);
             /* High nibble 0x5 = Gree const; bits 2–3 = TempExtra / UseF. */
             if ((st[3] & 0xF0u) != 0x50u) {
                 continue;
             }
-            /* Optional block2 after gap — fill st[4..7] if ≥32 bits remain
-               after footer; else zero. */
             st[4] = 0u;
             st[5] = 0u;
             st[6] = 0u;
             st[7] = 0u;
-            if ((unsigned char)(off + 35u + 32u) <= nbits) {
-                for (b = 0u; b < 4u; b++) {
-                    unsigned char byte;
-                    unsigned char bit;
-                    byte = 0u;
-                    for (bit = 0u; bit < 8u; bit++) {
-                        if (bitbuf[(unsigned char)(off + 35u + b * 8u + bit)]
-                            != 0u) {
-                            byte = (unsigned char)(byte
-                                 | (unsigned char)(1u << bit));
-                        }
-                    }
-                    st[(unsigned char)(4u + b)] = byte;
-                }
-            } else {
-                /* Try pulses after the long gap for block2. */
-                unsigned char gi;
-                unsigned char n2;
-                unsigned char bitbuf2[40];
+            rem = (unsigned char)(nbits - (unsigned char)(off + 35u));
+            /*
+             * YAP: both halves often continuous — 32 + 010 + block2, then
+             * final ~20 ms gap. Pack rem (≥16) into st[4..7] (pad short).
+             * Also try classic mid-gap + post-gap block2 when rem thin.
+             */
+            if (rem >= 16u) {
+                ir_gree_pack_bytes(bitbuf,
+                                   (unsigned char)(off + 35u),
+                                   rem, &st[4], 4u);
+            }
+            if (rem < 32u) {
+                /* Fill/replace from pulses after the long gap if present. */
                 gi = 0u;
                 while ((unsigned char)(gi + 1u) < g_ir_npulses) {
                     if (g_ir_pulses[gi] >= IR_T_GAP_GREE_MIN
@@ -4081,7 +4123,6 @@ static unsigned char ir_decode_gree(void)
                     }
                     gi++;
                 }
-                /* Land on the long space index, then start after next mark. */
                 while (gi < g_ir_npulses
                        && g_ir_pulses[gi] < IR_T_GAP_GREE_MIN) {
                     gi++;
@@ -4107,23 +4148,27 @@ static unsigned char ir_decode_gree(void)
                     bitbuf2[n2] = (hi >= IR_T_BIT_MID) ? 1u : 0u;
                     n2++;
                 }
-                if (n2 >= 32u) {
-                    for (b = 0u; b < 4u; b++) {
-                        unsigned char byte;
-                        unsigned char bit;
-                        byte = 0u;
-                        for (bit = 0u; bit < 8u; bit++) {
-                            if (bitbuf2[(unsigned char)(b * 8u + bit)] != 0u) {
-                                byte = (unsigned char)(byte
-                                     | (unsigned char)(1u << bit));
-                            }
-                        }
-                        st[(unsigned char)(4u + b)] = byte;
-                    }
+                if (n2 >= 16u && n2 > rem) {
+                    ir_gree_pack_bytes(bitbuf2, 0u, n2, &st[4], 4u);
+                    rem = n2;
                 }
             }
-            found = 1u;
-            break;
+            /* Score: prefer more block2 bits; bonus for Kelvinator match. */
+            score = rem;
+            if (rem >= 28u
+                && (st[7] & 0xF0u) == ir_gree_kelv_sum(st)) {
+                score = (unsigned char)(score + 40u);
+            }
+            if (off == 0u) {
+                score = (unsigned char)(score + 2u); /* prefer head align */
+            }
+            if (found == 0u || score > best_score) {
+                for (b = 0u; b < 8u; b++) {
+                    best[b] = st[b];
+                }
+                best_score = score;
+                found = 1u;
+            }
         }
     }
 
@@ -4132,7 +4177,8 @@ static unsigned char ir_decode_gree(void)
     }
 
     for (b = 0u; b < 8u; b++) {
-        g_ir_gree[b] = st[b];
+        g_ir_gree[b] = best[b];
+        st[b] = best[b];
     }
     g_ir_gree_ok = 1u;
     if (g_ir_frames < 65535u) {
@@ -4467,6 +4513,13 @@ retry_capture:
     g_ir_npulses = 0u;
     g_ir_fail = IR_FAIL_NONE;
     acc = 0UL;
+    /* Clear so raw dump pages never show stale zeros past real np. */
+    {
+        unsigned char zi;
+        for (zi = 0u; zi < IR_PULSE_MAX; zi++) {
+            g_ir_pulses[zi] = 0u;
+        }
+    }
 
     /* Pulse 0: remaining mark-low already in progress. */
     expect = 1u; /* waiting for high */
