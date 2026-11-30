@@ -139,6 +139,9 @@
 
    FW 451: Modbus 28323 R/W ir_remote_f (°F); write reseeds IR baseline.
 
+   FW 452: Known shadow → each Up/Down is exactly ±1 °F (no multi-step
+   catch-up, no bin_lo/bin_hi snap). bin_lo/hi only when ir_remote_f==0.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -177,7 +180,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       451u   /* 4.51 — Modbus seed ir_remote_f @ 28323 */
+#define FW_VERSION       452u   /* 4.52 — ±1 °F from known ir_remote_f shadow */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3563,87 +3566,63 @@ static void ir_seed_baseline_from_unit(void)
     g_ir_temp_dir = 0u;
 }
 
-/* Infer remote UI whole °F from IR °C nibble + press history, then apply
-   that absolute °F as unit SP. Remote UI is °F; IR carries round(C). */
+/* Infer remote UI whole °F from IR °C + press history.
+   Known shadow (ir_remote_f != 0): every Up/Down is exactly ±1 °F — never
+   multi-step catch-up and never bin_lo/bin_hi snap (those skipped 78/75).
+   Unknown shadow: adopt bin_lo (Up) / bin_hi (Down) once to start history. */
 static unsigned char ir_infer_remote_f(unsigned char prev_nib,
                                        unsigned char nib,
                                        unsigned char ch_temp)
 {
-    unsigned char prev_c;
     unsigned char c;
     unsigned char rf;
-    unsigned char cand;
-    unsigned char guard;
+    unsigned char lo;
+    unsigned char hi;
+    unsigned char dir;
 
-    prev_c = (unsigned char)(prev_nib + 16u);
     c = (unsigned char)(nib + 16u);
     rf = g_set.ir_remote_f;
+    dir = g_ir_temp_dir;
 
     if (ch_temp != 0u) {
-        if (nib > prev_nib) {
-            g_ir_temp_dir = 1u; /* Up */
-            if (rf != 0u && ir_f_to_c(rf) == prev_c) {
-                guard = 0u;
-                while (ir_f_to_c(rf) < c && rf < 120u && guard < 8u) {
-                    rf = (unsigned char)(rf + 1u);
-                    guard = (unsigned char)(guard + 1u);
-                }
-                if (ir_f_to_c(rf) != c) {
-                    rf = ir_c_bin_lo(c);
-                }
-            } else {
-                rf = ir_c_bin_lo(c);
-            }
+        dir = (nib > prev_nib) ? 1u : 2u;
+        g_ir_temp_dir = dir;
+    } else if (dir == 0u && rf != 0u) {
+        /* Same IR °C, no prior dir: only one way stays in a 2-°F bin. */
+        lo = ir_c_bin_lo(c);
+        hi = ir_c_bin_hi(c);
+        if (rf == hi && hi > lo) {
+            dir = 2u; /* at bin top → Down */
+            g_ir_temp_dir = dir;
+        } else if (rf == lo && hi > lo) {
+            dir = 1u; /* at bin bottom → Up */
+            g_ir_temp_dir = dir;
         } else {
-            g_ir_temp_dir = 2u; /* Down */
-            if (rf != 0u && ir_f_to_c(rf) == prev_c) {
-                guard = 0u;
-                while (ir_f_to_c(rf) > c && rf > 32u && guard < 8u) {
-                    rf = (unsigned char)(rf - 1u);
-                    guard = (unsigned char)(guard + 1u);
-                }
-                if (ir_f_to_c(rf) != c) {
-                    rf = ir_c_bin_hi(c);
-                }
-            } else {
-                rf = ir_c_bin_hi(c);
+            return rf; /* mid-bin ambiguous without history */
+        }
+    }
+
+    if (dir == 0u) {
+        return rf;
+    }
+
+    if (rf != 0u) {
+        /* Known shadow: one press → one °F. */
+        if (dir == 1u) {
+            if (rf < 120u) {
+                rf = (unsigned char)(rf + 1u);
             }
+        } else if (rf > 32u) {
+            rf = (unsigned char)(rf - 1u);
         }
         return rf;
     }
 
-    /* Same IR °C: second °F inside the two-°F bin (or stuck at °C limit). */
-    if (g_ir_temp_dir == 2u) {
-        if (rf == 0u || ir_f_to_c(rf) != c) {
-            rf = ir_c_bin_hi(c);
-        }
-        if (rf > 32u) {
-            cand = (unsigned char)(rf - 1u);
-        } else {
-            cand = rf;
-        }
-        if (ir_f_to_c(cand) == c) {
-            return cand;
-        }
-        if (nib == 0u && rf > 32u) {
-            return cand;
-        }
-        return rf;
+    /* Unknown shadow: seed from IR °C bin edge once. */
+    if (dir == 1u) {
+        return ir_c_bin_lo(c);
     }
-    /* dir Up, or unknown (first same-bin press after boot): step toward bin hi. */
-    if (rf == 0u || ir_f_to_c(rf) != c) {
-        rf = ir_c_bin_lo(c);
-    }
-    cand = (unsigned char)(rf + 1u);
-    if (ir_f_to_c(cand) == c) {
-        g_ir_temp_dir = 1u;
-        return cand;
-    }
-    /* Stuck at remote °C max while user keeps pressing Up. */
-    if (g_ir_temp_dir == 1u && nib >= 0x0Eu) {
-        return cand;
-    }
-    return rf;
+    return ir_c_bin_hi(c);
 }
 
 /* Apply Gree state. Temp: infer remote °F from IR °C + history, apply absolute.

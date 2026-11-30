@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 451** (28323 seeds `ir_remote_f`; absolute °F; EEPROM v4; lock **28322**)
+- FW **46901 = 452** (±1 °F from known shadow; 28323 seed; EEPROM v4; lock **28322**)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -102,6 +102,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 450:** Remote UI is °F; IR carries `round((F−32)×5/9)` whole °C (two °F often share one IR °C). Infer whole °F from press history (nibble change → enter bin; same nibble + last dir → second °F in bin). Apply that °F as **absolute** active SP (not ±1 bumps). Persist `ir_remote_f` in settings **v4** EEPROM (still loads v3).
 
 **FW 451:** Holding **28323** = `ir_remote_f` (°F, 0=unknown). Write reseeds Gree baseline from that °F so bench can match remote UI before Ups/Downs.
+
+**FW 452:** With known `ir_remote_f`, each Up/Down is exactly **±1 °F** (no while-loop catch-up to new IR °C, no `bin_lo`/`bin_hi` snap). Those snaps skipped 78/75 on Downs. Bin edges only when shadow is unknown (0). Same-nibble with no dir: if shadow is at bin hi → Down, at bin lo → Up.
 
 ## IR remote Modbus
 
