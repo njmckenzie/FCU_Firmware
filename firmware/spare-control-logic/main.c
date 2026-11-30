@@ -129,6 +129,10 @@
    Track last remote temp dir; identical frame at remote °C min/max
    re-applies ±1 °F (remote stops changing nibble; unit limits still clamp).
 
+   FW 449: Double-tap left was cold-start baseline gate (first IR press only
+   seeded prev). Seed Gree prev from unit on/mode/fan/SP at boot/load so
+   first Up is a real temp delta and bumps immediately.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -167,7 +171,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       448u   /* 4.48 — IR Up always bumps; stick at remote lim */
+#define FW_VERSION       449u   /* 4.49 — seed IR baseline from unit; first Up bumps */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -449,6 +453,7 @@ static void mb_tick_1ms(void);
 static void tick_service(void);
 static void settings_save(void);
 static void settings_mark_dirty(void);
+static void ir_seed_baseline_from_unit(void);
 static void refresh_patterns(void);
 static void mux_poll(void);
 static void selects_off(void);
@@ -1319,6 +1324,7 @@ static void settings_load(void)
         settings_save();
     }
     g_mb_addr = g_set.mb_addr;
+    ir_seed_baseline_from_unit();
 }
 
 static void settings_save(void)
@@ -3406,6 +3412,7 @@ static void ir_apply_cmd(unsigned char cmd, unsigned char is_repeat);
 static void ir_apply_gree(const unsigned char *st);
 static unsigned char ir_decode_gree(void);
 static void ir_sp_preview_open(void);
+static void ir_seed_baseline_from_unit(void);
 
 static void ir_fail(unsigned char reason)
 {
@@ -3461,8 +3468,57 @@ static void ir_sp_preview_open(void)
     }
 }
 
-/* Apply Gree state: first frame = baseline only (keep EEPROM state);
-   later frames apply only fields that changed vs last; Up/Down ±1 °F.
+/* Map unit fan enum → Gree fan field (0 auto, 1 low, 2 med, 3 high). */
+static unsigned char ir_fan_to_gree(unsigned char fan)
+{
+    if (fan == CTRL_FAN_LOW) {
+        return 1u;
+    }
+    if (fan == CTRL_FAN_MED) {
+        return 2u;
+    }
+    if (fan == CTRL_FAN_HIGH) {
+        return 3u;
+    }
+    return 0u; /* auto / ultra / custom */
+}
+
+/* Seed Gree prev from live unit so first IR Up is a temp delta (no wasted
+   baseline press). Approx °C nibble from active SP °F; not an absolute snap. */
+static void ir_seed_baseline_from_unit(void)
+{
+    unsigned char sp_f;
+    unsigned char nib;
+    unsigned char i;
+    int c;
+
+    if (g_set.mode == CTRL_MODE_HEAT) {
+        sp_f = g_set.heat_sp_f;
+    } else {
+        sp_f = g_set.cool_sp_f;
+    }
+    c = ((int)sp_f - 32) * 5 / 9;
+    if (c <= 16) {
+        nib = 0u;
+    } else if (c >= 31) {
+        nib = 15u;
+    } else {
+        nib = (unsigned char)(c - 16);
+    }
+
+    g_ir_gree_prev[0] = (unsigned char)(
+        (ir_fan_to_gree(g_set.fan) << 4)
+        | ((g_set.on_off & 1u) << 3)
+        | (g_set.mode & 7u));
+    g_ir_gree_prev[1] = nib;
+    for (i = 2u; i < 8u; i++) {
+        g_ir_gree_prev[i] = 0u;
+    }
+    g_ir_gree_have_prev = 1u;
+    g_ir_temp_dir = 0u;
+}
+
+/* Apply Gree state: deltas vs last (boot-seeded from unit). Up/Down ±1 °F.
    ir_lockout ignores apply but still refreshes baseline. Panel never locked. */
 static void ir_apply_gree(const unsigned char *st)
 {
@@ -3512,18 +3568,9 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* ---- First frame / cold start: delta baseline only — no state write.
-       Open IR SP preview; next Up/Down (temp delta) bumps immediately. */
+    /* No cold-start gate: prev is seeded from unit at load (FW449). */
     if (g_ir_gree_have_prev == 0u) {
-        g_ir_last_key = 0xFFu;
-        g_ir_temp_dir = 0u;
-        for (i = 0u; i < 8u; i++) {
-            g_ir_gree_prev[i] = st[i];
-        }
-        g_ir_gree_have_prev = 1u;
-        ir_sp_preview_open();
-        refresh_patterns();
-        return;
+        ir_seed_baseline_from_unit();
     }
 
     /* Remote lockout: keep baseline fresh; do not change unit state. */
@@ -3535,7 +3582,7 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* ---- Later frames: relative field deltas only (never snap °C→°F). */
+    /* Relative field deltas only (never snap absolute remote °C→°F). */
     prev_power = (unsigned char)((g_ir_gree_prev[0] >> 3) & 1u);
     prev_gmode = (unsigned char)(g_ir_gree_prev[0] & 7u);
     prev_gfan = (unsigned char)((g_ir_gree_prev[0] >> 4) & 3u);
@@ -4488,6 +4535,7 @@ static void menu_exit_save(void)
 {
     g_mb_addr = g_set.mb_addr;
     settings_save();
+    ir_seed_baseline_from_unit();
     g_ui = UI_MAIN;
     refresh_patterns();
 }
