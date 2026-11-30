@@ -1,0 +1,362 @@
+{
+  "meta": {
+    "step": 23,
+    "temp_f": 83,
+    "label": "83_up",
+    "prompt": "Press UP once \u2192 remote should show 83\u00b0F. Wait \u22653 s after SAVED."
+  },
+  "fw": 463,
+  "frames": 33,
+  "npulses_reg": 131,
+  "npulses_nonzero": 48,
+  "fail": 0,
+  "bits_got": 63,
+  "units_28319": 1,
+  "ir_f_28323": 72,
+  "gree_fw": "3C 0D 00 50 99 E8 20 0C",
+  "offline_yap": {
+    "ok": false,
+    "nbits": 0,
+    "reason": "no_010"
+  },
+  "pulse_fp": "d1b64c227d94",
+  "identical_to_prior": false,
+  "pulses": [
+    {
+      "i": 0,
+      "kind": "mark",
+      "ticks": 16723,
+      "us": 24248,
+      "t0_us": 0
+    },
+    {
+      "i": 1,
+      "kind": "space",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 24248
+    },
+    {
+      "i": 2,
+      "kind": "mark",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 27603
+    },
+    {
+      "i": 3,
+      "kind": "space",
+      "ticks": 5898,
+      "us": 8552,
+      "t0_us": 30958
+    },
+    {
+      "i": 4,
+      "kind": "mark",
+      "ticks": 5898,
+      "us": 8552,
+      "t0_us": 39510
+    },
+    {
+      "i": 5,
+      "kind": "space",
+      "ticks": 5898,
+      "us": 8552,
+      "t0_us": 48062
+    },
+    {
+      "i": 6,
+      "kind": "mark",
+      "ticks": 5898,
+      "us": 8552,
+      "t0_us": 56614
+    },
+    {
+      "i": 7,
+      "kind": "space",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 65166
+    },
+    {
+      "i": 8,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 68521
+    },
+    {
+      "i": 9,
+      "kind": "space",
+      "ticks": 6153,
+      "us": 8921,
+      "t0_us": 71874
+    },
+    {
+      "i": 10,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 80795
+    },
+    {
+      "i": 11,
+      "kind": "space",
+      "ticks": 6153,
+      "us": 8921,
+      "t0_us": 84148
+    },
+    {
+      "i": 12,
+      "kind": "mark",
+      "ticks": 6153,
+      "us": 8921,
+      "t0_us": 93069
+    },
+    {
+      "i": 13,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 101990
+    },
+    {
+      "i": 14,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 105343
+    },
+    {
+      "i": 15,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 108696
+    },
+    {
+      "i": 16,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 112049
+    },
+    {
+      "i": 17,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 115402
+    },
+    {
+      "i": 18,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 118755
+    },
+    {
+      "i": 19,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 122108
+    },
+    {
+      "i": 20,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 125461
+    },
+    {
+      "i": 21,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 128814
+    },
+    {
+      "i": 22,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 132167
+    },
+    {
+      "i": 23,
+      "kind": "space",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 135520
+    },
+    {
+      "i": 24,
+      "kind": "mark",
+      "ticks": 6153,
+      "us": 8921,
+      "t0_us": 138875
+    },
+    {
+      "i": 25,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 147796
+    },
+    {
+      "i": 26,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 151149
+    },
+    {
+      "i": 27,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 154502
+    },
+    {
+      "i": 28,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 157855
+    },
+    {
+      "i": 29,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 161208
+    },
+    {
+      "i": 30,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 164561
+    },
+    {
+      "i": 31,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 167914
+    },
+    {
+      "i": 32,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 171267
+    },
+    {
+      "i": 33,
+      "kind": "space",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 174620
+    },
+    {
+      "i": 34,
+      "kind": "mark",
+      "ticks": 2313,
+      "us": 3353,
+      "t0_us": 177973
+    },
+    {
+      "i": 35,
+      "kind": "space",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 181326
+    },
+    {
+      "i": 36,
+      "kind": "mark",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 184681
+    },
+    {
+      "i": 37,
+      "kind": "space",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 188036
+    },
+    {
+      "i": 38,
+      "kind": "mark",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 191391
+    },
+    {
+      "i": 39,
+      "kind": "space",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 194746
+    },
+    {
+      "i": 40,
+      "kind": "mark",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 198101
+    },
+    {
+      "i": 41,
+      "kind": "space",
+      "ticks": 5898,
+      "us": 8552,
+      "t0_us": 201456
+    },
+    {
+      "i": 42,
+      "kind": "mark",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 210008
+    },
+    {
+      "i": 43,
+      "kind": "space",
+      "ticks": 5898,
+      "us": 8552,
+      "t0_us": 213363
+    },
+    {
+      "i": 44,
+      "kind": "mark",
+      "ticks": 2314,
+      "us": 3355,
+      "t0_us": 221915
+    },
+    {
+      "i": 45,
+      "kind": "space",
+      "ticks": 2058,
+      "us": 2984,
+      "t0_us": 225270
+    },
+    {
+      "i": 46,
+      "kind": "mark",
+      "ticks": 5898,
+      "us": 8552,
+      "t0_us": 228254
+    },
+    {
+      "i": 47,
+      "kind": "space",
+      "ticks": 2058,
+      "us": 2984,
+      "t0_us": 236806
+    }
+  ]
+}
