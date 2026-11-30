@@ -151,6 +151,9 @@
    b2[0:3]); never apply those bits. Identical frames still allow same-C
    Up/Down when dir is known.
 
+   FW 455: Swing + fixed grille never affect the board. Ignore frames whose
+   only deltas are swing (b0.6 and/or b4); combine with timer-only ignore.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -189,7 +192,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       454u   /* 4.54 — ignore clock/timer-only IR frames */
+#define FW_VERSION       455u   /* 4.55 — ignore swing/grille-only IR frames */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3619,7 +3622,7 @@ static unsigned char ir_infer_remote_f(unsigned char prev_nib,
     return ir_c_bin_hi(c);
 }
 
-/* Timer/schedule/clock live in b1[4:7] + b2[0:3]. True if those differ. */
+/* Timer/schedule/clock: b1[4:7] + b2[0:3]. */
 static unsigned char ir_gree_timer_bits_differ(const unsigned char *a,
                                               const unsigned char *b)
 {
@@ -3632,13 +3635,27 @@ static unsigned char ir_gree_timer_bits_differ(const unsigned char *a,
     return 0u;
 }
 
-/* True if all non-timer fields match (power/mode/fan/swing/sleep/temp/features/b3–7). */
-static unsigned char ir_gree_non_timer_equal(const unsigned char *a,
-                                            const unsigned char *b)
+/* Swing / fixed grille: b0 bit6 (SwingV auto) + byte4 (SwingV/H detail). */
+static unsigned char ir_gree_swing_bits_differ(const unsigned char *a,
+                                              const unsigned char *b)
+{
+    if (((a[0] ^ b[0]) & 0x40u) != 0u) {
+        return 1u;
+    }
+    if (a[4] != b[4]) {
+        return 1u;
+    }
+    return 0u;
+}
+
+/* True if actionable fields match (ignore timer bits + swing bits). */
+static unsigned char ir_gree_actionable_equal(const unsigned char *a,
+                                             const unsigned char *b)
 {
     unsigned char i;
 
-    if (a[0] != b[0]) {
+    /* b0 without SwingV auto (bit6). */
+    if ((a[0] & 0xBFu) != (b[0] & 0xBFu)) {
         return 0u;
     }
     if ((a[1] & 0x0Fu) != (b[1] & 0x0Fu)) {
@@ -3647,7 +3664,11 @@ static unsigned char ir_gree_non_timer_equal(const unsigned char *a,
     if ((a[2] & 0xF0u) != (b[2] & 0xF0u)) {
         return 0u;
     }
-    for (i = 3u; i < 8u; i++) {
+    if (a[3] != b[3]) {
+        return 0u;
+    }
+    /* Skip b4 (swing detail). */
+    for (i = 5u; i < 8u; i++) {
         if (a[i] != b[i]) {
             return 0u;
         }
@@ -3721,9 +3742,10 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* Clock / Clock ON / OFF / schedule: only timer bits changed → zero effect. */
-    if (ir_gree_non_timer_equal(g_ir_gree_prev, st) != 0u
-        && ir_gree_timer_bits_differ(g_ir_gree_prev, st) != 0u) {
+    /* Clock/schedule and/or Swing/fixed grille only → zero board effect. */
+    if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u
+        && (ir_gree_timer_bits_differ(g_ir_gree_prev, st) != 0u
+            || ir_gree_swing_bits_differ(g_ir_gree_prev, st) != 0u)) {
         g_ir_last_key = 0xFFu;
         g_ir_temp_dir = 0u; /* don't leave Up/Down dir for same-C */
         for (i = 0u; i < 8u; i++) {
