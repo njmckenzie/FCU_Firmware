@@ -200,6 +200,11 @@
    abandon; publish + bump 46942 for any np≥1 so short bursts still get a
    unique dump. Normal (non-raw) path unchanged (MIN=34, ~300 ms).
 
+   FW 464: Absolute remote °F from Gree b4 when bit7 set:
+   °F = (b4 & 0x3F) + 60; reject unless 16+(b1&0xF) == trunc((°F-32)*5/9).
+   Ignore b6/b7 for setpoint. b4 bit6 = C/F lead (units toggle, SP unchanged).
+   History-based ir_infer_remote_f kept only as fallback when bit7 clear.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -238,7 +243,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       463u   /* 4.63 — raw 1s PE0 edge dump (no leader) */
+#define FW_VERSION       464u   /* 4.64 — absolute °F from b4; C/F = b4 bit6 */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3820,7 +3825,30 @@ static unsigned char ir_gree_use_f(const unsigned char *st)
     return (unsigned char)((st[3] >> 3) & 1u);
 }
 
-/* Apply Gree state. Temp: infer remote °F from IR °C + history, apply absolute.
+/* Absolute remote °F from b4 when bit7 set: (b4 & 0x3F) + 60.
+   Reject if IR °C nibble disagrees with trunc((°F − 32) × 5 / 9).
+   Returns 0 when bit7 clear or check fails. b6/b7 ignored for SP. */
+static unsigned char ir_gree_f_from_b4(const unsigned char *st)
+{
+    unsigned char b4;
+    unsigned char rf;
+    unsigned char c_frame;
+    unsigned char c_expect;
+
+    b4 = st[4];
+    if ((b4 & 0x80u) == 0u) {
+        return 0u;
+    }
+    rf = (unsigned char)((b4 & 0x3Fu) + 60u);
+    c_frame = (unsigned char)(16u + (st[1] & 0x0Fu));
+    c_expect = (unsigned char)(((unsigned int)(rf - 32u) * 5u) / 9u);
+    if (c_frame != c_expect) {
+        return 0u;
+    }
+    return rf;
+}
+
+/* Apply Gree state. Temp: absolute °F from b4 (bit7) + b1 check; C/F = b4 bit6.
    ir_lockout ignores apply but still refreshes baseline. Panel never locked. */
 static void ir_apply_gree(const unsigned char *st)
 {
@@ -3841,8 +3869,11 @@ static void ir_apply_gree(const unsigned char *st)
     unsigned char ch_fan;
     unsigned char ch_temp;
     unsigned char ch_units;
+    unsigned char ch_cf_bit6;
     unsigned char use_f;
     unsigned char rf;
+    unsigned char prev_rf;
+    unsigned char b4_bit6;
     unsigned int now;
     unsigned int since;
 
@@ -3894,15 +3925,19 @@ static void ir_apply_gree(const unsigned char *st)
 
     /* C/F → units_f (param 12 / 28319).
        1) UseFahrenheit edge vs real RX prev (standards remotes).
-       2) Else if this remote never sets UseF (always 0x50): toggle on
-          identical state frames (debounced) — bench C/F behavior. */
+       2) b4 bit6 edge with same actionable + same absolute °F (bench C/F).
+       3) Else if this remote never sets UseF (always 0x50): toggle on
+          identical state frames (debounced) — legacy bench C/F. */
     ch_units = 0u;
+    ch_cf_bit6 = 0u;
+    b4_bit6 = (unsigned char)((st[4] >> 6) & 1u);
     if (use_f != 0u) {
         g_ir_saw_use_f = 1u;
     }
     {
         unsigned char same = 1u;
         unsigned int since_u;
+        unsigned char prev_bit6;
 
         for (i = 0u; i < 8u; i++) {
             if (g_ir_gree_prev[i] != st[i]) {
@@ -3910,6 +3945,10 @@ static void ir_apply_gree(const unsigned char *st)
                 break;
             }
         }
+        prev_bit6 = (unsigned char)((g_ir_gree_prev[4] >> 6) & 1u);
+        rf = ir_gree_f_from_b4(st);
+        prev_rf = ir_gree_f_from_b4(g_ir_gree_prev);
+
         if (g_ir_gree_rx_prev != 0u
             && use_f != ir_gree_use_f(g_ir_gree_prev)) {
             /* Standards remote: UseFahrenheit edge. */
@@ -3917,6 +3956,22 @@ static void ir_apply_gree(const unsigned char *st)
             settings_mark_dirty();
             ch_units = 1u;
             g_ir_units_ms = g_ms;
+        } else if (g_ir_gree_rx_prev != 0u
+                   && b4_bit6 != 0u
+                   && prev_bit6 == 0u
+                   && ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u
+                   && rf != 0u
+                   && (prev_rf == 0u || prev_rf == rf)) {
+            /* Bench C/F: b4 bit6 rises, °F from b4 unchanged. Falling
+               bit6 (Up re-encode after C/F) must not toggle units again. */
+            since_u = (unsigned int)(g_ms - g_ir_units_ms);
+            if (since_u >= 400u) {
+                g_set.units_f = (g_set.units_f != 0u) ? 0u : 1u;
+                settings_mark_dirty();
+                ch_units = 1u;
+                ch_cf_bit6 = 1u;
+                g_ir_units_ms = g_ms;
+            }
         } else if (g_ir_saw_use_f == 0u
                    && same != 0u
                    && g_ir_gree_rx_prev != 0u) {
@@ -3935,7 +3990,8 @@ static void ir_apply_gree(const unsigned char *st)
             }
         }
 
-        /* Non-actionable-only delta (or C/F units-only) → no SP/mode/fan. */
+        /* Non-actionable-only delta (or C/F units-only) → no SP/mode/fan.
+           b4 bit6 C/F changes block2 but not power/mode/fan/°C nibble. */
         if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u
             && (same == 0u || ch_units != 0u)) {
             g_ir_last_key = 0xFFu;
@@ -3960,6 +4016,20 @@ static void ir_apply_gree(const unsigned char *st)
 
     /* C/F with temp re-encode — units only, no SP bump. */
     if (ch_units != 0u && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
+        g_ir_last_key = 0xFFu;
+        g_ir_temp_dir = 0u;
+        for (i = 0u; i < 8u; i++) {
+            g_ir_gree_prev[i] = st[i];
+        }
+        g_ir_gree_rx_prev = 1u;
+        refresh_patterns();
+        return;
+    }
+
+    /* b4 bit6 set = C/F lead — units may already have toggled; never apply SP. */
+    if (ch_cf_bit6 != 0u
+        || (b4_bit6 != 0u && ch_power == 0u && ch_mode == 0u && ch_fan == 0u
+            && ir_gree_f_from_b4(st) != 0u)) {
         g_ir_last_key = 0xFFu;
         g_ir_temp_dir = 0u;
         for (i = 0u; i < 8u; i++) {
@@ -4010,15 +4080,37 @@ static void ir_apply_gree(const unsigned char *st)
         }
     }
 
-    /* Temp path: absolute remote °F (IR °C + press history), not ±1 bumps.
-       Same-nibble frames are new Up/Down presses inside a two-°F IR bin. */
+    /* Temp path: absolute °F from b4 when bit7 set (+ b1 check).
+       Fallback: IR °C nibble + press history when b4 absolute unavailable. */
     if (ch_power == 0u && ch_mode == 0u && ch_fan == 0u
         && g_set.on_off != 0u
         && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
         now = g_ms;
         since = (unsigned int)(now - g_ir_last_temp_ms);
-        /* Same state: need spacing so a retransmit is not a second °F step. */
-        if (ch_temp == 0u && since < 150u) {
+        rf = ir_gree_f_from_b4(st);
+        if (rf != 0u) {
+            /* Absolute from b4 — ignore b6/b7 for SP. */
+            if (since < 150u && rf == g_set.ir_remote_f) {
+                /* retransmit */
+            } else if (rf != g_set.ir_remote_f || ch_temp != 0u
+                       || since >= 150u) {
+                if (rf > g_set.ir_remote_f && g_set.ir_remote_f != 0u) {
+                    g_ir_temp_dir = 1u;
+                } else if (rf < g_set.ir_remote_f && g_set.ir_remote_f != 0u) {
+                    g_ir_temp_dir = 2u;
+                }
+                if (g_set.ir_remote_f != rf) {
+                    g_set.ir_remote_f = rf;
+                    settings_mark_dirty();
+                }
+                ir_sp_preview_open();
+                set_active_setpoint_f(rf);
+                g_ir_last_key = (g_ir_temp_dir == 1u) ? IR_MAP_UP
+                              : (g_ir_temp_dir == 2u) ? IR_MAP_DOWN
+                              : g_ir_last_key;
+                g_ir_last_temp_ms = now;
+            }
+        } else if (ch_temp == 0u && since < 150u) {
             /* ignore */
         } else if (ch_temp != 0u || since >= 150u) {
             rf = ir_infer_remote_f(prev_temp, temp, ch_temp);
