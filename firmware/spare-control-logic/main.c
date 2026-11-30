@@ -214,6 +214,10 @@
    SP, leave °C; bit6 + F unchanged → °C, SP hold; bit6 clear + same SP +
    board °C → °F; bit6 clear + F changed → apply SP leave units.
 
+   FW 467: Stateless every valid Gree frame: SP=(b4&0x3F)+60 always;
+   units_f = !bit6 (bit6 1=°C, 0=°F); reject via b1 check. No edge-toggle,
+   hold-on-bit6, or °C-bin / Up-Down inference.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -252,7 +256,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       466u   /* 4.66 — bit6+ΔF applies SP; same-F holds */
+#define FW_VERSION       467u   /* 4.67 — stateless b4 SP + bit6 units */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3857,7 +3861,7 @@ static unsigned char ir_gree_f_from_b4(const unsigned char *st)
     return rf;
 }
 
-/* Apply Gree state. SP always from b4; units from bit6 level (LCD GT).
+/* Apply Gree state. Stateless (FW467): valid frame → SP from b4, units from bit6.
    ir_lockout ignores apply but still refreshes baseline. Panel never locked. */
 static void ir_apply_gree(const unsigned char *st)
 {
@@ -3880,10 +3884,9 @@ static void ir_apply_gree(const unsigned char *st)
     unsigned char use_f;
     unsigned char rf;
     unsigned char b4_bit6;
-    unsigned char sp_changed;
-    unsigned char apply_sp;
+    unsigned char units_from_bit6;
+    unsigned char prev_rf;
     unsigned int now;
-    unsigned int since;
 
     power = (unsigned char)((st[0] >> 3) & 1u);
     gmode = (unsigned char)(st[0] & 7u);
@@ -3892,10 +3895,11 @@ static void ir_apply_gree(const unsigned char *st)
     mode = ir_gree_mode_fc(gmode);
     fan = ir_gree_fan_fc(gfan);
     use_f = ir_gree_use_f(st);
-    rf = ir_gree_f_from_b4(st);
+    rf = ir_gree_f_from_b4(st); /* 0 if bit7 clear or b1 reject */
     b4_bit6 = (unsigned char)((st[4] >> 6) & 1u);
-    sp_changed = (rf != 0u && rf != g_set.ir_remote_f) ? 1u : 0u;
-    apply_sp = 0u;
+    /* bit6 1 = °C → units_f 0; bit6 0 = °F → units_f 1 */
+    units_from_bit6 = (b4_bit6 != 0u) ? 0u : 1u;
+    prev_rf = g_set.ir_remote_f;
 
     g_ir_last_cmd = st[0];
     g_ir_last_addr = (unsigned int)st[0] | ((unsigned int)st[1] << 8);
@@ -3948,46 +3952,6 @@ static void ir_apply_gree(const unsigned char *st)
     ch_fan = (prev_gfan != gfan) ? 1u : 0u;
     ch_temp = (prev_temp != temp) ? 1u : 0u;
 
-    /* Units/SP — LCD GT (FW466): bit6 is sticky °C-mode level.
-       (1a) bit6 set + F changed → apply SP, leave/force °C
-       (1b) bit6 set + F unchanged → °C, SP hold (C/F → °C)
-       (2)  bit6 clear + F unchanged + board °C → °F
-       (3)  bit6 clear + F changed → apply SP, leave units
-       (4)  else leave units
-       Standards UseFahrenheit edge still wins when seen. */
-    if (g_ir_gree_rx_prev != 0u
-        && use_f != ir_gree_use_f(g_ir_gree_prev)) {
-        g_set.units_f = use_f;
-        settings_mark_dirty();
-        g_ir_units_ms = g_ms;
-    } else if (rf != 0u && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
-        if (b4_bit6 != 0u) {
-            /* Stay/enter °C while bit6 set. */
-            if (g_set.units_f != 0u) {
-                g_set.units_f = 0u;
-                settings_mark_dirty();
-                g_ir_units_ms = g_ms;
-            }
-            if (sp_changed != 0u) {
-                /* (1a) °C Up/Down — apply SP below. */
-                apply_sp = 1u;
-            } else {
-                /* (1b) C/F → °C — hold SP. */
-                g_ir_temp_dir = 0u;
-            }
-        } else if (sp_changed != 0u) {
-            /* (3) °F Up/Down — apply SP, leave units. */
-            apply_sp = 1u;
-        } else if (g_set.units_f == 0u) {
-            /* (2) same F, board °C, bit6 clear → °F. */
-            g_set.units_f = 1u;
-            settings_mark_dirty();
-            g_ir_units_ms = g_ms;
-            g_ir_temp_dir = 0u;
-        }
-        /* (4) else leave units. */
-    }
-
     key = 0xFFu;
     if (ch_power != 0u) {
         key = IR_MAP_POWER;
@@ -3995,9 +3959,9 @@ static void ir_apply_gree(const unsigned char *st)
         key = IR_MAP_MODE;
     } else if (ch_fan != 0u) {
         key = IR_MAP_FAN;
-    } else if (apply_sp != 0u && g_set.ir_remote_f != 0u && rf > g_set.ir_remote_f) {
+    } else if (rf != 0u && prev_rf != 0u && rf > prev_rf) {
         key = IR_MAP_UP;
-    } else if (apply_sp != 0u && g_set.ir_remote_f != 0u && rf < g_set.ir_remote_f) {
+    } else if (rf != 0u && prev_rf != 0u && rf < prev_rf) {
         key = IR_MAP_DOWN;
     } else if (ch_temp != 0u) {
         key = (temp > prev_temp) ? IR_MAP_UP : IR_MAP_DOWN;
@@ -4032,26 +3996,24 @@ static void ir_apply_gree(const unsigned char *st)
         }
     }
 
-    /* SP: always (b4&0x3F)+60 when apply_sp. No °C-bin inference.
-       Same-SP repeats ignored ~1.5 s. */
-    if (apply_sp != 0u
-        && ch_power == 0u && ch_mode == 0u && ch_fan == 0u
+    /* Stateless valid-frame apply: SP + units from b4. No edge/hold/infer. */
+    if (rf != 0u && ch_power == 0u && ch_mode == 0u && ch_fan == 0u
         && g_set.on_off != 0u
         && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
         now = g_ms;
-        since = (unsigned int)(now - g_ir_last_temp_ms);
-        if (rf == g_set.ir_remote_f && since < 1500u) {
-            /* same SP retransmit (e.g. Up at max 86 while °C) */
-        } else {
+        if (g_set.units_f != units_from_bit6) {
+            g_set.units_f = units_from_bit6;
+            settings_mark_dirty();
+            g_ir_units_ms = now;
+        }
+        if (rf != g_set.ir_remote_f) {
             if (rf > g_set.ir_remote_f && g_set.ir_remote_f != 0u) {
                 g_ir_temp_dir = 1u;
             } else if (rf < g_set.ir_remote_f && g_set.ir_remote_f != 0u) {
                 g_ir_temp_dir = 2u;
             }
-            if (g_set.ir_remote_f != rf) {
-                g_set.ir_remote_f = rf;
-                settings_mark_dirty();
-            }
+            g_set.ir_remote_f = rf;
+            settings_mark_dirty();
             ir_sp_preview_open();
             set_active_setpoint_f(rf);
             g_ir_last_key = (g_ir_temp_dir == 1u) ? IR_MAP_UP
@@ -4059,6 +4021,7 @@ static void ir_apply_gree(const unsigned char *st)
                           : g_ir_last_key;
             g_ir_last_temp_ms = now;
         }
+        /* unchanged SP = no-op */
     }
 
     refresh_patterns();
