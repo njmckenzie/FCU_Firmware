@@ -619,7 +619,7 @@ Plain English for Nate:
 
 1. **Segment map:** which '164 output drives which segment and LED. Needed for build step 1 to show real digits (all-on works without it).
 2. **Fan PWM frequency and duty:** scope on STM8 pin 39 at Low, Medium and High.
-3. **IR remote key codes:** FW 427 defaults Power **188** / Mode **24** / Fan **0** / Up **48**; **Down** still unmapped (late-join never yielded a distinct byte — needs full pulse dump or external capture). Override via **28505** / **28510–28514**.
+3. **IR remote key codes:** FW 427 defaults Power **188** / Mode **24** / Fan **0** / Up **48**; **Down** still unmapped (late-join never yielded a distinct byte — needs full pulse dump or external capture). Override via **28505** / **28510–28514**. Capture path as of **FW 462**: 200-pulse buffer, ≥300 ms raw window, published dump snapshot, frame count per real burst.
 4. **Negative-temperature encoding:** a below-freezing Modbus reading of the coil temperature.
 5. **Buzzer:** polarity and type (active, or passive needing a tone).
 6. **PID step test** (later, in the unit):
