@@ -159,6 +159,11 @@
    temp path and opening SP preview (Grille / Clock OFF flicker). Identical
    frames still allow same-C Up/Down.
 
+   FW 457: C/F → panel display units (param 12 / 28319). Accept Gree b3
+   with UseFahrenheit (bit3) / TempExtra (bit2); high nibble still 0x5.
+   Apply UseF → units_f; digits show °C when units_f=0 (was always °F).
+   Sleep (b0.7) is non-actionable. C/F with temp re-encode skips SP path.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -197,7 +202,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       456u   /* 4.56 — ignore all non-actionable-only IR */
+#define FW_VERSION       457u   /* 4.57 — IR C/F → display units (°C/°F) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -2571,6 +2576,45 @@ static void show_two_digits(unsigned char v)
     g_pat_d1 = digit_pattern(ones);
 }
 
+/* Whole °F → display whole (°F or °C per units_f / param 12). */
+static unsigned char disp_whole_f(unsigned char f)
+{
+    unsigned int c;
+
+    if (g_set.units_f != 0u) {
+        return f;
+    }
+    if (f < 32u) {
+        return 0u;
+    }
+    /* round((F−32)×5/9) */
+    c = ((unsigned int)(f - 32u) * 5u + 4u) / 9u;
+    if (c > 99u) {
+        c = 99u;
+    }
+    return (unsigned char)c;
+}
+
+/* Tenths °F → display whole (°F or °C). */
+static unsigned char disp_whole_tf(int tf)
+{
+    int rounded;
+
+    if (g_set.units_f != 0u) {
+        rounded = (tf + 5) / 10;
+    } else {
+        /* round((tf/10 − 32)×5/9) = round((tf − 320)×5/90) */
+        rounded = ((tf - 320) * 5 + 45) / 90;
+    }
+    if (rounded < 0) {
+        return 0u;
+    }
+    if (rounded > 99) {
+        return 99u;
+    }
+    return (unsigned char)rounded;
+}
+
 /* Cool LED7 / Heat LED9 per mode table (main screen only).
    Auto: alternate every 500 ms. Dehum: Cool on 2 s / off 1 s. */
 static unsigned char mode_led_mask(void)
@@ -2628,7 +2672,6 @@ static unsigned char fan_led_mask(void)
 static void refresh_patterns(void)
 {
     int tf;
-    int rounded;
     unsigned char whole;
 
     if (g_ui == UI_MENU_PARAM) {
@@ -2671,9 +2714,9 @@ static void refresh_patterns(void)
     /* Up/Down preview: show cool SP in Cool, heat SP in Heat. */
     if (g_sp_show != 0u) {
         if (g_set.mode == CTRL_MODE_HEAT) {
-            show_two_digits(g_set.heat_sp_f);
+            show_two_digits(disp_whole_f(g_set.heat_sp_f));
         } else {
-            show_two_digits(g_set.cool_sp_f);
+            show_two_digits(disp_whole_f(g_set.cool_sp_f));
         }
         return;
     }
@@ -2684,13 +2727,7 @@ static void refresh_patterns(void)
         g_pat_d1 = FONT_DASH;
         return;
     }
-    rounded = (tf + 5) / 10;
-    if (rounded > 99) {
-        g_pat_d2 = FONT_DASH;
-        g_pat_d1 = FONT_DASH;
-        return;
-    }
-    whole = (unsigned char)rounded;
+    whole = disp_whole_tf(tf);
     show_two_digits(whole);
 }
 
@@ -3579,6 +3616,9 @@ static void ir_seed_baseline_from_unit(void)
     for (i = 2u; i < 8u; i++) {
         g_ir_gree_prev[i] = 0u;
     }
+    /* b3: Gree const 0x50 + UseFahrenheit from panel units_f. */
+    g_ir_gree_prev[3] = (unsigned char)(0x50u
+        | (unsigned char)((g_set.units_f & 1u) << 3));
     g_ir_gree_have_prev = 1u;
     g_ir_temp_dir = 0u;
 }
@@ -3627,32 +3667,25 @@ static unsigned char ir_infer_remote_f(unsigned char prev_nib,
     return ir_c_bin_hi(c);
 }
 
-/* True if actionable fields match (ignore timer/swing/sleep/etc.). */
+/* True if power/mode/fan/temp match. Sleep/swing/timer/light/UseF/etc. ignored. */
 static unsigned char ir_gree_actionable_equal(const unsigned char *a,
                                              const unsigned char *b)
 {
-    unsigned char i;
-
-    /* b0 without SwingV auto (bit6). */
-    if ((a[0] & 0xBFu) != (b[0] & 0xBFu)) {
+    /* b0 bits 0–5: mode, power, fan. Sleep(7) + SwingV(6) excluded. */
+    if ((a[0] & 0x3Fu) != (b[0] & 0x3Fu)) {
         return 0u;
     }
+    /* b1 low nibble = temp (°C−16). */
     if ((a[1] & 0x0Fu) != (b[1] & 0x0Fu)) {
         return 0u;
     }
-    if ((a[2] & 0xF0u) != (b[2] & 0xF0u)) {
-        return 0u;
-    }
-    if (a[3] != b[3]) {
-        return 0u;
-    }
-    /* Skip b4 (swing detail). */
-    for (i = 5u; i < 8u; i++) {
-        if (a[i] != b[i]) {
-            return 0u;
-        }
-    }
     return 1u;
+}
+
+/* Gree UseFahrenheit = b3 bit3 (1 = °F, 0 = °C). */
+static unsigned char ir_gree_use_f(const unsigned char *st)
+{
+    return (unsigned char)((st[3] >> 3) & 1u);
 }
 
 /* Apply Gree state. Temp: infer remote °F from IR °C + history, apply absolute.
@@ -3675,6 +3708,8 @@ static void ir_apply_gree(const unsigned char *st)
     unsigned char ch_mode;
     unsigned char ch_fan;
     unsigned char ch_temp;
+    unsigned char ch_units;
+    unsigned char use_f;
     unsigned char rf;
     unsigned int now;
     unsigned int since;
@@ -3685,6 +3720,7 @@ static void ir_apply_gree(const unsigned char *st)
     temp = (unsigned char)(st[1] & 0x0Fu);
     mode = ir_gree_mode_fc(gmode);
     fan = ir_gree_fan_fc(gfan);
+    use_f = ir_gree_use_f(st);
 
     g_ir_last_cmd = st[0];
     g_ir_last_addr = (unsigned int)st[0] | ((unsigned int)st[1] << 8);
@@ -3721,9 +3757,19 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
+    /* C/F: UseFahrenheit bit edge vs last IR frame → units_f.
+       Do not sync absolute UseF every frame — remotes that always send
+       0x50 (UseF=0) must not force the panel to °C. */
+    ch_units = 0u;
+    if (use_f != ir_gree_use_f(g_ir_gree_prev)) {
+        g_set.units_f = use_f;
+        settings_mark_dirty();
+        ch_units = 1u;
+    }
+
     /* Power/mode/fan/temp unchanged but some other bit(s) moved
        (timer/swing/sleep/light/checksum/unknown grille) → zero board
-       effect. Fully identical frames fall through for same-C Up/Down. */
+       effect (units already applied). Fully identical → same-C Up/Down. */
     if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u) {
         unsigned char same = 1u;
         for (i = 0u; i < 8u; i++) {
@@ -3738,6 +3784,7 @@ static void ir_apply_gree(const unsigned char *st)
             for (i = 0u; i < 8u; i++) {
                 g_ir_gree_prev[i] = st[i];
             }
+            refresh_patterns();
             return;
         }
     }
@@ -3750,6 +3797,17 @@ static void ir_apply_gree(const unsigned char *st)
     ch_mode = (prev_gmode != gmode) ? 1u : 0u;
     ch_fan = (prev_gfan != gfan) ? 1u : 0u;
     ch_temp = (prev_temp != temp) ? 1u : 0u;
+
+    /* C/F often re-encodes the temp nibble — apply units only, no SP bump. */
+    if (ch_units != 0u && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
+        g_ir_last_key = 0xFFu;
+        g_ir_temp_dir = 0u;
+        for (i = 0u; i < 8u; i++) {
+            g_ir_gree_prev[i] = st[i];
+        }
+        refresh_patterns();
+        return;
+    }
 
     key = 0xFFu;
     if (ch_power != 0u) {
@@ -3907,7 +3965,8 @@ static unsigned char ir_decode_gree(void)
                 }
                 st[b] = byte;
             }
-            if (st[3] != 0x50u) {
+            /* High nibble 0x5 = Gree const; bits 2–3 = TempExtra / UseF. */
+            if ((st[3] & 0xF0u) != 0x50u) {
                 continue;
             }
             /* Optional block2 after gap — fill st[4..7] if ≥32 bits remain
