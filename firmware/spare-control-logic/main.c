@@ -125,6 +125,10 @@
    early-abort. IR SP preview window 25 s (panel stays 8 s); baseline
    frame opens preview so next Up within window bumps.
 
+   FW 448: IR Up always bumps when baseline exists (no show-only gate).
+   Track last remote temp dir; identical frame at remote °C min/max
+   re-applies ±1 °F (remote stops changing nibble; unit limits still clamp).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -163,7 +167,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       447u   /* 4.47 — blank during IR; long IR SP window */
+#define FW_VERSION       448u   /* 4.48 — IR Up always bumps; stick at remote lim */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -401,6 +405,7 @@ static unsigned char g_ir_gree[8];       /* last decoded 8-byte Gree state */
 static unsigned char g_ir_gree_ok;       /* 1 = g_ir_gree valid */
 static unsigned char g_ir_gree_prev[8];  /* previous state for key delta */
 static unsigned char g_ir_gree_have_prev;
+static unsigned char g_ir_temp_dir;      /* 0 none, 1 remote °C up, 2 down */
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -3359,6 +3364,7 @@ static void ir_init(void)
     g_ir_dump_base = 0u;
     g_ir_gree_ok = 0u;
     g_ir_gree_have_prev = 0u;
+    g_ir_temp_dir = 0u;
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
@@ -3507,9 +3513,10 @@ static void ir_apply_gree(const unsigned char *st)
     }
 
     /* ---- First frame / cold start: delta baseline only — no state write.
-       Open long IR SP preview so the next Up/Down within IR_SP_TO_MS bumps. */
+       Open IR SP preview; next Up/Down (temp delta) bumps immediately. */
     if (g_ir_gree_have_prev == 0u) {
         g_ir_last_key = 0xFFu;
+        g_ir_temp_dir = 0u;
         for (i = 0u; i < 8u; i++) {
             g_ir_gree_prev[i] = st[i];
         }
@@ -3528,7 +3535,7 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* ---- Later frames: only changed fields vs last Gree state. */
+    /* ---- Later frames: relative field deltas only (never snap °C→°F). */
     prev_power = (unsigned char)((g_ir_gree_prev[0] >> 3) & 1u);
     prev_gmode = (unsigned char)(g_ir_gree_prev[0] & 7u);
     prev_gfan = (unsigned char)((g_ir_gree_prev[0] >> 4) & 3u);
@@ -3551,6 +3558,7 @@ static void ir_apply_gree(const unsigned char *st)
     g_ir_last_key = key;
 
     if (ch_power != 0u) {
+        g_ir_temp_dir = 0u;
         sp_show_clear();
         if (g_set.on_off != power) {
             g_set.on_off = power;
@@ -3559,6 +3567,7 @@ static void ir_apply_gree(const unsigned char *st)
         }
     }
     if (ch_mode != 0u && mode != 0xFFu) {
+        g_ir_temp_dir = 0u;
         sp_show_clear();
         if (g_set.mode != mode
             && !(mode == CTRL_MODE_DEHUM && dht_ok_for_dehum() == 0u)) {
@@ -3567,6 +3576,7 @@ static void ir_apply_gree(const unsigned char *st)
         }
     }
     if (ch_fan != 0u) {
+        g_ir_temp_dir = 0u;
         sp_show_clear();
         if (g_set.fan != fan) {
             g_set.fan = fan;
@@ -3574,18 +3584,29 @@ static void ir_apply_gree(const unsigned char *st)
             fan_apply_mode();
         }
     }
-    /* Temp delta → ±1 °F once preview is up (long IR window). */
+    /* Temp rose/fell → always ±1 °F when baseline exists (no show-only gate).
+       Unit sp_lo/sp_hi still clamp inside bump_active_setpoint. */
     if (ch_temp != 0u
         && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
         if (g_set.on_off != 0u
             && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
-            if (g_sp_show == 0u) {
-                ir_sp_preview_open();
-            } else {
-                bump_active_setpoint((key == IR_MAP_UP) ? 1 : -1);
-                g_sp_from_ir = 1u;
-                g_sp_idle_ms = 0u;
-            }
+            g_ir_temp_dir = (temp > prev_temp) ? 1u : 2u;
+            ir_sp_preview_open();
+            bump_active_setpoint((g_ir_temp_dir == 1u) ? 1 : -1);
+            g_ir_last_key = (g_ir_temp_dir == 1u) ? IR_MAP_UP : IR_MAP_DOWN;
+        }
+    } else if (ch_power == 0u && ch_mode == 0u && ch_fan == 0u
+               && ch_temp == 0u
+               && g_ir_temp_dir != 0u
+               && g_set.on_off != 0u
+               && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
+        /* Same Gree state resent: remote °C nibble stuck at its min/max
+           while user keeps pressing Up/Down. Re-apply last direction. */
+        if ((g_ir_temp_dir == 1u && temp >= 0x0Eu)
+            || (g_ir_temp_dir == 2u && temp == 0u)) {
+            ir_sp_preview_open();
+            bump_active_setpoint((g_ir_temp_dir == 1u) ? 1 : -1);
+            g_ir_last_key = (g_ir_temp_dir == 1u) ? IR_MAP_UP : IR_MAP_DOWN;
         }
     }
 
