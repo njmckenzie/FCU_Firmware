@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 449** (IR baseline seeded from unit; first Up bumps; lock **28322**)
+- FW **46901 = 450** (absolute remote °F from IR °C+history; EEPROM v4; lock **28322**)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -98,6 +98,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 448:** Double-click cause = show-only gate on first temp delta. With baseline, remote °C rise/fall **always** ±1 °F (preview opens as feedback; no second press). If remote nibble stuck at °C min/max (identical frame), re-apply last Up/Down dir. Never snap to absolute remote °C; unit EEPROM limits still clamp.
 
 **FW 449:** Remaining double-tap = cold-start gate (first IR press only wrote Gree prev). Seed prev from unit on/mode/fan/°F→°C nibble at settings load so the first Up is a real temp delta and bumps immediately.
+
+**FW 450:** Remote UI is °F; IR carries `round((F−32)×5/9)` whole °C (two °F often share one IR °C). Infer whole °F from press history (nibble change → enter bin; same nibble + last dir → second °F in bin). Apply that °F as **absolute** active SP (not ±1 bumps). Persist `ir_remote_f` in settings **v4** EEPROM (still loads v3).
 
 ## IR remote Modbus
 

@@ -133,6 +133,10 @@
    seeded prev). Seed Gree prev from unit on/mode/fan/SP at boot/load so
    first Up is a real temp delta and bumps immediately.
 
+   FW 450: Remote UI is °F; IR carries rounded °C. Infer whole °F from press
+   history (same °C bin = second °F). Apply absolute SP (not ±1 bumps).
+   Persist ir_remote_f in settings v4 EEPROM.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -171,7 +175,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       449u   /* 4.49 — seed IR baseline from unit; first Up bumps */
+#define FW_VERSION       450u   /* 4.50 — absolute remote °F from IR °C+history */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -409,7 +413,8 @@ static unsigned char g_ir_gree[8];       /* last decoded 8-byte Gree state */
 static unsigned char g_ir_gree_ok;       /* 1 = g_ir_gree valid */
 static unsigned char g_ir_gree_prev[8];  /* previous state for key delta */
 static unsigned char g_ir_gree_have_prev;
-static unsigned char g_ir_temp_dir;      /* 0 none, 1 remote °C up, 2 down */
+static unsigned char g_ir_temp_dir;      /* 0 none, 1 remote Up, 2 Down */
+static unsigned int  g_ir_last_temp_ms;  /* debounce same-bin retransmit */
 
 static const unsigned char DIGIT_FONT[10] = {
     (unsigned char)(SEG_A | SEG_B | SEG_C | SEG_D | SEG_E | SEG_F),
@@ -477,6 +482,10 @@ static void mode_cycle_next(void);
 static void fan_button_cycle(void);
 static void sp_show_clear(void);
 static void bump_active_setpoint(int dir);
+static void set_active_setpoint_f(unsigned char f);
+static unsigned char ir_f_to_c(unsigned char f);
+static unsigned char ir_c_bin_lo(unsigned char c);
+static unsigned char ir_c_bin_hi(unsigned char c);
 static void ir_init(void);
 static void ir_poll(void);
 static unsigned char ir_pe0(void);
@@ -1152,15 +1161,15 @@ static unsigned char ee_write(unsigned char addr, const unsigned char *buf, unsi
     return 1u;
 }
 
-/* ---- settings (packed 32-byte EEPROM image) ---- */
+/* ---- settings (packed EEPROM image; v3=32 B, v4=40 B) ---- */
 
-static unsigned int blob_checksum(const unsigned char *b)
+static unsigned int blob_checksum_n(const unsigned char *b, unsigned char n)
 {
     unsigned int sum;
     unsigned char i;
 
     sum = 0u;
-    for (i = 0u; i < SETTINGS_SUM_LEN; i++) {
+    for (i = 0u; i < n; i++) {
         sum = (unsigned int)(sum + b[i]);
     }
     return sum;
@@ -1175,7 +1184,7 @@ static void settings_pack(unsigned char *b, const settings_t *s)
         b[i] = 0u;
     }
     b[SET_OFF_MAGIC] = SETTINGS_MAGIC;
-    b[SET_OFF_VERSION] = SETTINGS_VERSION;
+    b[SET_OFF_VERSION] = SETTINGS_VERSION_V4;
     b[SET_OFF_ON] = s->on_off;
     b[SET_OFF_MODE] = s->mode;
     b[SET_OFF_FAN] = s->fan;
@@ -1206,7 +1215,8 @@ static void settings_pack(unsigned char *b, const settings_t *s)
     b[SET_OFF_IR_MAGIC] = (unsigned char)(
         ((s->ir_map_ok != 0u) ? SET_IR_MAGIC : 0u)
         | ((s->ir_lockout != 0u) ? SET_IR_LOCK_BIT : 0u));
-    sum = blob_checksum(b);
+    b[SET_OFF_IR_REMOTE_F] = s->ir_remote_f;
+    sum = blob_checksum_n(b, SETTINGS_SUM_LEN);
     b[SET_OFF_SUM_LO] = (unsigned char)(sum & 0xFFu);
     b[SET_OFF_SUM_HI] = (unsigned char)(sum >> 8);
 }
@@ -1215,16 +1225,23 @@ static unsigned char settings_unpack(settings_t *s, const unsigned char *b)
 {
     unsigned int sum;
     unsigned int got;
+    unsigned char ver;
 
     if (b[SET_OFF_MAGIC] != SETTINGS_MAGIC) {
         return 0u;
     }
-    if (b[SET_OFF_VERSION] != SETTINGS_VERSION) {
+    ver = b[SET_OFF_VERSION];
+    if (ver == SETTINGS_VERSION_V3) {
+        sum = blob_checksum_n(b, SETTINGS_SUM_LEN_V3);
+        got = (unsigned int)b[SET_OFF_SUM_LO_V3]
+            | ((unsigned int)b[SET_OFF_SUM_HI_V3] << 8);
+    } else if (ver == SETTINGS_VERSION_V4) {
+        sum = blob_checksum_n(b, SETTINGS_SUM_LEN);
+        got = (unsigned int)b[SET_OFF_SUM_LO]
+            | ((unsigned int)b[SET_OFF_SUM_HI] << 8);
+    } else {
         return 0u;
     }
-    sum = blob_checksum(b);
-    got = (unsigned int)b[SET_OFF_SUM_LO]
-        | ((unsigned int)b[SET_OFF_SUM_HI] << 8);
     if (sum != got) {
         return 0u;
     }
@@ -1274,6 +1291,12 @@ static unsigned char settings_unpack(settings_t *s, const unsigned char *b)
         s->ir_down = IR_DEF_DOWN;
         s->ir_map_ok = 0u;
     }
+    /* v4: inferred remote UI °F; v3 / garbage → unknown (0). */
+    if (ver == SETTINGS_VERSION_V4) {
+        s->ir_remote_f = b[SET_OFF_IR_REMOTE_F];
+    } else {
+        s->ir_remote_f = 0u;
+    }
     return 1u;
 }
 
@@ -1305,6 +1328,7 @@ static void settings_defaults(settings_t *s)
     s->ir_down = IR_DEF_DOWN;
     s->ir_map_ok = 0u;
     s->ir_lockout = 0u; /* remote enabled; panel never locked */
+    s->ir_remote_f = 0u; /* unknown until IR press history */
 }
 
 static void settings_save(void);
@@ -3371,6 +3395,7 @@ static void ir_init(void)
     g_ir_gree_ok = 0u;
     g_ir_gree_have_prev = 0u;
     g_ir_temp_dir = 0u;
+    g_ir_last_temp_ms = 0u;
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
@@ -3483,27 +3508,30 @@ static unsigned char ir_fan_to_gree(unsigned char fan)
     return 0u; /* auto / ultra / custom */
 }
 
-/* Seed Gree prev from live unit so first IR Up is a temp delta (no wasted
-   baseline press). Approx °C nibble from active SP °F; not an absolute snap. */
+/* Seed Gree prev so first IR temp press is a real delta. Prefer persisted
+   remote °F (EEPROM) for the °C nibble; else active unit SP. */
 static void ir_seed_baseline_from_unit(void)
 {
     unsigned char sp_f;
     unsigned char nib;
     unsigned char i;
-    int c;
+    unsigned char c;
 
-    if (g_set.mode == CTRL_MODE_HEAT) {
+    if (g_set.ir_remote_f >= g_set.sp_lo_f
+        && g_set.ir_remote_f <= g_set.sp_hi_f) {
+        sp_f = g_set.ir_remote_f;
+    } else if (g_set.mode == CTRL_MODE_HEAT) {
         sp_f = g_set.heat_sp_f;
     } else {
         sp_f = g_set.cool_sp_f;
     }
-    c = ((int)sp_f - 32) * 5 / 9;
-    if (c <= 16) {
+    c = ir_f_to_c(sp_f);
+    if (c <= 16u) {
         nib = 0u;
-    } else if (c >= 31) {
+    } else if (c >= 31u) {
         nib = 15u;
     } else {
-        nib = (unsigned char)(c - 16);
+        nib = (unsigned char)(c - 16u);
     }
 
     g_ir_gree_prev[0] = (unsigned char)(
@@ -3518,7 +3546,90 @@ static void ir_seed_baseline_from_unit(void)
     g_ir_temp_dir = 0u;
 }
 
-/* Apply Gree state: deltas vs last (boot-seeded from unit). Up/Down ±1 °F.
+/* Infer remote UI whole °F from IR °C nibble + press history, then apply
+   that absolute °F as unit SP. Remote UI is °F; IR carries round(C). */
+static unsigned char ir_infer_remote_f(unsigned char prev_nib,
+                                       unsigned char nib,
+                                       unsigned char ch_temp)
+{
+    unsigned char prev_c;
+    unsigned char c;
+    unsigned char rf;
+    unsigned char cand;
+    unsigned char guard;
+
+    prev_c = (unsigned char)(prev_nib + 16u);
+    c = (unsigned char)(nib + 16u);
+    rf = g_set.ir_remote_f;
+
+    if (ch_temp != 0u) {
+        if (nib > prev_nib) {
+            g_ir_temp_dir = 1u; /* Up */
+            if (rf != 0u && ir_f_to_c(rf) == prev_c) {
+                guard = 0u;
+                while (ir_f_to_c(rf) < c && rf < 120u && guard < 8u) {
+                    rf = (unsigned char)(rf + 1u);
+                    guard = (unsigned char)(guard + 1u);
+                }
+                if (ir_f_to_c(rf) != c) {
+                    rf = ir_c_bin_lo(c);
+                }
+            } else {
+                rf = ir_c_bin_lo(c);
+            }
+        } else {
+            g_ir_temp_dir = 2u; /* Down */
+            if (rf != 0u && ir_f_to_c(rf) == prev_c) {
+                guard = 0u;
+                while (ir_f_to_c(rf) > c && rf > 32u && guard < 8u) {
+                    rf = (unsigned char)(rf - 1u);
+                    guard = (unsigned char)(guard + 1u);
+                }
+                if (ir_f_to_c(rf) != c) {
+                    rf = ir_c_bin_hi(c);
+                }
+            } else {
+                rf = ir_c_bin_hi(c);
+            }
+        }
+        return rf;
+    }
+
+    /* Same IR °C: second °F inside the two-°F bin (or stuck at °C limit). */
+    if (g_ir_temp_dir == 2u) {
+        if (rf == 0u || ir_f_to_c(rf) != c) {
+            rf = ir_c_bin_hi(c);
+        }
+        if (rf > 32u) {
+            cand = (unsigned char)(rf - 1u);
+        } else {
+            cand = rf;
+        }
+        if (ir_f_to_c(cand) == c) {
+            return cand;
+        }
+        if (nib == 0u && rf > 32u) {
+            return cand;
+        }
+        return rf;
+    }
+    /* dir Up, or unknown (first same-bin press after boot): step toward bin hi. */
+    if (rf == 0u || ir_f_to_c(rf) != c) {
+        rf = ir_c_bin_lo(c);
+    }
+    cand = (unsigned char)(rf + 1u);
+    if (ir_f_to_c(cand) == c) {
+        g_ir_temp_dir = 1u;
+        return cand;
+    }
+    /* Stuck at remote °C max while user keeps pressing Up. */
+    if (g_ir_temp_dir == 1u && nib >= 0x0Eu) {
+        return cand;
+    }
+    return rf;
+}
+
+/* Apply Gree state. Temp: infer remote °F from IR °C + history, apply absolute.
    ir_lockout ignores apply but still refreshes baseline. Panel never locked. */
 static void ir_apply_gree(const unsigned char *st)
 {
@@ -3538,6 +3649,9 @@ static void ir_apply_gree(const unsigned char *st)
     unsigned char ch_mode;
     unsigned char ch_fan;
     unsigned char ch_temp;
+    unsigned char rf;
+    unsigned int now;
+    unsigned int since;
 
     power = (unsigned char)((st[0] >> 3) & 1u);
     gmode = (unsigned char)(st[0] & 7u);
@@ -3568,7 +3682,6 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* No cold-start gate: prev is seeded from unit at load (FW449). */
     if (g_ir_gree_have_prev == 0u) {
         ir_seed_baseline_from_unit();
     }
@@ -3582,7 +3695,6 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* Relative field deltas only (never snap absolute remote °C→°F). */
     prev_power = (unsigned char)((g_ir_gree_prev[0] >> 3) & 1u);
     prev_gmode = (unsigned char)(g_ir_gree_prev[0] & 7u);
     prev_gfan = (unsigned char)((g_ir_gree_prev[0] >> 4) & 3u);
@@ -3631,29 +3743,34 @@ static void ir_apply_gree(const unsigned char *st)
             fan_apply_mode();
         }
     }
-    /* Temp rose/fell → always ±1 °F when baseline exists (no show-only gate).
-       Unit sp_lo/sp_hi still clamp inside bump_active_setpoint. */
-    if (ch_temp != 0u
-        && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
-        if (g_set.on_off != 0u
-            && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
-            g_ir_temp_dir = (temp > prev_temp) ? 1u : 2u;
-            ir_sp_preview_open();
-            bump_active_setpoint((g_ir_temp_dir == 1u) ? 1 : -1);
-            g_ir_last_key = (g_ir_temp_dir == 1u) ? IR_MAP_UP : IR_MAP_DOWN;
-        }
-    } else if (ch_power == 0u && ch_mode == 0u && ch_fan == 0u
-               && ch_temp == 0u
-               && g_ir_temp_dir != 0u
-               && g_set.on_off != 0u
-               && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
-        /* Same Gree state resent: remote °C nibble stuck at its min/max
-           while user keeps pressing Up/Down. Re-apply last direction. */
-        if ((g_ir_temp_dir == 1u && temp >= 0x0Eu)
-            || (g_ir_temp_dir == 2u && temp == 0u)) {
-            ir_sp_preview_open();
-            bump_active_setpoint((g_ir_temp_dir == 1u) ? 1 : -1);
-            g_ir_last_key = (g_ir_temp_dir == 1u) ? IR_MAP_UP : IR_MAP_DOWN;
+
+    /* Temp path: absolute remote °F (IR °C + press history), not ±1 bumps.
+       Same-nibble frames are new Up/Down presses inside a two-°F IR bin. */
+    if (ch_power == 0u && ch_mode == 0u && ch_fan == 0u
+        && g_set.on_off != 0u
+        && (g_set.mode == CTRL_MODE_COOL || g_set.mode == CTRL_MODE_HEAT)) {
+        now = g_ms;
+        since = (unsigned int)(now - g_ir_last_temp_ms);
+        /* Same state: need spacing so a retransmit is not a second °F step. */
+        if (ch_temp == 0u && since < 150u) {
+            /* ignore */
+        } else if (ch_temp != 0u || since >= 150u) {
+            rf = ir_infer_remote_f(prev_temp, temp, ch_temp);
+            if (rf != 0u
+                && (ch_temp != 0u || rf != g_set.ir_remote_f
+                    || (g_ir_temp_dir == 1u && temp >= 0x0Eu)
+                    || (g_ir_temp_dir == 2u && temp == 0u))) {
+                if (g_set.ir_remote_f != rf) {
+                    g_set.ir_remote_f = rf;
+                    settings_mark_dirty();
+                }
+                ir_sp_preview_open();
+                set_active_setpoint_f(rf);
+                g_ir_last_key = (g_ir_temp_dir == 1u) ? IR_MAP_UP
+                              : (g_ir_temp_dir == 2u) ? IR_MAP_DOWN
+                              : g_ir_last_key;
+                g_ir_last_temp_ms = now;
+            }
         }
     }
 
@@ -4567,6 +4684,83 @@ static void sp_show_clear(void)
     g_sp_show = 0u;
     g_sp_from_ir = 0u;
     g_sp_idle_ms = 0u;
+}
+
+/* Remote UI °F → IR whole °C: round((F−32)×5/9). */
+static unsigned char ir_f_to_c(unsigned char f)
+{
+    int num;
+    int c;
+
+    num = ((int)f - 32) * 5;
+    if (num >= 0) {
+        c = (num + 4) / 9; /* round half up */
+    } else {
+        c = (num - 4) / 9;
+    }
+    if (c < 0) {
+        c = 0;
+    }
+    if (c > 50) {
+        c = 50;
+    }
+    return (unsigned char)c;
+}
+
+/* Lowest whole °F whose round-to-°C equals c (search comfort band). */
+static unsigned char ir_c_bin_lo(unsigned char c)
+{
+    unsigned char f;
+
+    for (f = 40u; f <= 95u; f++) {
+        if (ir_f_to_c(f) == c) {
+            return f;
+        }
+    }
+    /* Fallback: C×9/5+32 */
+    f = (unsigned char)((c * 9u) / 5u + 32u);
+    return f;
+}
+
+/* Highest whole °F in the same IR °C bin. */
+static unsigned char ir_c_bin_hi(unsigned char c)
+{
+    unsigned char f;
+    unsigned char last;
+
+    last = ir_c_bin_lo(c);
+    for (f = last; f <= 95u; f++) {
+        if (ir_f_to_c(f) == c) {
+            last = f;
+        } else if (f > last) {
+            break;
+        }
+    }
+    return last;
+}
+
+/* Cool edits 28310; Heat edits 28311. Absolute °F, clamped to sp_lo/sp_hi. */
+static void set_active_setpoint_f(unsigned char f)
+{
+    unsigned char *sp;
+    unsigned char v;
+
+    if (g_set.mode == CTRL_MODE_HEAT) {
+        sp = &g_set.heat_sp_f;
+    } else {
+        sp = &g_set.cool_sp_f;
+    }
+    v = f;
+    if (v < g_set.sp_lo_f) {
+        v = g_set.sp_lo_f;
+    }
+    if (v > g_set.sp_hi_f) {
+        v = g_set.sp_hi_f;
+    }
+    if (v != *sp) {
+        *sp = v;
+        settings_mark_dirty();
+    }
 }
 
 /* Cool edits 28310; Heat edits 28311. Clamped to sp_lo/sp_hi. */
