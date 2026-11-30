@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 417** (Mode/SP display flicker; includes FW 416 SP-driven fan stop)
+- FW **46901 = 461** (Gree both-half / block2 rem pack; raw arm 28507; C/F)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -35,6 +35,128 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 
 **FW 417:** Mode / Up-Down flicker: drop trailing mux blank after Modbus TX (same class as FW 412), keep mux during EEPROM page bytes, and defer EEPROM while the 8 s setpoint preview is up so rapid bumps save once when preview ends.
 
+**FW 418–427:** IR remote on **PE0 / package pin 36** (display REC1). NEC demod via TIM2; learn/late-join hardened through FW 426. Defaults: Power **188**, Mode **24**, Fan **0**, Up **48**, Down **255**. Learn: **28505** = 1..5 then press, or write **28510–28514**.
+
+**FW 419:** Tougher IR capture after FW418 Power-press → status BAD. Raw half-period dump (**46946–46956**), require a real leader before NEC, keep LEARN armed on soft fails, looser bit windows.
+
+**FW 420:** Late-join fix — bench Power showed **npulses=55** but fail SHORT (joined end of leader, lead_hi≈2.4 ms). When npulses≥50 accept shortened leader space and decode; while **28505** learn is armed, store cmd even if inverse check is incomplete.
+
+**FW 421:** Mode learn — writing **28505** clears NEC `have_last` / frame count; learn stores on NEC repeats; learn + npulses≥50 with repeat-looking leader falls through to full-frame decode (late-join Mode was misclassified as Power repeat).
+
+**FW 422:** Learn + npulses≥50 always attempts bit decode (Fan late-join had lead_hi≈684 / fail SHORT under the old 1400 floor).
+
+**FW 423:** Learn refuses a NEC cmd already mapped to another key (stay armed). Bench Fan/Up/Down all decoded to **0** — Up/Down collide with Fan until re-learned.
+
+**FW 424:** Learn bit-alignment search (`raw>>0..7`) requiring addr+cmd both ⊕0xFF (Down press was misread as Up **48**). Defaults: Power **188**, Mode **24**, Fan **0**, Up **48**.
+
+**FW 425:** Learn pulse-start search — deep late-join leaves a NEC data bit in pulses[0]/[1]; try start idx 0,2,4,… plus bit shifts; skip clashing cmds.
+
+**FW 426:** Sliding 32-bit window over all captured data bits (prefer full addr+cmd ⊕0xFF; learn also accepts trailing cmd+inv). Fixes Down presses that only recovered Fan's **0**.
+
+**FW 427:** Ship defaults — Power **188**, Mode **24**, Fan **0**, Up **48**, Down **255** (unmapped). Down needs fuller pulse dump / external capture.
+
+**FW 428:** `28301` / IR Power / panel Power clamp **on_off** to **0/1** only (never store NEC cmd). Logs of `28301=188` were bus-desync with dual Modbus masters; get/load still sanitize.
+
+**FW 429:** Runtime late-join decode — FW422's npulses≥50 bit attempt was learn-only; Power/Mode/Fan only flickered (capture) with BAD/frames=0. Truncated leaders now decode at runtime; sliding window prefers mapped cmds.
+
+**FW 430:** Deep late-join left only a cmd⊕inv tail; runtime required take≥24 with cmd at >>16 so frames incremented but `last_key=NONE`. Now hunt mapped cmd⊕inv at any 16-bit alignment (≥34 pulses, multi pstart).
+
+**FW 431:** Mode press had np=41 / head bits 0xE8 (Mode=24 in tail). Stop mux `tick_service` during IR waits; midpoint 0/1 classify; prefer tail windows; pulse dump **46949–46972** (48 half-periods).
+
+**FW 432:** Fan press aborted at **npulses=1** (AGC/glitch then GAP_IDLE). If np&lt;34, wait for the next falling edge and recapture before decode.
+
+**FW 433:** PE1 mux RMW can glitch PE0 into a dead np=1 capture. Qualify start: PE0 must stay low ~500 µs after the falling edge; reject tiny first marks (~&lt;290 µs); enable PE0 internal pull-up.
+
+**FW 434:** Fan still hit np=1 with ~800 µs dips (cleared FW433 gates) then a 14.5 ms GAP_IDLE commit. Non-leader first mark waits only ~2.6 ms for the next edge; abandon **IDLE** (not BAD) and bump false-start counter **46973**.
+
+**FW 435:** FW434’s early return skipped post-AGC recapture. After a non-leader false start, hunt ~150–200 ms for the next falling edge and retry capture (optical AGC/preamble before real NEC).
+
+**FW 436:** Restore learn-era capture (np=55 Power path): immediate falling→capture, GAP_IDLE collect, `tick_service` in waits, no PE0 internal pull-up. Drop qualify/abandon/hunt from 433–435.
+
+**FW 437:** Scope showed full NEC at CN8 while FW stayed np=1 — `tick_service`/mux during IR wait glitched PE0 mid-leader. Quiet waits again; no `ir_poll` mid-mux; retry after short bursts.
+
+**FW 438:** Power press hit np=72 (MAX) with BAD/BITS — buffer kept the late-join *head*; cmd⊕inv is in the tail. Keep-tail slide (drop oldest 24 when full); Modbus dump shows last 48 half-periods; late-join skips long gaps / junk marks; more pstart tries.
+
+**FW 439:** Power np=57 still BITS. Dump first 48 again; late-join skips only one half-period on bad mark (resync); try odd + even pstarts.
+
+**FW 440:** Power np=57 head `[215,0xE8,144]` (same late-join head as Mode); extract from last 32–40 half-periods first; Modbus dump last 48; **46973** lo=bit count.
+
+**FW 441:** Gree-like HVAC — raise GAP_IDLE to ~32 ms (was 14.5 ms, truncated at ~20 ms mid-gap); **IR_PULSE_MAX=140**; **28506** dump base; **46973** hi = max space u100. Prove np≥100 + ~20 ms gap.
+
+**FW 442:** Gree state decode (block1 + `010` footer, byte3 `0x50`); apply Power/Mode/Fan from fields; state at **46974–46977**.
+
+**FW 443:** IR Up/Down no longer snap absolute Gree °C→°F (~1.8 °F jumps). Each Up/Down is **±1 °F** on cool/heat SP (same as panel; **28310/28311** = °F×10). True 0.1 °F storage would need control/settings migration — not done.
+
+**FW 444:** Apply only Gree fields that **changed vs last frame**. First frame **adopts** Power/Mode/Fan once (no SP bump); later Up/Down stay ±1 °F.
+
+**FW 445:** Design lock — first IR frame is **baseline only** (no Power/Mode/Fan adopt; keep EEPROM state). Later frames still delta-only with **±1 °F** Up/Down. **IR remote lockout** (not panel): menu **param 15**, Modbus **28322** (0=remote OK, 1=ignore IR apply); EEPROM bit in settings byte 29; panel buttons always work.
+
+**FW 446:** Cut display flicker during IR — `mux_poll` during long spaces only (Gree ~20 ms mid-gap / end idle; never while waiting for mark rise). Debounce long-gap falls. Non-leader first marks early-abort (~2.6 ms) instead of sitting quiet for 32 ms.
+
+**FW 447:** Mid-IR `mux_poll` looked like slow digit scan — blank (`selects_off`) for the whole quiet capture, then `refresh_display`. Keep early-abort. **IR SP preview = 25 s** (panel stays 8 s); baseline frame opens preview so the next Up/Down within the window bumps.
+
+**FW 448:** Double-click cause = show-only gate on first temp delta. With baseline, remote °C rise/fall **always** ±1 °F (preview opens as feedback; no second press). If remote nibble stuck at °C min/max (identical frame), re-apply last Up/Down dir. Never snap to absolute remote °C; unit EEPROM limits still clamp.
+
+**FW 449:** Remaining double-tap = cold-start gate (first IR press only wrote Gree prev). Seed prev from unit on/mode/fan/°F→°C nibble at settings load so the first Up is a real temp delta and bumps immediately.
+
+**FW 450:** Remote UI is °F; IR carries `round((F−32)×5/9)` whole °C (two °F often share one IR °C). Infer whole °F from press history (nibble change → enter bin; same nibble + last dir → second °F in bin). Apply that °F as **absolute** active SP (not ±1 bumps). Persist `ir_remote_f` in settings **v4** EEPROM (still loads v3).
+
+**FW 451:** Holding **28323** = `ir_remote_f` (°F, 0=unknown). Write reseeds Gree baseline from that °F so bench can match remote UI before Ups/Downs.
+
+**FW 452:** With known `ir_remote_f`, each Up/Down is exactly **±1 °F** (no while-loop catch-up to new IR °C, no `bin_lo`/`bin_hi` snap). Those snaps skipped 78/75 on Downs. Bin edges only when shadow is unknown (0). Same-nibble with no dir: if shadow is at bin hi → Down, at bin lo → Up.
+
+**FW 453:** Drop same-C bin-edge Up/Down invent (false-Down 74→73). Same-C with unknown dir → ignore until a nibble change sets dir; then same-C steps ±1 with that dir.
+
+**FW 454:** Clock / Clock ON / Clock OFF / schedule-timer bits never change the board. Frames whose only deltas are b1[4:7] + b2[0:3] are ignored (baseline refreshed only). Timer bits are never applied.
+
+**FW 455:** Swing + fixed grille never change the board. Frames whose only deltas are swing (b0.6 and/or b4), alone or with timer bits, are ignored.
+
+**FW 456:** Any frame that leaves power/mode/fan/temp unchanged but changes other bits (Sleep/Light/checksum/unknown grille, not only timer+swing) is ignored. Stops those presses from falling into the same-C temp path / SP preview flicker. Identical frames still allow same-C Up/Down.
+
+**FW 457:** Remote **C/F** drives panel display units (param **12** / **28319**). Decode accepts Gree b3 with UseFahrenheit (bit3) / TempExtra (bit2); high nibble still `0x5`. UseF edge vs last IR frame sets `units_f`; digits show °C when `units_f=0` (room + SP preview). Sleep is non-actionable. C/F with temp re-encode skips the SP path.
+
+**FW 458:** C/F both ways. Seed no longer bakes UseF from `units_f` (that fake 1→0 edge stuck the panel in °C). UseF edges only count against a real RX baseline. Remotes that never set UseF (`b3` always `0x50`, this bench remote): toggle `units_f` on identical re-sends (400 ms debounce) once a real IR baseline exists.
+
+**FW 459:** Mid-range identical C/F frames no longer fall into same-C Down when `temp_dir` is set (bench: 4× C/F → heat 72→68, units stuck). Toggle units on those frames; same-C at nibble min/max only.
+
+**FW 460:** Raw IR dump arm **28507=1**: no keep-tail (freeze first 140 from start), `dump_base=0`, **46949–46972** = TIM2 ticks (one half-period each; page via **28506**), UART RX IRQ masked during edge waits. ~200 ms accumulate window; still spans Gree ~20 ms mid-gap (idle end ~32 ms).
+
+**FW 461:** Gree/YAP both-half decode — LSB-first **32 + `010` + block2** often continuous before the ~20 ms gap (final gap). Pack rem bits into bytes 4–7 (≥16); prefer Kelvinator checksum; still accept b3 high nibble `0x5` (UseF/TempExtra in low). Clears pulse buffer on capture start so raw dumps aren’t padded with stale zeros.
+
+## IR remote Modbus
+
+| Reg | R/W | Meaning |
+|-----|-----|---------|
+| **28322** | R/W | IR remote lockout (param **15**): 0=apply OK, 1=ignore IR; panel never locked |
+| **46940** | R | Last NEC address (lo) + inv (hi) |
+| **46941** | R | Lo = last command; hi = status (0 idle, 1 ok, 2 bad, 3 repeat, 4 learn-armed) |
+| **46942** | R | IR frame count |
+| **46943** | R | Live **PE0** level (idle should be **1**) |
+| **46944** | R | Lo = map saved; hi = learn slot |
+| **46945** | R | Last matched key (0 Power … 4 Down, or 255) |
+| **46946** | R | Lo = pulse count; hi = fail reason (0 none, 1 short, 2 lead-hi, 3 bits, 4 check, 5 timeout) |
+| **46947** | R | Leader-low TIM2 ticks |
+| **46948** | R | Leader-high TIM2 ticks |
+| **46949–46972** | R | Pulse dump pairs in ~100 µs units from **28506** base |
+| **46973** | R | lo=bit count; hi=max half-period u100 (Gree gap prove) |
+| **46974–46977** | R | Gree state bytes 0–1 … 6–7 (FW442) |
+| **28505** | R/W | Learn next command: 0 off, 1 Power, 2 Mode, 3 Fan, 4 Up, 5 Down |
+| **28506** | R/W | Pulse dump start index (0..139) |
+| **28510** | R/W | Mapped NEC cmd — Power |
+| **28511** | R/W | Mapped NEC cmd — Mode |
+| **28512** | R/W | Mapped NEC cmd — Fan |
+| **28513** | R/W | Mapped NEC cmd — Up |
+| **28514** | R/W | Mapped NEC cmd — Down |
+
+Learn one key (example Power), then confirm **28301** toggles:
+
+```
+mbpoll -a 15 -b 9600 -t 4 -r 28505 /dev/ttyUSB0 1
+# point remote at display, press Power once
+mbpoll -a 15 -b 9600 -t 3 -r 46941 -c 1 /dev/ttyUSB0
+mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
+```
+
 ## DHT22 / humidity Modbus (Poll these)
 
 | Reg | R/W | Meaning |
@@ -51,7 +173,7 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**416**) |
+| **46901** | R | Firmware version (**428**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |

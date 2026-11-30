@@ -1,0 +1,50 @@
+[
+  {
+    "file": "01_74_fan.json",
+    "label": "74_fan",
+    "step": 1,
+    "frames": 18,
+    "gree_fw": "0C 07 00 50 8F E8 B0 0E",
+    "gree_offline": "0C 07 00 50 8F E8 B0 0E",
+    "UseF": 0,
+    "np": 129,
+    "pulse_fp": "53701469bc88",
+    "identical_to_prior": false
+  },
+  {
+    "file": "02_74_up_1.json",
+    "label": "74_up_1",
+    "step": 2,
+    "frames": 20,
+    "gree_fw": "0C 08 00 50 90 E8 D0 0F",
+    "gree_offline": "0C 08 00 50 D0 E8 10 00",
+    "UseF": 0,
+    "np": 129,
+    "pulse_fp": "56544158c549",
+    "identical_to_prior": false
+  },
+  {
+    "file": "03_75_up_2.json",
+    "label": "75_up_2",
+    "step": 3,
+    "frames": 20,
+    "gree_fw": "0C 08 00 50 D0 E8 10 00",
+    "gree_offline": "0C 08 00 50 D0 E8 10 00",
+    "UseF": 0,
+    "np": 129,
+    "pulse_fp": "56544158c549",
+    "identical_to_prior": true
+  },
+  {
+    "file": "04_76_cf.json",
+    "label": "76_cf",
+    "step": 4,
+    "frames": 20,
+    "gree_fw": "0C 08 00 50 D0 E8 10 00",
+    "gree_offline": "0C 08 00 50 D0 E8 10 00",
+    "UseF": 0,
+    "np": 129,
+    "pulse_fp": "56544158c549",
+    "identical_to_prior": true
+  }
+]

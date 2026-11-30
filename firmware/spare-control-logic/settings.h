@@ -2,16 +2,18 @@
  *
  * Board EEPROM marking decodes as AT24C02-class (256 bytes, 1-byte
  * word address, 8-byte pages) — not AT24C32 (2-byte address).
- * Store a fixed 32-byte packed image (no C struct padding). */
+ * Store a fixed packed image (no C struct padding). */
 
 #ifndef SETTINGS_H
 #define SETTINGS_H
 
 #define SETTINGS_MAGIC   0xA5u
-#define SETTINGS_VERSION 3u   /* v3: AT24C02 protocol + packed blob */
+#define SETTINGS_VERSION_V3 3u  /* 32-byte blob */
+#define SETTINGS_VERSION_V4 4u  /* + ir_remote_f; 40-byte blob */
+#define SETTINGS_VERSION SETTINGS_VERSION_V4
 
 #define SETTINGS_EE_ADDR 0x00u
-#define SETTINGS_BLOB_LEN 32u
+#define SETTINGS_BLOB_LEN 40u   /* v4 size; v3 load uses first 32 */
 
 /* Packed layout (byte offsets): */
 #define SET_OFF_MAGIC      0u
@@ -38,10 +40,25 @@
 #define SET_OFF_CUSTOM_LO  21u
 #define SET_OFF_CUSTOM_HI  22u
 #define SET_OFF_MB_TEMP_F  23u
-/* 24..29 reserved */
-#define SET_OFF_SUM_LO     30u
-#define SET_OFF_SUM_HI     31u
-#define SETTINGS_SUM_LEN   30u  /* bytes before checksum */
+/* 24..28 = IR NEC command bytes (Power/Mode/Fan/Up/Down); 29 = map magic */
+#define SET_OFF_IR_POWER   24u
+#define SET_OFF_IR_MODE    25u
+#define SET_OFF_IR_FAN     26u
+#define SET_OFF_IR_UP      27u
+#define SET_OFF_IR_DOWN    28u
+#define SET_OFF_IR_MAGIC   29u
+#define SET_IR_MAGIC       0xC1u  /* present → IR map bytes are valid */
+#define SET_IR_LOCK_BIT    0x02u  /* bit1 of byte 29: IR remote lockout */
+/* v3 checksum */
+#define SET_OFF_SUM_LO_V3  30u
+#define SET_OFF_SUM_HI_V3  31u
+#define SETTINGS_SUM_LEN_V3 30u
+#define SETTINGS_BLOB_LEN_V3 32u
+/* v4: inferred remote °F (0 = unknown) + pad + checksum */
+#define SET_OFF_IR_REMOTE_F 32u
+#define SET_OFF_SUM_LO     38u
+#define SET_OFF_SUM_HI     39u
+#define SETTINGS_SUM_LEN   38u  /* bytes before v4 checksum */
 
 /* Live RAM copy (not the EEPROM image). */
 typedef struct {
@@ -64,6 +81,15 @@ typedef struct {
     unsigned int  fan_max_rpm;
     unsigned int  custom_rpm;
     unsigned char mb_temp_f;
+    /* NEC command bytes for panel-equivalent remote keys (0xFF = unmapped). */
+    unsigned char ir_power;
+    unsigned char ir_mode;
+    unsigned char ir_fan;
+    unsigned char ir_up;
+    unsigned char ir_down;
+    unsigned char ir_map_ok; /* 1 = EEPROM magic matched / learned */
+    unsigned char ir_lockout; /* 1 = ignore IR apply; panel always works */
+    unsigned char ir_remote_f; /* inferred remote UI °F; 0 = unknown */
 } settings_t;
 
 /* EEPROM driver errors (46918). */
