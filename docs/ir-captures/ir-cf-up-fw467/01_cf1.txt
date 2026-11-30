@@ -1,0 +1,132 @@
+# cf1 fr 0→1 Δ=1 b1=08 b4=D0 bit6=True F=76 units=0 ir_f=76 heat=760 room=714 flags=[]
+  0 mark      9     13
+  1 space  4322   6266
+  2 mark    715   1036
+  3 space   631    914
+  4 mark    712   1032
+  5 space   629    912
+  6 mark    715   1036
+  7 space  1620   2349
+  8 mark    714   1035
+  9 space  1617   2344
+ 10 mark    716   1038
+ 11 space  1620   2349
+ 12 mark    713   1033
+ 13 space  1620   2349
+ 14 mark    712   1032
+ 15 space   632    916
+ 16 mark    713   1033
+ 17 space   631    914
+ 18 mark    691   1001
+ 19 space   654    948
+ 20 mark    668    968
+ 21 space   678    983
+ 22 mark    668    968
+ 23 space   675    978
+ 24 mark    668    968
+ 25 space  1668   2418
+ 26 mark    668    968
+ 27 space   678    983
+ 28 mark    668    968
+ 29 space   675    978
+ 30 mark    671    972
+ 31 space   676    980
+ 32 mark    669    970
+ 33 space   676    980
+ 34 mark    668    968
+ 35 space   679    984
+ 36 mark    667    967
+ 37 space   678    983
+ 38 mark    667    967
+ 39 space   678    983
+ 40 mark    668    968
+ 41 space   675    978
+ 42 mark    668    968
+ 43 space   678    983
+ 44 mark    668    968
+ 45 space   674    977
+ 46 mark    668    968
+ 47 space   680    986
+ 48 mark    669    970
+ 49 space   676    980
+ 50 mark    701   1016
+ 51 space   643    932
+ 52 mark    702   1017
+ 53 space   646    936
+ 54 mark    699   1013
+ 55 space   645    935
+ 56 mark    699   1013
+ 57 space   643    932
+ 58 mark    701   1016
+ 59 space  1633   2367
+ 60 mark    701   1016
+ 61 space   643    932
+ 62 mark    724   1049
+ 63 space  1609   2333
+ 64 mark    724   1049
+ 65 space   620    899
+ 66 mark    726   1052
+ 67 space   620    899
+ 68 mark    724   1049
+ 69 space  1608   2331
+ 70 mark    724   1049
+ 71 space   620    899
+ 72 mark    727   1054
+ 73 space   618    896
+ 74 mark    726   1052
+ 75 space   620    899
+ 76 mark    698   1012
+ 77 space   646    936
+ 78 mark    702   1017
+ 79 space   643    932
+ 80 mark    701   1016
+ 81 space  1631   2364
+ 82 mark    702   1017
+ 83 space   646    936
+ 84 mark    670    971
+ 85 space  1662   2409
+ 86 mark    670    971
+ 87 space  1662   2409
+ 88 mark    671    972
+ 89 space   676    980
+ 90 mark    667    967
+ 91 space   675    978
+ 92 mark    670    971
+ 93 space   675    978
+ 94 mark    670    971
+ 95 space  1662   2409
+ 96 mark    670    971
+ 97 space   675    978
+ 98 mark    668    968
+ 99 space  1666   2415
+100 mark    712   1032
+101 space  1620   2349
+102 mark    716   1038
+103 space  1617   2344
+104 mark    719   1042
+105 space   627    909
+106 mark    719   1042
+107 space   629    912
+108 mark    738   1070
+109 space   606    878
+110 mark    718   1041
+111 space   629    912
+112 mark    741   1074
+113 space  1588   2302
+114 mark    747   1083
+115 space   601    871
+116 mark    747   1083
+117 space   598    867
+118 mark    746   1081
+119 space   599    868
+120 mark    747   1083
+121 space  1586   2299
+122 mark    749   1086
+123 space  1583   2295
+124 mark    749   1086
+125 space   595    862
+126 mark    749   1086
+127 space   598    867
+128 mark    749   1086
+129 space 13755  19944
+130 mark    985   1428
