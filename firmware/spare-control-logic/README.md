@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 450** (absolute remote °F from IR °C+history; EEPROM v4; lock **28322**)
+- FW **46901 = 451** (28323 seeds `ir_remote_f`; absolute °F; EEPROM v4; lock **28322**)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -100,6 +100,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 449:** Remaining double-tap = cold-start gate (first IR press only wrote Gree prev). Seed prev from unit on/mode/fan/°F→°C nibble at settings load so the first Up is a real temp delta and bumps immediately.
 
 **FW 450:** Remote UI is °F; IR carries `round((F−32)×5/9)` whole °C (two °F often share one IR °C). Infer whole °F from press history (nibble change → enter bin; same nibble + last dir → second °F in bin). Apply that °F as **absolute** active SP (not ±1 bumps). Persist `ir_remote_f` in settings **v4** EEPROM (still loads v3).
+
+**FW 451:** Holding **28323** = `ir_remote_f` (°F, 0=unknown). Write reseeds Gree baseline from that °F so bench can match remote UI before Ups/Downs.
 
 ## IR remote Modbus
 

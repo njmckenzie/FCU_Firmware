@@ -137,6 +137,8 @@
    history (same °C bin = second °F). Apply absolute SP (not ±1 bumps).
    Persist ir_remote_f in settings v4 EEPROM.
 
+   FW 451: Modbus 28323 R/W ir_remote_f (°F); write reseeds IR baseline.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -175,7 +177,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       450u   /* 4.50 — absolute remote °F from IR °C+history */
+#define FW_VERSION       451u   /* 4.51 — Modbus seed ir_remote_f @ 28323 */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -1623,6 +1625,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28320u: return 1u;
     case 28321u: return (unsigned int)g_set.mb_addr;
     case 28322u: return (unsigned int)g_set.ir_lockout; /* param 15 */
+    case 28323u: return (unsigned int)g_set.ir_remote_f; /* inferred remote °F */
     case 28328u: return (unsigned int)g_set.room_src;
     case 28329u: return (unsigned int)g_set.humid_tgt;
     case 28401u: return g_kp_x100;
@@ -1810,6 +1813,20 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             g_set.ir_lockout = (unsigned char)val;
             changed = 1u;
         }
+        break;
+    case 28323u:
+        /* Seed inferred remote UI °F; 0 = unknown. Reseed IR baseline. */
+        if (val != 0u
+            && (val < (unsigned int)g_set.sp_lo_f
+                || val > (unsigned int)g_set.sp_hi_f)) {
+            return 3u;
+        }
+        if (g_set.ir_remote_f != (unsigned char)val) {
+            g_set.ir_remote_f = (unsigned char)val;
+            changed = 1u;
+        }
+        ir_seed_baseline_from_unit();
+        g_ir_last_temp_ms = 0u;
         break;
     case 28329u:
         if (val > 99u) {
