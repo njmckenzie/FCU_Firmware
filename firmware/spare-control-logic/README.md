@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 464** (absolute °F from b4 when bit7 set; C/F = b4 bit6)
+- FW **46901 = 465** (b4 absolute SP always; bit6 level → °C / clear+same-SP → °F)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -128,6 +128,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 463:** Raw-arm (**28507=1**) PE0 edge dump — any falling edge opens a **~1 s** tick log with **no** start/leader / short-glitch abandon; idle does not end the window early. Publish + bump **46942** for any `np≥1` so C/F / non-Gree / short bursts still get a unique dump. Non-raw path unchanged (`np≥34`, ~300 ms).
 
 **FW 464:** Absolute remote °F from Gree **b4** when bit7 set: `°F = (b4 & 0x3F) + 60`, reject unless `16+(b1&0xF) == trunc((°F-32)*5/9)`. Ignore **b6/b7** for setpoint. **b4 bit6** rising edge = C/F (toggle **28319**, SP unchanged). History `ir_infer_remote_f` only when bit7 clear.
+
+**FW 465:** LCD ground-truth units/SP. SP always `(b4&0x3F)+60` on valid frames — **no** °C-bin / Up-Down inference. Units: bit6 set → °C (SP unchanged); bit6 clear + same SP + board °C → °F; SP change → apply SP leave units; else leave. Same-SP repeats ignored ~1.5 s.
 
 ## IR remote Modbus
 
