@@ -210,6 +210,10 @@
    same SP + board °C → °F; SP change → apply SP leave units; else leave.
    Same-SP repeats ignored ~1.5 s (e.g. Up at max 86 while °C).
 
+   FW 466: °C Up/Down keep bit6 set — fix SP hold. bit6 + F changed → apply
+   SP, leave °C; bit6 + F unchanged → °C, SP hold; bit6 clear + same SP +
+   board °C → °F; bit6 clear + F changed → apply SP leave units.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -248,7 +252,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       465u   /* 4.65 — b4 SP always; bit6 level units */
+#define FW_VERSION       466u   /* 4.66 — bit6+ΔF applies SP; same-F holds */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3944,11 +3948,12 @@ static void ir_apply_gree(const unsigned char *st)
     ch_fan = (prev_gfan != gfan) ? 1u : 0u;
     ch_temp = (prev_temp != temp) ? 1u : 0u;
 
-    /* Units (28319) — LCD GT level rules (not edge toggle):
-       (1) bit6 set → °C, SP unchanged
-       (2) bit6 clear + SP unchanged + board °C → °F
-       (3) SP changed → apply SP, leave units
-       (4) else leave units
+    /* Units/SP — LCD GT (FW466): bit6 is sticky °C-mode level.
+       (1a) bit6 set + F changed → apply SP, leave/force °C
+       (1b) bit6 set + F unchanged → °C, SP hold (C/F → °C)
+       (2)  bit6 clear + F unchanged + board °C → °F
+       (3)  bit6 clear + F changed → apply SP, leave units
+       (4)  else leave units
        Standards UseFahrenheit edge still wins when seen. */
     if (g_ir_gree_rx_prev != 0u
         && use_f != ir_gree_use_f(g_ir_gree_prev)) {
@@ -3957,18 +3962,24 @@ static void ir_apply_gree(const unsigned char *st)
         g_ir_units_ms = g_ms;
     } else if (rf != 0u && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
         if (b4_bit6 != 0u) {
-            /* (1) → °C; never apply SP on bit6 frames. */
+            /* Stay/enter °C while bit6 set. */
             if (g_set.units_f != 0u) {
                 g_set.units_f = 0u;
                 settings_mark_dirty();
                 g_ir_units_ms = g_ms;
             }
-            g_ir_temp_dir = 0u;
+            if (sp_changed != 0u) {
+                /* (1a) °C Up/Down — apply SP below. */
+                apply_sp = 1u;
+            } else {
+                /* (1b) C/F → °C — hold SP. */
+                g_ir_temp_dir = 0u;
+            }
         } else if (sp_changed != 0u) {
-            /* (3) SP path below; leave units. */
+            /* (3) °F Up/Down — apply SP, leave units. */
             apply_sp = 1u;
         } else if (g_set.units_f == 0u) {
-            /* (2) same SP, board °C, bit6 clear → °F. */
+            /* (2) same F, board °C, bit6 clear → °F. */
             g_set.units_f = 1u;
             settings_mark_dirty();
             g_ir_units_ms = g_ms;
@@ -4021,8 +4032,8 @@ static void ir_apply_gree(const unsigned char *st)
         }
     }
 
-    /* SP: always (b4&0x3F)+60 on valid frames. No °C-bin / Up-Down inference.
-       bit6 frames never change SP. Same-SP repeats ignored ~1.5 s. */
+    /* SP: always (b4&0x3F)+60 when apply_sp. No °C-bin inference.
+       Same-SP repeats ignored ~1.5 s. */
     if (apply_sp != 0u
         && ch_power == 0u && ch_mode == 0u && ch_fan == 0u
         && g_set.on_off != 0u
