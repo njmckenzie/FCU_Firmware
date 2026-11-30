@@ -164,6 +164,11 @@
    Apply UseF → units_f; digits show °C when units_f=0 (was always °F).
    Sleep (b0.7) is non-actionable. C/F with temp re-encode skips SP path.
 
+   FW 458: C/F both ways. Do not seed UseF from units_f (fake 1→0 edge
+   stuck panel in °C). UseF edges only vs real RX prev. Remotes that never
+   set UseF (b3 always 0x50): toggle units_f on identical frames (debounced)
+   when no UseF=1 has been seen — C/F on this bench remote.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -202,7 +207,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       457u   /* 4.57 — IR C/F → display units (°C/°F) */
+#define FW_VERSION       458u   /* 4.58 — C/F toggle both ways (°C↔°F) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -440,6 +445,9 @@ static unsigned char g_ir_gree[8];       /* last decoded 8-byte Gree state */
 static unsigned char g_ir_gree_ok;       /* 1 = g_ir_gree valid */
 static unsigned char g_ir_gree_prev[8];  /* previous state for key delta */
 static unsigned char g_ir_gree_have_prev;
+static unsigned char g_ir_gree_rx_prev;  /* 1 = prev came from a real IR RX */
+static unsigned char g_ir_saw_use_f;     /* 1 = saw UseFahrenheit=1 at least once */
+static unsigned int  g_ir_units_ms;      /* debounce C/F identical-toggle */
 static unsigned char g_ir_temp_dir;      /* 0 none, 1 remote Up, 2 Down */
 static unsigned int  g_ir_last_temp_ms;  /* debounce same-bin retransmit */
 
@@ -3468,6 +3476,9 @@ static void ir_init(void)
     g_ir_dump_base = 0u;
     g_ir_gree_ok = 0u;
     g_ir_gree_have_prev = 0u;
+    g_ir_gree_rx_prev = 0u;
+    g_ir_saw_use_f = 0u;
+    g_ir_units_ms = 0u;
     g_ir_temp_dir = 0u;
     g_ir_last_temp_ms = 0u;
 }
@@ -3616,10 +3627,10 @@ static void ir_seed_baseline_from_unit(void)
     for (i = 2u; i < 8u; i++) {
         g_ir_gree_prev[i] = 0u;
     }
-    /* b3: Gree const 0x50 + UseFahrenheit from panel units_f. */
-    g_ir_gree_prev[3] = (unsigned char)(0x50u
-        | (unsigned char)((g_set.units_f & 1u) << 3));
+    /* b3 const only — never seed UseF from units_f (fake C/F edge). */
+    g_ir_gree_prev[3] = 0x50u;
     g_ir_gree_have_prev = 1u;
+    g_ir_gree_rx_prev = 0u; /* seed is not a real RX */
     g_ir_temp_dir = 0u;
 }
 
@@ -3732,6 +3743,7 @@ static void ir_apply_gree(const unsigned char *st)
             g_ir_gree_prev[i] = st[i];
         }
         g_ir_gree_have_prev = 1u;
+        g_ir_gree_rx_prev = 1u;
         g_ir_last_key = 0xFFu;
         return;
     }
@@ -3740,6 +3752,7 @@ static void ir_apply_gree(const unsigned char *st)
             g_ir_gree_prev[i] = st[i];
         }
         g_ir_gree_have_prev = 1u;
+        g_ir_gree_rx_prev = 1u;
         g_ir_last_key = 0xFFu;
         return;
     }
@@ -3754,36 +3767,60 @@ static void ir_apply_gree(const unsigned char *st)
         for (i = 0u; i < 8u; i++) {
             g_ir_gree_prev[i] = st[i];
         }
+        g_ir_gree_rx_prev = 1u;
         return;
     }
 
-    /* C/F: UseFahrenheit bit edge vs last IR frame → units_f.
-       Do not sync absolute UseF every frame — remotes that always send
-       0x50 (UseF=0) must not force the panel to °C. */
+    /* C/F → units_f (param 12 / 28319).
+       1) UseFahrenheit edge vs real RX prev (standards remotes).
+       2) Else if this remote never sets UseF (always 0x50): toggle on
+          identical state frames (debounced) — bench C/F behavior. */
     ch_units = 0u;
-    if (use_f != ir_gree_use_f(g_ir_gree_prev)) {
-        g_set.units_f = use_f;
-        settings_mark_dirty();
-        ch_units = 1u;
+    if (use_f != 0u) {
+        g_ir_saw_use_f = 1u;
     }
-
-    /* Power/mode/fan/temp unchanged but some other bit(s) moved
-       (timer/swing/sleep/light/checksum/unknown grille) → zero board
-       effect (units already applied). Fully identical → same-C Up/Down. */
-    if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u) {
+    {
         unsigned char same = 1u;
+        unsigned int since_u;
+
         for (i = 0u; i < 8u; i++) {
             if (g_ir_gree_prev[i] != st[i]) {
                 same = 0u;
                 break;
             }
         }
-        if (same == 0u) {
+        if (g_ir_gree_rx_prev != 0u
+            && use_f != ir_gree_use_f(g_ir_gree_prev)) {
+            /* Standards remote: UseFahrenheit edge. */
+            g_set.units_f = use_f;
+            settings_mark_dirty();
+            ch_units = 1u;
+            g_ir_units_ms = g_ms;
+        } else if (g_ir_saw_use_f == 0u
+                   && same != 0u
+                   && g_ir_temp_dir == 0u
+                   && g_ir_gree_rx_prev != 0u) {
+            /* Bench remote never sets UseF — C/F re-sends same state. */
+            since_u = (unsigned int)(g_ms - g_ir_units_ms);
+            if (since_u >= 400u) {
+                g_set.units_f = (g_set.units_f != 0u) ? 0u : 1u;
+                settings_mark_dirty();
+                ch_units = 1u;
+                g_ir_units_ms = g_ms;
+            }
+        }
+
+        /* Non-actionable-only delta (or C/F units-only) → no SP/mode/fan. */
+        if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u
+            && (same == 0u || ch_units != 0u)) {
             g_ir_last_key = 0xFFu;
-            g_ir_temp_dir = 0u; /* don't leave Up/Down dir for same-C */
+            if (ch_units == 0u) {
+                g_ir_temp_dir = 0u;
+            }
             for (i = 0u; i < 8u; i++) {
                 g_ir_gree_prev[i] = st[i];
             }
+            g_ir_gree_rx_prev = 1u;
             refresh_patterns();
             return;
         }
@@ -3798,13 +3835,14 @@ static void ir_apply_gree(const unsigned char *st)
     ch_fan = (prev_gfan != gfan) ? 1u : 0u;
     ch_temp = (prev_temp != temp) ? 1u : 0u;
 
-    /* C/F often re-encodes the temp nibble — apply units only, no SP bump. */
+    /* C/F with temp re-encode — units only, no SP bump. */
     if (ch_units != 0u && ch_power == 0u && ch_mode == 0u && ch_fan == 0u) {
         g_ir_last_key = 0xFFu;
         g_ir_temp_dir = 0u;
         for (i = 0u; i < 8u; i++) {
             g_ir_gree_prev[i] = st[i];
         }
+        g_ir_gree_rx_prev = 1u;
         refresh_patterns();
         return;
     }
@@ -3883,6 +3921,7 @@ static void ir_apply_gree(const unsigned char *st)
     for (i = 0u; i < 8u; i++) {
         g_ir_gree_prev[i] = st[i];
     }
+    g_ir_gree_rx_prev = 1u;
 }
 
 /* Decode Gree-like HVAC: 32-bit block1 + 010 footer (+ optional block2). */
