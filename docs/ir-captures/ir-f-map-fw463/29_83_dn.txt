@@ -1,0 +1,129 @@
+# 83_dn temp_f=83 fr=41
+# gree_fw=3C 09 00 50 91 E8 E0 03 offline=None
+# np=126 fp=d7497ebbdc3a identical=False
+  0 mark  16717  24239
+  1 space  2314   3355
+  2 mark   2314   3355
+  3 space  5898   8552
+  4 mark   5898   8552
+  5 space  5898   8552
+  6 mark   5898   8552
+  7 space  2314   3355
+  8 mark   2314   3355
+  9 space  5898   8552
+ 10 mark   2314   3355
+ 11 space  2313   3353
+ 12 mark   6153   8921
+ 13 space  2313   3353
+ 14 mark   2313   3353
+ 15 space  2313   3353
+ 16 mark   2313   3353
+ 17 space  2313   3353
+ 18 mark   2313   3353
+ 19 space  2313   3353
+ 20 mark   2313   3353
+ 21 space  2313   3353
+ 22 mark   2313   3353
+ 23 space  2313   3353
+ 24 mark   6153   8921
+ 25 space  2313   3353
+ 26 mark   2313   3353
+ 27 space  2313   3353
+ 28 mark   2313   3353
+ 29 space  2313   3353
+ 30 mark   2313   3353
+ 31 space  2313   3353
+ 32 mark   2313   3353
+ 33 space  2313   3353
+ 34 mark   2313   3353
+ 35 space  2313   3353
+ 36 mark   2313   3353
+ 37 space  2314   3355
+ 38 mark   2314   3355
+ 39 space  2314   3355
+ 40 mark   2314   3355
+ 41 space  5898   8552
+ 42 mark   2314   3355
+ 43 space  5898   8552
+ 44 mark   2314   3355
+ 45 space  2314   3355
+ 46 mark   5898   8552
+ 47 space  2314   3355
+ 48 mark   2313   3353
+ 49 space  2314   3355
+ 50 mark   2314   3355
+ 51 space  2314   3355
+ 52 mark   2314   3355
+ 53 space  5898   8552
+ 54 mark   2314   3355
+ 55 space  5898   8552
+ 56 mark   2314   3355
+ 57 space  2314   3355
+ 58 mark   5898   8552
+ 59 space  2314   3355
+ 60 mark   5898   8552
+ 61 space  2314   3355
+ 62 mark   2313   3353
+ 63 space  2313   3353
+ 64 mark   6153   8921
+ 65 space  2313   3353
+ 66 mark   2313   3353
+ 67 space  6153   8921
+ 68 mark   2313   3353
+ 69 space  2313   3353
+ 70 mark   2314   3355
+ 71 space  5898   8552
+ 72 mark   5898   8552
+ 73 space  2314   3355
+ 74 mark   2313   3353
+ 75 space  2313   3353
+ 76 mark   6153   8921
+ 77 space  2313   3353
+ 78 mark   2313   3353
+ 79 space  6153   8921
+ 80 mark   2313   3353
+ 81 space  2313   3353
+ 82 mark   2314   3355
+ 83 space  5898   8552
+ 84 mark   2314   3355
+ 85 space  5898   8552
+ 86 mark   5898   8552
+ 87 space  5898   8552
+ 88 mark   2058   2984
+ 89 space  2058   2984
+ 90 mark   2058   2984
+ 91 space  2058   2984
+ 92 mark   2058   2984
+ 93 space  5642   8180
+ 94 mark   5642   8180
+ 95 space  5642   8180
+ 96 mark   2314   3355
+ 97 space  5898   8552
+ 98 mark   5898   8552
+ 99 space  5898   8552
+100 mark   2058   2984
+101 space  2058   2984
+102 mark   2058   2984
+103 space  2058   2984
+104 mark   2058   2984
+105 space  5642   8180
+106 mark   5642   8180
+107 space  5642   8180
+108 mark   5642   8180
+109 space  5642   8180
+110 mark   2058   2984
+111 space  2058   2984
+112 mark  50954  73883
+113 space    14     20
+114 mark      0      0
+115 space     0      0
+116 mark      0      0
+117 space     0      0
+118 mark      0      0
+119 space     0      0
+120 mark   5642   8180
+121 space  5642   8180
+122 mark   2058   2984
+123 space  2058   2984
+124 mark  50954  73883
+125 space    14     20

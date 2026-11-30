@@ -195,6 +195,11 @@
    drop the next press; block2 prefers head-aligned rem (static bitbufs,
    no post-gap replace when rem≥16).
 
+   FW 463: Raw-arm PE0 edge dump for C/F / non-Gree — when 28507=1, any
+   falling edge opens a ~1 s tick log with NO start/leader / short-glitch
+   abandon; publish + bump 46942 for any np≥1 so short bursts still get a
+   unique dump. Normal (non-raw) path unchanged (MIN=34, ~300 ms).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -233,7 +238,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       462u   /* 4.62 — IR capture pub + buffer/block2 */
+#define FW_VERSION       463u   /* 4.63 — raw 1s PE0 edge dump (no leader) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -425,7 +430,8 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_BIT1_HI_MAX  2500u  /* allow stretched 1-spaces */
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    22000u  /* ~32 ms — span Gree ~20 ms inter-block gap */
-#define IR_T_RAW_WIN    206897UL /* ~300 ms @ 1.45 µs/tick — raw dump window */
+#define IR_T_RAW_WIN    206897UL /* ~300 ms @ 1.45 µs/tick — legacy raw win */
+#define IR_T_RAW_WIN_1S 689655UL /* ~1.0 s @ 1.45 µs/tick — FW463 raw_arm */
 #define IR_T_RETRY_CHUNK 50000u  /* ~72 ms per wait (TIM2/uint16-safe) */
 #define IR_RETRY_CHUNKS      3u  /* 3× ≈ 216 ms hunt after AGC false start */
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
@@ -3581,6 +3587,7 @@ static void ir_init(void)
 static void ir_publish_capture(void)
 {
     unsigned char i;
+    unsigned char min_np;
 
     for (i = 0u; i < g_ir_npulses && i < IR_PULSE_MAX; i++) {
         g_ir_pulses_pub[i] = g_ir_pulses[i];
@@ -3590,8 +3597,9 @@ static void ir_publish_capture(void)
         /* Clear pub Gree when this burst did not decode — no stale block2. */
         g_ir_gree_pub[i] = (g_ir_gree_ok != 0u) ? g_ir_gree[i] : 0u;
     }
-    /* Every real burst bumps the frame counter — dump scripts key off this. */
-    if (g_ir_npulses >= IR_NPULSES_MIN && g_ir_frames < 65535u) {
+    /* Raw arm: any edge train counts (C/F / short); else need ≥MIN. */
+    min_np = (g_ir_raw_arm != 0u) ? 1u : IR_NPULSES_MIN;
+    if (g_ir_npulses >= min_np && g_ir_frames < 65535u) {
         g_ir_frames++;
     }
 }
@@ -4548,7 +4556,8 @@ static unsigned char ir_decode_nec(void)
    FW437: quiet GAP_IDLE collect; if np<34 (mux glitch / AGC), hunt ~150 ms
    for the next falling edge and recapture (scope proves full NEC exists).
    FW460 raw_arm: mask UART RX IRQ (no Modbus stretch), no keep-tail.
-   FW462: ~300 ms raw window; publish frozen dump snapshot; frame++ per burst. */
+   FW462: ~300 ms raw window; publish frozen dump snapshot; frame++ per burst.
+   FW463 raw_arm: ~1 s window; no leader/short abandon; publish any np≥1. */
 static void ir_capture(void)
 {
     unsigned int t0;
@@ -4559,11 +4568,13 @@ static void ir_capture(void)
     unsigned char raw;
     unsigned char u_cr2;
     unsigned long acc;
+    unsigned long raw_win;
 
     g_ir_busy = 1u;
     tries = 0u;
     raw = g_ir_raw_arm;
     u_cr2 = 0u;
+    raw_win = (raw != 0u) ? IR_T_RAW_WIN_1S : IR_T_RAW_WIN;
     /* Steady blank while quiet-capturing — avoids slow one-digit mux crawl. */
     selects_off();
     if (raw != 0u) {
@@ -4595,12 +4606,49 @@ retry_capture:
     t0 = tim2_cnt();
     for (;;) {
         unsigned int edge_to;
+        unsigned long remain;
 
-        /* Non-leader first mark: don't sit quiet for full GAP_IDLE (flicker). */
+        if (raw != 0u) {
+            /* FW463: open ~1 s from first edge; no leader / short gate.
+               Idle does not end the window early — keep listening. */
+            if (acc >= raw_win) {
+                break;
+            }
+            remain = raw_win - acc;
+            edge_to = IR_T_GAP_IDLE;
+            if (remain < (unsigned long)edge_to) {
+                edge_to = (unsigned int)remain;
+            }
+            if (edge_to == 0u) {
+                break;
+            }
+            if (ir_wait_level(expect, edge_to) == 0u) {
+                acc += (unsigned long)edge_to;
+                t0 = tim2_cnt();
+                if (acc >= raw_win) {
+                    break;
+                }
+                continue; /* still in 1 s window — wait for next edge */
+            }
+            dt = (unsigned int)(tim2_cnt() - t0);
+            if (g_ir_npulses < IR_PULSE_MAX) {
+                g_ir_pulses[g_ir_npulses] = dt;
+                g_ir_npulses++;
+            } else if (g_ir_ovf < 255u) {
+                g_ir_ovf++;
+            }
+            acc += (unsigned long)dt;
+            t0 = tim2_cnt();
+            expect = (expect != 0u) ? 0u : 1u;
+            continue;
+        }
+
+        /* ---- normal (non-raw) path ---- */
         edge_to = IR_T_GAP_IDLE;
         if (expect == 0u
             && g_ir_npulses == 1u
             && g_ir_pulses[0] < IR_T_LEAD_LO_MIN) {
+            /* Non-leader first mark: don't sit quiet for full GAP_IDLE. */
             edge_to = IR_T_SECOND_EDGE;
         }
         if (ir_wait_level(expect, edge_to) == 0u) {
@@ -4611,9 +4659,6 @@ retry_capture:
                     goto retry_capture;
                 }
                 ir_fail(IR_FAIL_TIMEOUT);
-                if (raw != 0u) {
-                    UART2_CR2 = u_cr2;
-                }
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
                 return;
@@ -4630,9 +4675,6 @@ retry_capture:
                 }
                 g_ir_status = IR_STS_IDLE;
                 g_ir_fail = IR_FAIL_SHORT;
-                if (raw != 0u) {
-                    UART2_CR2 = u_cr2;
-                }
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
                 return;
@@ -4640,43 +4682,31 @@ retry_capture:
             break;
         }
         dt = (unsigned int)(tim2_cnt() - t0);
-        if (raw != 0u) {
-            /* Freeze from start — never drop head (no keep-tail). */
-            if (g_ir_npulses < IR_PULSE_MAX) {
-                g_ir_pulses[g_ir_npulses] = dt;
-                g_ir_npulses++;
-            } else if (g_ir_ovf < 255u) {
-                g_ir_ovf++; /* still time the idle/window end */
-            }
-            acc += (unsigned long)dt;
-            if (acc >= IR_T_RAW_WIN) {
-                break;
-            }
-        } else {
-            /* Keep-tail: when full, drop oldest IR_PULSE_SLIDE half-periods. */
-            if (g_ir_npulses >= IR_PULSE_MAX) {
-                unsigned char si;
-                unsigned char keep;
+        /* Keep-tail: when full, drop oldest IR_PULSE_SLIDE half-periods. */
+        if (g_ir_npulses >= IR_PULSE_MAX) {
+            unsigned char si;
+            unsigned char keep;
 
-                keep = (unsigned char)(IR_PULSE_MAX - IR_PULSE_SLIDE);
-                for (si = 0u; si < keep; si++) {
-                    g_ir_pulses[si] = g_ir_pulses[(unsigned char)(si
-                                     + IR_PULSE_SLIDE)];
-                }
-                g_ir_npulses = keep;
-                if (g_ir_ovf < 255u) {
-                    g_ir_ovf++;
-                }
+            keep = (unsigned char)(IR_PULSE_MAX - IR_PULSE_SLIDE);
+            for (si = 0u; si < keep; si++) {
+                g_ir_pulses[si] = g_ir_pulses[(unsigned char)(si
+                                 + IR_PULSE_SLIDE)];
             }
-            g_ir_pulses[g_ir_npulses] = dt;
-            g_ir_npulses++;
+            g_ir_npulses = keep;
+            if (g_ir_ovf < 255u) {
+                g_ir_ovf++;
+            }
         }
+        g_ir_pulses[g_ir_npulses] = dt;
+        g_ir_npulses++;
         t0 = tim2_cnt();
         expect = (expect != 0u) ? 0u : 1u;
     }
 
-    /* Short stub = glitch before real frame — hunt and recapture. */
-    if (g_ir_npulses < IR_NPULSES_MIN && tries < IR_RETRY_MAX) {
+    /* Short stub = glitch before real frame — hunt and recapture (not raw). */
+    if (raw == 0u
+        && g_ir_npulses < IR_NPULSES_MIN
+        && tries < IR_RETRY_MAX) {
         if (g_ir_false_starts < 65535u) {
             g_ir_false_starts++;
         }
@@ -4733,8 +4763,12 @@ retry_capture:
         (void)ir_decode_nec();
     }
 
-    /* Publish frozen dump snapshot + bump frame for every real burst. */
-    if (g_ir_npulses >= IR_NPULSES_MIN) {
+    /* Publish: raw any np≥1; else need ≥MIN real burst. */
+    if (raw != 0u) {
+        if (g_ir_npulses >= 1u) {
+            ir_publish_capture();
+        }
+    } else if (g_ir_npulses >= IR_NPULSES_MIN) {
         ir_publish_capture();
     }
 

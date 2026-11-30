@@ -1,0 +1,133 @@
+# cf_to_C fr=70 np=131 total_us=190365 fp=f7b9311f6cc7
+# gree_fw=3C 08 00 50 D0 E8 10 03 off={'ok': True, 'nbits': 63, 'bytes': '3C 08 00 50 D0 E8 10 03', 'UseF': 0, 'temp_c': 24, 'b4': 208, 'b6': 16, 'b7': 3}
+  0 mark   8862  12849
+  1 space  4547   6593
+  2 mark    713   1033
+  3 space   632    916
+  4 mark    712   1032
+  5 space   631    914
+  6 mark    710   1029
+  7 space  1622   2351
+  8 mark    668    968
+  9 space  1662   2409
+ 10 mark    668    968
+ 11 space  1663   2411
+ 12 mark    668    968
+ 13 space  1662   2409
+ 14 mark    668    968
+ 15 space   679    984
+ 16 mark    665    964
+ 17 space   678    983
+ 18 mark    668    968
+ 19 space   678    983
+ 20 mark    665    964
+ 21 space   679    984
+ 22 mark    665    964
+ 23 space   678    983
+ 24 mark    667    967
+ 25 space  1663   2411
+ 26 mark    671    972
+ 27 space   676    980
+ 28 mark    668    968
+ 29 space   678    983
+ 30 mark    665    964
+ 31 space   679    984
+ 32 mark    667    967
+ 33 space   675    978
+ 34 mark    668    968
+ 35 space   676    980
+ 36 mark    668    968
+ 37 space   676    980
+ 38 mark    667    967
+ 39 space   678    983
+ 40 mark    668    968
+ 41 space   675    978
+ 42 mark    699   1013
+ 43 space   645    935
+ 44 mark    702   1017
+ 45 space   642    930
+ 46 mark    699   1013
+ 47 space   645    935
+ 48 mark    702   1017
+ 49 space   642    930
+ 50 mark    699   1013
+ 51 space   645    935
+ 52 mark    702   1017
+ 53 space   642    930
+ 54 mark    702   1017
+ 55 space   645    935
+ 56 mark    699   1013
+ 57 space   642    930
+ 58 mark    724   1049
+ 59 space  1608   2331
+ 60 mark    724   1049
+ 61 space   620    899
+ 62 mark    725   1051
+ 63 space  1606   2328
+ 64 mark    728   1055
+ 65 space   617    894
+ 66 mark    724   1049
+ 67 space   620    899
+ 68 mark    721   1045
+ 69 space  1608   2331
+ 70 mark    699   1013
+ 71 space   645    935
+ 72 mark    699   1013
+ 73 space   642    930
+ 74 mark    701   1016
+ 75 space   643    932
+ 76 mark    699   1013
+ 77 space   645    935
+ 78 mark    699   1013
+ 79 space   645    935
+ 80 mark    667    967
+ 81 space  1663   2411
+ 82 mark    671    972
+ 83 space   676    980
+ 84 mark    668    968
+ 85 space  1659   2405
+ 86 mark    671    972
+ 87 space  1664   2412
+ 88 mark    668    968
+ 89 space   675    978
+ 90 mark    668    968
+ 91 space   678    983
+ 92 mark    667    967
+ 93 space   673    975
+ 94 mark    668    968
+ 95 space  1662   2409
+ 96 mark    713   1033
+ 97 space   634    919
+ 98 mark    713   1033
+ 99 space  1617   2344
+100 mark    718   1041
+101 space  1616   2343
+102 mark    715   1036
+103 space  1614   2340
+104 mark    719   1042
+105 space   629    912
+106 mark    741   1074
+107 space   601    871
+108 mark    746   1081
+109 space   598    867
+110 mark    744   1078
+111 space   601    871
+112 mark    744   1078
+113 space  1586   2299
+114 mark    747   1083
+115 space   599    868
+116 mark    747   1083
+117 space   595    862
+118 mark    749   1086
+119 space   596    864
+120 mark    747   1083
+121 space  1582   2293
+122 mark    749   1086
+123 space  1583   2295
+124 mark    749   1086
+125 space   595    862
+126 mark    749   1086
+127 space   595    862
+128 mark    749   1086
+129 space 13749  19936
+130 mark    982   1423

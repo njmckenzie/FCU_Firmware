@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "step": 5,
+    "label": "up_after_cf_F",
+    "units": "F",
+    "prompt": "Press UP once (first Up after C/F to \u00b0F). \u22653 s."
+  },
+  "fw": 463,
+  "frames": 63,
+  "npulses_reg": 1,
+  "npulses_nonzero": 1,
+  "fail": 3,
+  "units_28319": 1,
+  "gree_fw": "00 00 00 00 00 00 00 00",
+  "UseF_fw": 0,
+  "offline_yap": {
+    "ok": false,
+    "nbits": 0,
+    "reason": "no_010",
+    "us_head": [
+      17
+    ],
+    "total_us": 17
+  },
+  "pulse_fp": "5f77edfd3904",
+  "identical_to_prior": false,
+  "total_us": 17,
+  "pulses": [
+    {
+      "i": 0,
+      "kind": "mark",
+      "ticks": 12,
+      "us": 17,
+      "t0_us": 0
+    }
+  ]
+}
