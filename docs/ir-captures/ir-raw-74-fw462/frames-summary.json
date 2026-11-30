@@ -1,0 +1,55 @@
+{
+  "fw": 462,
+  "rows": [
+    {
+      "file": "01_74_fan.json",
+      "label": "74_fan",
+      "frames": 2,
+      "np": 131,
+      "gree_fw": "1C 07 00 50 8F E8 B0 0F",
+      "offline": "1C 07 00 50 8F E8 B0 0F",
+      "fp": "aec20ac8e0f1",
+      "match": true
+    },
+    {
+      "file": "02_74_up_1.json",
+      "label": "74_up_1",
+      "frames": 3,
+      "np": 131,
+      "gree_fw": "1C 08 00 50 90 E8 D0 00",
+      "offline": "1C 08 00 50 90 E8 D0 00",
+      "fp": "8011d25f4fb2",
+      "match": true
+    },
+    {
+      "file": "03_75_up_2.json",
+      "label": "75_up_2",
+      "frames": 4,
+      "np": 131,
+      "gree_fw": "1C 09 00 50 91 E8 E0 01",
+      "offline": "1C 09 00 50 91 E8 E0 01",
+      "fp": "041604f48320",
+      "match": true
+    },
+    {
+      "file": "04_76_up_3.json",
+      "label": "76_up_3",
+      "frames": 5,
+      "np": 129,
+      "gree_fw": "1C 09 00 50 D1 E8 20 02",
+      "offline": "1C 09 00 50 D1 E8 20 02",
+      "fp": "e55ed52e2fff",
+      "match": true
+    }
+  ],
+  "board_last": {
+    "frames": 5,
+    "last_dump_fr": 5,
+    "gree": "1C 09 00 50 D1 E8 20 02",
+    "np": 129,
+    "ticks_n": 129,
+    "fp": "e55ed52e2fff",
+    "offline": "1C 09 00 50 D1 E8 20 02",
+    "note": "C/F dump missing; board frames did not advance past Up3"
+  }
+}

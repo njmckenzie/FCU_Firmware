@@ -187,6 +187,14 @@
    into st[4..7] (≥16); prefer Kelvinator checksum when complete; still
    accept high-nibble 0x5 (UseF/TempExtra in low). Clear pulse buf on start.
 
+   FW 462: Capture reliability — IR_PULSE_MAX 200 (Gree ≥140 edges; np≈129
+   was near-full); raw window ≥300 ms from first edge; publish frozen pulse
+   + Gree snapshot for Modbus (no torn/stale re-reads while next press
+   captures); frame count bumps on every real burst (np≥MIN), not only
+   decode OK; raw_arm polls PE0 during Modbus TX so dump traffic cannot
+   drop the next press; block2 prefers head-aligned rem (static bitbufs,
+   no post-gap replace when rem≥16).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -225,7 +233,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       461u   /* 4.61 — Gree both-half / block2 rem pack */
+#define FW_VERSION       462u   /* 4.62 — IR capture pub + buffer/block2 */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -417,7 +425,7 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_BIT1_HI_MAX  2500u  /* allow stretched 1-spaces */
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    22000u  /* ~32 ms — span Gree ~20 ms inter-block gap */
-#define IR_T_RAW_WIN    137931UL /* ~200 ms @ 1.45 µs/tick — raw dump window */
+#define IR_T_RAW_WIN    206897UL /* ~300 ms @ 1.45 µs/tick — raw dump window */
 #define IR_T_RETRY_CHUNK 50000u  /* ~72 ms per wait (TIM2/uint16-safe) */
 #define IR_RETRY_CHUNKS      3u  /* 3× ≈ 216 ms hunt after AGC false start */
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
@@ -425,7 +433,7 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_SECOND_EDGE  1800u  /* ~2.6 ms — non-leader mark must see next edge */
 #define IR_RETRY_MAX         4u  /* false-start → wait-fall → recapture tries */
 #define IR_T_SCALE_100US    69u  /* ticks per 100 µs ≈ 1.45*69 */
-#define IR_PULSE_MAX       140u  /* Gree full frame ~130–140 half-periods */
+#define IR_PULSE_MAX       200u  /* Gree full frame ~140+ half-periods */
 #define IR_PULSE_SLIDE      40u  /* keep-tail drop when buffer full */
 #define IR_NPULSES_MIN      34u  /* below this = AGC/glitch, not a real frame */
 #define IR_T_GAP_GREE_MIN 10000u /* ~14.5 ms — mid-frame gap floor (diag) */
@@ -448,11 +456,14 @@ static unsigned char g_ir_learn;         /* 0=off, 1..5 = Power..Down */
 static unsigned char g_ir_last_cmd;
 static unsigned int  g_ir_last_addr;
 static unsigned char g_ir_status;        /* → 46941 hi */
-static unsigned int  g_ir_frames;        /* → 46942 */
+static unsigned int  g_ir_frames;        /* → 46942 — bumps each real burst */
 static unsigned char g_ir_last_key;      /* IR_MAP_* or 0xFF */
 static unsigned char g_ir_have_last;     /* 1 = last_cmd valid for repeat */
-static unsigned int  g_ir_pulses[IR_PULSE_MAX]; /* TIM2 ticks, lo/hi/lo/hi… */
-static unsigned char g_ir_npulses;
+static unsigned int  g_ir_pulses[IR_PULSE_MAX]; /* live TIM2 ticks */
+static unsigned int  g_ir_pulses_pub[IR_PULSE_MAX]; /* frozen for Modbus dump */
+static unsigned char g_ir_npulses;        /* live capture count */
+static unsigned char g_ir_npulses_pub;    /* frozen count for dump */
+static unsigned char g_ir_ovf;           /* edges dropped (buffer full) */
 static unsigned char g_ir_fail;          /* IR_FAIL_* */
 static unsigned int  g_ir_dbg_a;         /* last leader-lo ticks */
 static unsigned int  g_ir_dbg_b;         /* last leader-hi ticks */
@@ -462,7 +473,8 @@ static unsigned char g_ir_max_space_u100; /* → 46973 hi — longest half-perio
 static unsigned char g_ir_dump_base;     /* → 28506 — pulse dump start index */
 static unsigned char g_ir_raw_arm;       /* → 28507 — 1 = raw tick dump mode */
 static unsigned char g_ir_gree[8];       /* last decoded 8-byte Gree state */
-static unsigned char g_ir_gree_ok;       /* 1 = g_ir_gree valid */
+static unsigned char g_ir_gree_pub[8];   /* frozen Gree for Modbus (no tear) */
+static unsigned char g_ir_gree_ok;       /* 1 = g_ir_gree valid this capture */
 static unsigned char g_ir_gree_prev[8];  /* previous state for key delta */
 static unsigned char g_ir_gree_have_prev;
 static unsigned char g_ir_gree_rx_prev;  /* 1 = prev came from a real IR RX */
@@ -543,6 +555,8 @@ static unsigned char ir_c_bin_lo(unsigned char c);
 static unsigned char ir_c_bin_hi(unsigned char c);
 static void ir_init(void);
 static void ir_poll(void);
+static void ir_capture(void);
+static void ir_publish_capture(void);
 static unsigned char ir_pe0(void);
 static unsigned char ir_pulse_u100(unsigned int ticks);
 static unsigned char dht_ok_for_dehum(void);
@@ -1589,6 +1603,24 @@ static unsigned int mb_crc16(const unsigned char *buf, unsigned char len)
     return crc;
 }
 
+/* During Modbus TX, keep digits alive — unless raw IR arm, where PE1 mux
+   RMW can glitch PE0 and dump traffic otherwise drops the next press. */
+static void mb_tx_idle_poll(void)
+{
+    unsigned char lvl;
+
+    if (g_ir_raw_arm != 0u && g_ir_busy == 0u) {
+        lvl = ir_pe0();
+        if (g_ir_prev_pe0 != 0u && lvl == 0u) {
+            ir_capture();
+            return;
+        }
+        g_ir_prev_pe0 = lvl;
+        return;
+    }
+    mux_poll();
+}
+
 static void mb_tx(const unsigned char *buf, unsigned char len)
 {
     unsigned char i;
@@ -1603,19 +1635,19 @@ static void mb_tx(const unsigned char *buf, unsigned char len)
     for (i = 0u; i < len; i++) {
         guard = 20000u;
         while ((UART2_SR & UART2_SR_TXE) == 0u) {
-            mux_poll();
+            mb_tx_idle_poll();
             if (guard == 0u) {
                 break;
             }
             guard--;
         }
         UART2_DR = buf[i];
-        mux_poll();
+        mb_tx_idle_poll();
     }
 
     guard = 20000u;
     while ((UART2_SR & UART2_SR_TC) == 0u) {
-        mux_poll();
+        mb_tx_idle_poll();
         if (guard == 0u) {
             break;
         }
@@ -2210,8 +2242,8 @@ static unsigned int input_get(unsigned int addr)
     case 46945u:
         return (unsigned int)g_ir_last_key; /* IR_MAP_* or 0xFF */
     case 46946u:
-        /* Lo = pulse count; hi = last fail reason (IR_FAIL_*). */
-        return (unsigned int)g_ir_npulses
+        /* Lo = published pulse count; hi = last fail reason (IR_FAIL_*). */
+        return (unsigned int)g_ir_npulses_pub
              | ((unsigned int)g_ir_fail << 8);
     case 46947u:
         return reg_u16(g_ir_dbg_a); /* leader-low ticks */
@@ -2222,13 +2254,17 @@ static unsigned int input_get(unsigned int addr)
         return (unsigned int)g_ir_bits_got
              | ((unsigned int)g_ir_max_space_u100 << 8);
     case 46974u:
-        return (unsigned int)g_ir_gree[0] | ((unsigned int)g_ir_gree[1] << 8);
+        return (unsigned int)g_ir_gree_pub[0]
+             | ((unsigned int)g_ir_gree_pub[1] << 8);
     case 46975u:
-        return (unsigned int)g_ir_gree[2] | ((unsigned int)g_ir_gree[3] << 8);
+        return (unsigned int)g_ir_gree_pub[2]
+             | ((unsigned int)g_ir_gree_pub[3] << 8);
     case 46976u:
-        return (unsigned int)g_ir_gree[4] | ((unsigned int)g_ir_gree[5] << 8);
+        return (unsigned int)g_ir_gree_pub[4]
+             | ((unsigned int)g_ir_gree_pub[5] << 8);
     case 46977u:
-        return (unsigned int)g_ir_gree[6] | ((unsigned int)g_ir_gree[7] << 8);
+        return (unsigned int)g_ir_gree_pub[6]
+             | ((unsigned int)g_ir_gree_pub[7] << 8);
     case 46949u:
     case 46950u:
     case 46951u:
@@ -2256,11 +2292,11 @@ static unsigned int input_get(unsigned int addr)
         unsigned char base;
 
         if (g_ir_raw_arm != 0u) {
-            /* One TIM2 tick count per reg (24 half-periods / window). */
+            /* One TIM2 tick count per reg from published (frozen) buffer. */
             base = (unsigned char)(g_ir_dump_base
                  + (unsigned char)(addr - 46949u));
-            if (base < g_ir_npulses) {
-                return reg_u16(g_ir_pulses[base]);
+            if (base < g_ir_npulses_pub) {
+                return reg_u16(g_ir_pulses_pub[base]);
             }
             return 0u;
         }
@@ -2271,9 +2307,10 @@ static unsigned int input_get(unsigned int addr)
 
             base = (unsigned char)(g_ir_dump_base
                  + (unsigned char)((addr - 46949u) * 2u));
-            p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
-            p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
-               ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
+            p0 = (base < g_ir_npulses_pub)
+               ? ir_pulse_u100(g_ir_pulses_pub[base]) : 0u;
+            p1 = ((unsigned char)(base + 1u) < g_ir_npulses_pub)
+               ? ir_pulse_u100(g_ir_pulses_pub[base + 1u]) : 0u;
             return (unsigned int)p0 | ((unsigned int)p1 << 8);
         }
     }
@@ -3508,6 +3545,8 @@ static void ir_init(void)
     g_ir_last_key = 0xFFu;
     g_ir_have_last = 0u;
     g_ir_npulses = 0u;
+    g_ir_npulses_pub = 0u;
+    g_ir_ovf = 0u;
     g_ir_fail = IR_FAIL_NONE;
     g_ir_dbg_a = 0u;
     g_ir_dbg_b = 0u;
@@ -3519,12 +3558,42 @@ static void ir_init(void)
        Clear on init so a stale arm cannot stick after reboot. */
     g_ir_raw_arm = 0u;
     g_ir_gree_ok = 0u;
+    {
+        unsigned char zi;
+        for (zi = 0u; zi < IR_PULSE_MAX; zi++) {
+            g_ir_pulses[zi] = 0u;
+            g_ir_pulses_pub[zi] = 0u;
+        }
+        for (zi = 0u; zi < 8u; zi++) {
+            g_ir_gree[zi] = 0u;
+            g_ir_gree_pub[zi] = 0u;
+        }
+    }
     g_ir_gree_have_prev = 0u;
     g_ir_gree_rx_prev = 0u;
     g_ir_saw_use_f = 0u;
     g_ir_units_ms = 0u;
     g_ir_temp_dir = 0u;
     g_ir_last_temp_ms = 0u;
+}
+
+/* Freeze live capture into Modbus-visible pub buffers (atomic vs next press). */
+static void ir_publish_capture(void)
+{
+    unsigned char i;
+
+    for (i = 0u; i < g_ir_npulses && i < IR_PULSE_MAX; i++) {
+        g_ir_pulses_pub[i] = g_ir_pulses[i];
+    }
+    g_ir_npulses_pub = g_ir_npulses;
+    for (i = 0u; i < 8u; i++) {
+        /* Clear pub Gree when this burst did not decode — no stale block2. */
+        g_ir_gree_pub[i] = (g_ir_gree_ok != 0u) ? g_ir_gree[i] : 0u;
+    }
+    /* Every real burst bumps the frame counter — dump scripts key off this. */
+    if (g_ir_npulses >= IR_NPULSES_MIN && g_ir_frames < 65535u) {
+        g_ir_frames++;
+    }
 }
 
 /* Wait until PE0 == level or TIM2 timeout. Returns 1 on success.
@@ -4014,7 +4083,9 @@ static void ir_gree_pack_bytes(const unsigned char *bitbuf,
 
 static unsigned char ir_decode_gree(void)
 {
-    unsigned char bitbuf[72];
+    /* Static — keep large bitbufs off the STM8 stack (torn/wrong block2). */
+    static unsigned char bitbuf[80];
+    static unsigned char bitbuf2[40];
     unsigned char nbits;
     unsigned char ptry;
     unsigned char pstart;
@@ -4048,7 +4119,7 @@ static unsigned char ir_decode_gree(void)
         }
         nbits = 0u;
         idx = pstart;
-        while (nbits < 72u && (unsigned char)(idx + 1u) < g_ir_npulses) {
+        while (nbits < 80u && (unsigned char)(idx + 1u) < g_ir_npulses) {
             lo = g_ir_pulses[idx];
             idx++;
             if (lo < IR_T_BIT_LO_MIN || lo > IR_T_BIT_LO_MAX) {
@@ -4081,7 +4152,6 @@ static unsigned char ir_decode_gree(void)
             unsigned char score;
             unsigned char gi;
             unsigned char n2;
-            unsigned char bitbuf2[40];
 
             if (bitbuf[(unsigned char)(off + 32u)] != 0u) {
                 continue;
@@ -4103,17 +4173,16 @@ static unsigned char ir_decode_gree(void)
             st[7] = 0u;
             rem = (unsigned char)(nbits - (unsigned char)(off + 35u));
             /*
-             * YAP: both halves often continuous — 32 + 010 + block2, then
-             * final ~20 ms gap. Pack rem (≥16) into st[4..7] (pad short).
-             * Also try classic mid-gap + post-gap block2 when rem thin.
+             * YAP: both halves continuous — 32 + 010 + block2, then final
+             * ~20 ms gap. Pack rem (≥16) into st[4..7]. Only use classic
+             * post-gap block2 when rem is thin (<16) — never replace a
+             * solid continuous rem (that caused FW vs offline block2 skew).
              */
             if (rem >= 16u) {
                 ir_gree_pack_bytes(bitbuf,
                                    (unsigned char)(off + 35u),
                                    rem, &st[4], 4u);
-            }
-            if (rem < 32u) {
-                /* Fill/replace from pulses after the long gap if present. */
+            } else {
                 gi = 0u;
                 while ((unsigned char)(gi + 1u) < g_ir_npulses) {
                     if (g_ir_pulses[gi] >= IR_T_GAP_GREE_MIN
@@ -4148,19 +4217,19 @@ static unsigned char ir_decode_gree(void)
                     bitbuf2[n2] = (hi >= IR_T_BIT_MID) ? 1u : 0u;
                     n2++;
                 }
-                if (n2 >= 16u && n2 > rem) {
+                if (n2 >= 16u) {
                     ir_gree_pack_bytes(bitbuf2, 0u, n2, &st[4], 4u);
                     rem = n2;
                 }
             }
-            /* Score: prefer more block2 bits; bonus for Kelvinator match. */
+            /* Score: head-aligned rem wins; Kelvinator only boosts off==0. */
             score = rem;
-            if (rem >= 28u
-                && (st[7] & 0xF0u) == ir_gree_kelv_sum(st)) {
-                score = (unsigned char)(score + 40u);
-            }
             if (off == 0u) {
-                score = (unsigned char)(score + 2u); /* prefer head align */
+                score = (unsigned char)(score + 50u);
+                if (rem >= 28u
+                    && (st[7] & 0xF0u) == ir_gree_kelv_sum(st)) {
+                    score = (unsigned char)(score + 20u);
+                }
             }
             if (found == 0u || score > best_score) {
                 for (b = 0u; b < 8u; b++) {
@@ -4181,9 +4250,7 @@ static unsigned char ir_decode_gree(void)
         st[b] = best[b];
     }
     g_ir_gree_ok = 1u;
-    if (g_ir_frames < 65535u) {
-        g_ir_frames++;
-    }
+    /* Frame count bumps in ir_publish_capture (every real burst). */
     g_ir_status = IR_STS_OK;
     g_ir_fail = IR_FAIL_NONE;
     g_ir_have_last = 1u;
@@ -4229,9 +4296,7 @@ static unsigned char ir_decode_nec(void)
         if (g_ir_have_last != 0u) {
             g_ir_status = IR_STS_REPEAT;
             g_ir_fail = IR_FAIL_NONE;
-            if (g_ir_frames < 65535u) {
-                g_ir_frames++;
-            }
+            /* Frame count bumps in ir_publish_capture. */
             ir_apply_cmd(g_ir_last_cmd, 1u);
             return 1u;
         }
@@ -4461,9 +4526,7 @@ static unsigned char ir_decode_nec(void)
         g_ir_last_cmd = cmd;
 
         if (found != 0u) {
-            if (g_ir_frames < 65535u) {
-                g_ir_frames++;
-            }
+            /* Frame count bumps in ir_publish_capture. */
             g_ir_status = IR_STS_OK;
             g_ir_fail = IR_FAIL_NONE;
             g_ir_have_last = 1u;
@@ -4484,8 +4547,8 @@ static unsigned char ir_decode_nec(void)
    half-periods, then decode.
    FW437: quiet GAP_IDLE collect; if np<34 (mux glitch / AGC), hunt ~150 ms
    for the next falling edge and recapture (scope proves full NEC exists).
-   FW460 raw_arm: mask UART RX IRQ (no Modbus stretch), no keep-tail, ~200 ms
-   accumulated window from first edge; still spans Gree ~20 ms mid-gap. */
+   FW460 raw_arm: mask UART RX IRQ (no Modbus stretch), no keep-tail.
+   FW462: ~300 ms raw window; publish frozen dump snapshot; frame++ per burst. */
 static void ir_capture(void)
 {
     unsigned int t0;
@@ -4511,13 +4574,19 @@ static void ir_capture(void)
 
 retry_capture:
     g_ir_npulses = 0u;
+    g_ir_ovf = 0u;
     g_ir_fail = IR_FAIL_NONE;
+    g_ir_gree_ok = 0u;
+    g_ir_bits_got = 0u;
     acc = 0UL;
-    /* Clear so raw dump pages never show stale zeros past real np. */
+    /* Clear live buf — pub stays until this capture publishes (fresh dump). */
     {
         unsigned char zi;
         for (zi = 0u; zi < IR_PULSE_MAX; zi++) {
             g_ir_pulses[zi] = 0u;
+        }
+        for (zi = 0u; zi < 8u; zi++) {
+            g_ir_gree[zi] = 0u;
         }
     }
 
@@ -4576,6 +4645,8 @@ retry_capture:
             if (g_ir_npulses < IR_PULSE_MAX) {
                 g_ir_pulses[g_ir_npulses] = dt;
                 g_ir_npulses++;
+            } else if (g_ir_ovf < 255u) {
+                g_ir_ovf++; /* still time the idle/window end */
             }
             acc += (unsigned long)dt;
             if (acc >= IR_T_RAW_WIN) {
@@ -4593,6 +4664,9 @@ retry_capture:
                                      + IR_PULSE_SLIDE)];
                 }
                 g_ir_npulses = keep;
+                if (g_ir_ovf < 255u) {
+                    g_ir_ovf++;
+                }
             }
             g_ir_pulses[g_ir_npulses] = dt;
             g_ir_npulses++;
@@ -4657,6 +4731,11 @@ retry_capture:
     /* Gree HVAC first (long gap / full frame); NEC fallback. */
     if (ir_decode_gree() == 0u) {
         (void)ir_decode_nec();
+    }
+
+    /* Publish frozen dump snapshot + bump frame for every real burst. */
+    if (g_ir_npulses >= IR_NPULSES_MIN) {
+        ir_publish_capture();
     }
 
     /* Drain to idle high. */

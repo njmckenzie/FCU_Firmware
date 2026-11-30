@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 461** (Gree both-half / block2 rem pack; raw arm 28507; C/F)
+- FW **46901 = 462** (IR capture publish + 200-pulse / 300 ms window; block2)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -122,6 +122,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 460:** Raw IR dump arm **28507=1**: no keep-tail (freeze first 140 from start), `dump_base=0`, **46949–46972** = TIM2 ticks (one half-period each; page via **28506**), UART RX IRQ masked during edge waits. ~200 ms accumulate window; still spans Gree ~20 ms mid-gap (idle end ~32 ms).
 
 **FW 461:** Gree/YAP both-half decode — LSB-first **32 + `010` + block2** often continuous before the ~20 ms gap (final gap). Pack rem bits into bytes 4–7 (≥16); prefer Kelvinator checksum; still accept b3 high nibble `0x5` (UseF/TempExtra in low). Clears pulse buffer on capture start so raw dumps aren’t padded with stale zeros.
+
+**FW 462:** IR capture reliability — **IR_PULSE_MAX 200** (was 140; Gree needs ≥140 edges), raw window **~300 ms**, Modbus reads a **frozen publish snapshot** of pulses + Gree (no torn/stale re-reads while the next press captures), **46942** increments on every real burst (`np≥34`) not only decode-OK, raw_arm polls **PE0** during Modbus TX so dump traffic cannot drop the next press, block2 prefers head-aligned continuous rem (static bitbufs; no post-gap replace when rem≥16).
 
 ## IR remote Modbus
 
