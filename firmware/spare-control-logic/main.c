@@ -142,6 +142,10 @@
    FW 452: Known shadow → each Up/Down is exactly ±1 °F (no multi-step
    catch-up, no bin_lo/bin_hi snap). bin_lo/hi only when ir_remote_f==0.
 
+   FW 453: Do not invent Up/Down from bin lo/hi on same-C when dir
+   unknown (that false-Downed a seeded 74→73). Ignore same-C until dir
+   is known from a nibble change (or prior directed press).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -180,7 +184,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       452u   /* 4.52 — ±1 °F from known ir_remote_f shadow */
+#define FW_VERSION       453u   /* 4.53 — no same-C dir invent from bin edges */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3576,8 +3580,6 @@ static unsigned char ir_infer_remote_f(unsigned char prev_nib,
 {
     unsigned char c;
     unsigned char rf;
-    unsigned char lo;
-    unsigned char hi;
     unsigned char dir;
 
     c = (unsigned char)(nib + 16u);
@@ -3587,22 +3589,9 @@ static unsigned char ir_infer_remote_f(unsigned char prev_nib,
     if (ch_temp != 0u) {
         dir = (nib > prev_nib) ? 1u : 2u;
         g_ir_temp_dir = dir;
-    } else if (dir == 0u && rf != 0u) {
-        /* Same IR °C, no prior dir: only one way stays in a 2-°F bin. */
-        lo = ir_c_bin_lo(c);
-        hi = ir_c_bin_hi(c);
-        if (rf == hi && hi > lo) {
-            dir = 2u; /* at bin top → Down */
-            g_ir_temp_dir = dir;
-        } else if (rf == lo && hi > lo) {
-            dir = 1u; /* at bin bottom → Up */
-            g_ir_temp_dir = dir;
-        } else {
-            return rf; /* mid-bin ambiguous without history */
-        }
-    }
-
-    if (dir == 0u) {
+    } else if (dir == 0u) {
+        /* Same IR °C, dir unknown: do not invent Up/Down from bin lo/hi
+           (FW452 false-Down at seeded bin-hi). Wait for a nibble change. */
         return rf;
     }
 
