@@ -174,6 +174,12 @@
    on mid-range identical frames even if temp_dir set; only keep same-C
    at nibble min/max (0 / ≥0xE).
 
+   FW 460: Raw IR dump arm (28507=1): no keep-tail (freeze first 140 from
+   start), dump_base=0, pulse regs return TIM2 ticks (not u100), mask
+   UART RX IRQ during edge waits so Modbus cannot stretch marks/spaces.
+   Accumululated capture window ~200 ms from first edge (still spans
+   Gree ~20 ms mid-gap; idle end unchanged at ~32 ms).
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -212,7 +218,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       459u   /* 4.59 — C/F identical ≠ same-C Down */
+#define FW_VERSION       460u   /* 4.60 — raw IR tick dump arm (28507) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -404,6 +410,7 @@ static unsigned char g_dht_hi_one[40];
 #define IR_T_BIT1_HI_MAX  2500u  /* allow stretched 1-spaces */
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    22000u  /* ~32 ms — span Gree ~20 ms inter-block gap */
+#define IR_T_RAW_WIN    137931UL /* ~200 ms @ 1.45 µs/tick — raw dump window */
 #define IR_T_RETRY_CHUNK 50000u  /* ~72 ms per wait (TIM2/uint16-safe) */
 #define IR_RETRY_CHUNKS      3u  /* 3× ≈ 216 ms hunt after AGC false start */
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
@@ -446,6 +453,7 @@ static unsigned int  g_ir_false_starts;  /* abandoned non-leader dips */
 static unsigned char g_ir_bits_got;      /* → 46973 lo — best bit count last decode */
 static unsigned char g_ir_max_space_u100; /* → 46973 hi — longest half-period */
 static unsigned char g_ir_dump_base;     /* → 28506 — pulse dump start index */
+static unsigned char g_ir_raw_arm;       /* → 28507 — 1 = raw tick dump mode */
 static unsigned char g_ir_gree[8];       /* last decoded 8-byte Gree state */
 static unsigned char g_ir_gree_ok;       /* 1 = g_ir_gree valid */
 static unsigned char g_ir_gree_prev[8];  /* previous state for key delta */
@@ -1691,6 +1699,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28504u: return (unsigned int)g_verbosity;
     case 28505u: return (unsigned int)g_ir_learn; /* 0 off; 1..5 learn slot */
     case 28506u: return (unsigned int)g_ir_dump_base; /* pulse dump start idx */
+    case 28507u: return (unsigned int)g_ir_raw_arm;   /* 1 = raw tick dump */
     case 28510u: return (unsigned int)g_set.ir_power;
     case 28511u: return (unsigned int)g_set.ir_mode;
     case 28512u: return (unsigned int)g_set.ir_fan;
@@ -2025,6 +2034,13 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         g_ir_dump_base = (unsigned char)val;
         break;
+    case 28507u:
+        /* Raw IR dump arm: tick dump, no keep-tail, IRQ-quiet capture. */
+        g_ir_raw_arm = (val != 0u) ? 1u : 0u;
+        if (g_ir_raw_arm != 0u) {
+            g_ir_dump_base = 0u;
+        }
+        break;
     case 28510u:
     case 28511u:
     case 28512u:
@@ -2230,16 +2246,29 @@ static unsigned int input_get(unsigned int addr)
     case 46970u:
     case 46971u:
     case 46972u: {
-        /* Packed pulse dump: 48 half-periods from g_ir_dump_base (28506). */
         unsigned char base;
-        unsigned char p0;
-        unsigned char p1;
 
-        base = (unsigned char)(g_ir_dump_base + (unsigned char)((addr - 46949u) * 2u));
-        p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
-        p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
-           ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
-        return (unsigned int)p0 | ((unsigned int)p1 << 8);
+        if (g_ir_raw_arm != 0u) {
+            /* One TIM2 tick count per reg (24 half-periods / window). */
+            base = (unsigned char)(g_ir_dump_base
+                 + (unsigned char)(addr - 46949u));
+            if (base < g_ir_npulses) {
+                return reg_u16(g_ir_pulses[base]);
+            }
+            return 0u;
+        }
+        /* Packed ~100 µs dump: 48 half-periods from g_ir_dump_base. */
+        {
+            unsigned char p0;
+            unsigned char p1;
+
+            base = (unsigned char)(g_ir_dump_base
+                 + (unsigned char)((addr - 46949u) * 2u));
+            p0 = (base < g_ir_npulses) ? ir_pulse_u100(g_ir_pulses[base]) : 0u;
+            p1 = ((unsigned char)(base + 1u) < g_ir_npulses)
+               ? ir_pulse_u100(g_ir_pulses[base + 1u]) : 0u;
+            return (unsigned int)p0 | ((unsigned int)p1 << 8);
+        }
     }
     default:
         /* Contiguous poll window: holes in 46801–46977 are 0 stubs so a
@@ -3479,6 +3508,9 @@ static void ir_init(void)
     g_ir_bits_got = 0u;
     g_ir_max_space_u100 = 0u;
     g_ir_dump_base = 0u;
+    /* Keep g_ir_raw_arm — armed across SWIM reset only if we clear it here.
+       Clear on init so a stale arm cannot stick after reboot. */
+    g_ir_raw_arm = 0u;
     g_ir_gree_ok = 0u;
     g_ir_gree_have_prev = 0u;
     g_ir_gree_rx_prev = 0u;
@@ -4403,9 +4435,11 @@ static unsigned char ir_decode_nec(void)
 }
 
 /* Blocking capture once PE0 has fallen (mark started). Collect raw
-   half-periods, then decode. IRQs stay on for Modbus RX.
+   half-periods, then decode.
    FW437: quiet GAP_IDLE collect; if np<34 (mux glitch / AGC), hunt ~150 ms
-   for the next falling edge and recapture (scope proves full NEC exists). */
+   for the next falling edge and recapture (scope proves full NEC exists).
+   FW460 raw_arm: mask UART RX IRQ (no Modbus stretch), no keep-tail, ~200 ms
+   accumulated window from first edge; still spans Gree ~20 ms mid-gap. */
 static void ir_capture(void)
 {
     unsigned int t0;
@@ -4413,15 +4447,26 @@ static void ir_capture(void)
     unsigned char lvl;
     unsigned char expect;
     unsigned char tries;
+    unsigned char raw;
+    unsigned char u_cr2;
+    unsigned long acc;
 
     g_ir_busy = 1u;
     tries = 0u;
+    raw = g_ir_raw_arm;
+    u_cr2 = 0u;
     /* Steady blank while quiet-capturing — avoids slow one-digit mux crawl. */
     selects_off();
+    if (raw != 0u) {
+        /* Mask Modbus RX IRQ only — TIM4 is polled, not IRQ. */
+        u_cr2 = UART2_CR2;
+        UART2_CR2 = (unsigned char)(u_cr2 & (unsigned char)~UART2_CR2_RIEN);
+    }
 
 retry_capture:
     g_ir_npulses = 0u;
     g_ir_fail = IR_FAIL_NONE;
+    acc = 0UL;
 
     /* Pulse 0: remaining mark-low already in progress. */
     expect = 1u; /* waiting for high */
@@ -4444,6 +4489,9 @@ retry_capture:
                     goto retry_capture;
                 }
                 ir_fail(IR_FAIL_TIMEOUT);
+                if (raw != 0u) {
+                    UART2_CR2 = u_cr2;
+                }
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
                 return;
@@ -4460,6 +4508,9 @@ retry_capture:
                 }
                 g_ir_status = IR_STS_IDLE;
                 g_ir_fail = IR_FAIL_SHORT;
+                if (raw != 0u) {
+                    UART2_CR2 = u_cr2;
+                }
                 g_ir_busy = 0u;
                 g_ir_prev_pe0 = ir_pe0();
                 return;
@@ -4467,19 +4518,32 @@ retry_capture:
             break;
         }
         dt = (unsigned int)(tim2_cnt() - t0);
-        /* Keep-tail: when full, drop oldest IR_PULSE_SLIDE half-periods. */
-        if (g_ir_npulses >= IR_PULSE_MAX) {
-            unsigned char si;
-            unsigned char keep;
-
-            keep = (unsigned char)(IR_PULSE_MAX - IR_PULSE_SLIDE);
-            for (si = 0u; si < keep; si++) {
-                g_ir_pulses[si] = g_ir_pulses[(unsigned char)(si + IR_PULSE_SLIDE)];
+        if (raw != 0u) {
+            /* Freeze from start — never drop head (no keep-tail). */
+            if (g_ir_npulses < IR_PULSE_MAX) {
+                g_ir_pulses[g_ir_npulses] = dt;
+                g_ir_npulses++;
             }
-            g_ir_npulses = keep;
+            acc += (unsigned long)dt;
+            if (acc >= IR_T_RAW_WIN) {
+                break;
+            }
+        } else {
+            /* Keep-tail: when full, drop oldest IR_PULSE_SLIDE half-periods. */
+            if (g_ir_npulses >= IR_PULSE_MAX) {
+                unsigned char si;
+                unsigned char keep;
+
+                keep = (unsigned char)(IR_PULSE_MAX - IR_PULSE_SLIDE);
+                for (si = 0u; si < keep; si++) {
+                    g_ir_pulses[si] = g_ir_pulses[(unsigned char)(si
+                                     + IR_PULSE_SLIDE)];
+                }
+                g_ir_npulses = keep;
+            }
+            g_ir_pulses[g_ir_npulses] = dt;
+            g_ir_npulses++;
         }
-        g_ir_pulses[g_ir_npulses] = dt;
-        g_ir_npulses++;
         t0 = tim2_cnt();
         expect = (expect != 0u) ? 0u : 1u;
     }
@@ -4518,7 +4582,10 @@ retry_capture:
             }
         }
         g_ir_max_space_u100 = ir_pulse_u100(best);
-        if (g_ir_npulses > 48u) {
+        if (raw != 0u) {
+            /* Full train from index 0 for paging via 28506. */
+            g_ir_dump_base = 0u;
+        } else if (g_ir_npulses > 48u) {
             unsigned char db;
             if (best_i > 16u) {
                 db = (unsigned char)(best_i - 16u);
@@ -4543,6 +4610,9 @@ retry_capture:
     lvl = ir_pe0();
     if (lvl == 0u) {
         (void)ir_wait_level(1u, IR_T_GAP_IDLE);
+    }
+    if (raw != 0u) {
+        UART2_CR2 = u_cr2;
     }
     g_ir_busy = 0u;
     g_ir_prev_pe0 = ir_pe0();

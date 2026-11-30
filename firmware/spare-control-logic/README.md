@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 459** (C/F identical ≠ Down; Sleep no-op; 28323 seed)
+- FW **46901 = 460** (raw IR tick dump arm 28507; C/F; 28323 seed)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -118,6 +118,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 458:** C/F both ways. Seed no longer bakes UseF from `units_f` (that fake 1→0 edge stuck the panel in °C). UseF edges only count against a real RX baseline. Remotes that never set UseF (`b3` always `0x50`, this bench remote): toggle `units_f` on identical re-sends (400 ms debounce) once a real IR baseline exists.
 
 **FW 459:** Mid-range identical C/F frames no longer fall into same-C Down when `temp_dir` is set (bench: 4× C/F → heat 72→68, units stuck). Toggle units on those frames; same-C at nibble min/max only.
+
+**FW 460:** Raw IR dump arm **28507=1**: no keep-tail (freeze first 140 from start), `dump_base=0`, **46949–46972** = TIM2 ticks (one half-period each; page via **28506**), UART RX IRQ masked during edge waits. ~200 ms accumulate window; still spans Gree ~20 ms mid-gap (idle end ~32 ms).
 
 ## IR remote Modbus
 
