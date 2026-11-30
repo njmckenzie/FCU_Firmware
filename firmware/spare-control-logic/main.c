@@ -106,7 +106,11 @@
    apply Power/Mode/Fan from state fields; expose state at 46974–46977.
 
    FW 443: IR Up/Down use ±1 °F bumps (panel path), not absolute Gree °C→°F
-   snaps (~1.8 °F). 28310/28311 stay tenths-of-°F on the wire (*10 whole).
+   snaps (~1.8 °F). 28310/28311 are tenths (°F default; °C when 28420=0).
+
+   FW 468: Modbus temperature I/O respects 28420 (mb_temp_f). Internal
+   storage stays °F; holding SP/limits and input room/coil/DHT temps
+   convert at the Modbus boundary when 28420=0 (tenths/whole °C).
 
    FW 444: Apply only Gree fields that changed vs last frame. First frame
    adopts Power/Mode/Fan once (no SP bump); later Up/Down stay ±1 °F.
@@ -256,7 +260,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       467u   /* 4.67 — stateless b4 SP + bit6 units */
+#define FW_VERSION       468u   /* 4.68 — Modbus °C scale via 28420 */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -1709,6 +1713,69 @@ static void mb_exception(unsigned char fc, unsigned char code)
     mb_tx(tx, 5u);
 }
 
+/* Never return 0xFFFF from a mapped reg — mb_reply treats that as illegal. */
+static unsigned int reg_u16(unsigned int v)
+{
+    return (v == 0xFFFFu) ? 0xFFFEu : v;
+}
+
+/* Modbus wire units: internal always tenths/whole °F; 28420=0 → °C on wire. */
+static int tf_to_tc_tenths(int tf)
+{
+    long n;
+
+    n = ((long)tf - 320L) * 5L;
+    if (n >= 0L) {
+        return (int)(n / 9L);
+    }
+    return (int)(-((-n) / 9L));
+}
+
+static int tc_to_tf_tenths(int tc)
+{
+    return (int)(((long)tc * 9L) / 5L + 320L);
+}
+
+static unsigned char f_to_c_whole(unsigned char f)
+{
+    if (f < 32u) {
+        return 0u;
+    }
+    /* round((f-32)*5/9) */
+    return (unsigned char)(((unsigned int)(f - 32u) * 5u + 4u) / 9u);
+}
+
+static unsigned char c_to_f_whole(unsigned char c)
+{
+    return (unsigned char)(((unsigned int)c * 9u + 2u) / 5u + 32u);
+}
+
+static unsigned int mb_temp_from_tf(int tf)
+{
+    if (g_set.mb_temp_f != 0u) {
+        return reg_u16((unsigned int)tf);
+    }
+    return reg_u16((unsigned int)tf_to_tc_tenths(tf));
+}
+
+static unsigned int mb_sp_tenths_from_f(unsigned char f)
+{
+    if (g_set.mb_temp_f != 0u) {
+        return (unsigned int)f * 10u;
+    }
+    return (unsigned int)tf_to_tc_tenths((int)f * 10);
+}
+
+static unsigned int mb_limit_from_f(unsigned char f)
+{
+    if (g_set.mb_temp_f != 0u) {
+        return (unsigned int)f;
+    }
+    return (unsigned int)f_to_c_whole(f);
+}
+
+static unsigned int input_get(unsigned int addr); /* defined below */
+
 static unsigned int holding_get(unsigned int addr)
 {
     switch (addr) {
@@ -1719,13 +1786,13 @@ static unsigned int holding_get(unsigned int addr)
     case 28303u: return (unsigned int)g_set.fan;
     case 28306u:
     case 28307u: return 0u;
-    case 28308u: return (unsigned int)g_set.sp_hi_f;
-    case 28309u: return (unsigned int)g_set.sp_lo_f;
-    case 28310u: return (unsigned int)g_set.cool_sp_f * 10u;
-    case 28311u: return (unsigned int)g_set.heat_sp_f * 10u;
-    case 28312u: return (unsigned int)g_set.cool_sp_f * 10u;
-    case 28313u: return (unsigned int)g_set.heat_sp_f * 10u;
-    case 28314u: return (unsigned int)g_set.comfort_floor;
+    case 28308u: return mb_limit_from_f(g_set.sp_hi_f);
+    case 28309u: return mb_limit_from_f(g_set.sp_lo_f);
+    case 28310u: return mb_sp_tenths_from_f(g_set.cool_sp_f);
+    case 28311u: return mb_sp_tenths_from_f(g_set.heat_sp_f);
+    case 28312u: return mb_sp_tenths_from_f(g_set.cool_sp_f);
+    case 28313u: return mb_sp_tenths_from_f(g_set.heat_sp_f);
+    case 28314u: return mb_limit_from_f(g_set.comfort_floor);
     case 28315u: return (unsigned int)g_set.cool_stop;
     case 28316u: return (unsigned int)g_set.ultra_low;
     case 28317u: return (unsigned int)g_set.valve_fitted;
@@ -1836,8 +1903,11 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         if (val > 99u) {
             return 3u;
         }
-        if (g_set.sp_hi_f != (unsigned char)val) {
-            g_set.sp_hi_f = (unsigned char)val;
+        whole = (g_set.mb_temp_f != 0u)
+            ? (unsigned char)val
+            : c_to_f_whole((unsigned char)val);
+        if (g_set.sp_hi_f != whole) {
+            g_set.sp_hi_f = whole;
             changed = 1u;
         }
         break;
@@ -1845,13 +1915,20 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         if (val > 99u) {
             return 3u;
         }
-        if (g_set.sp_lo_f != (unsigned char)val) {
-            g_set.sp_lo_f = (unsigned char)val;
+        whole = (g_set.mb_temp_f != 0u)
+            ? (unsigned char)val
+            : c_to_f_whole((unsigned char)val);
+        if (g_set.sp_lo_f != whole) {
+            g_set.sp_lo_f = whole;
             changed = 1u;
         }
         break;
     case 28310u:
-        whole = (unsigned char)((val + 5u) / 10u);
+        if (g_set.mb_temp_f != 0u) {
+            whole = (unsigned char)((val + 5u) / 10u);
+        } else {
+            whole = (unsigned char)((tc_to_tf_tenths((int)val) + 5) / 10);
+        }
         if (whole < g_set.sp_lo_f || whole > g_set.sp_hi_f) {
             return 3u;
         }
@@ -1861,7 +1938,11 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         break;
     case 28311u:
-        whole = (unsigned char)((val + 5u) / 10u);
+        if (g_set.mb_temp_f != 0u) {
+            whole = (unsigned char)((val + 5u) / 10u);
+        } else {
+            whole = (unsigned char)((tc_to_tf_tenths((int)val) + 5) / 10);
+        }
         if (whole < g_set.sp_lo_f || whole > g_set.sp_hi_f) {
             return 3u;
         }
@@ -1874,8 +1955,11 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         if (val > 99u) {
             return 3u;
         }
-        if (g_set.comfort_floor != (unsigned char)val) {
-            g_set.comfort_floor = (unsigned char)val;
+        whole = (g_set.mb_temp_f != 0u)
+            ? (unsigned char)val
+            : c_to_f_whole((unsigned char)val);
+        if (g_set.comfort_floor != whole) {
+            g_set.comfort_floor = whole;
             changed = 1u;
         }
         break;
@@ -2140,19 +2224,13 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
     return 0u;
 }
 
-/* Never return 0xFFFF from a mapped reg — mb_reply treats that as illegal. */
-static unsigned int reg_u16(unsigned int v)
-{
-    return (v == 0xFFFFu) ? 0xFFFEu : v;
-}
-
 static unsigned int input_get(unsigned int addr)
 {
     switch (addr) {
     case 46801u:
-        return g_fault_room ? 32767u : reg_u16((unsigned int)g_room_tf);
+        return g_fault_room ? 32767u : mb_temp_from_tf(g_room_tf);
     case 46802u:
-        return g_fault_coil ? 32767u : reg_u16((unsigned int)g_coil_tf);
+        return g_fault_coil ? 32767u : mb_temp_from_tf(g_coil_tf);
     case 46803u:
         return (g_set.on_off != 0u) ? (unsigned int)g_set.fan : 0u;
     case 46804u: return reg_u16(g_fan_meas_rpm);
@@ -2165,12 +2243,12 @@ static unsigned int input_get(unsigned int addr)
     case 46811u:
         return g_dht_valid ? reg_u16(g_dht_humid_x10) : 0u;
     case 46812u:
-        return g_dht_valid ? reg_u16((unsigned int)g_dht_temp_tf) : 32767u;
+        return g_dht_valid ? mb_temp_from_tf(g_dht_temp_tf) : 32767u;
     case 46813u: return g_dht_fault ? 1u : 0u;
     case 46814u: return reg_u16(g_ctrl.pid_out_pct);
     case 46815u: return reg_u16(g_fan_target_rpm);
     case 46816u:
-        return g_dht_valid ? reg_u16((unsigned int)g_dht_dew_tf) : 32767u;
+        return g_dht_valid ? mb_temp_from_tf(g_dht_dew_tf) : 32767u;
     case 46901u: return (unsigned int)FW_VERSION;
     case 46902u: return reg_u16(g_minutes);
     case 46903u: return (unsigned int)g_clk_hse; /* 1 = HSE (spare uses as clock flag) */
