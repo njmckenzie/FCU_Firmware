@@ -8,7 +8,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - **CN6 pin 2** → **PB0 / package pin 21** (data)  
   - **CN6 pin 1** = GND  
   - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 455** (ignore swing/grille + clock/timer-only IR; 28323 seed)
+- FW **46901 = 456** (ignore all non-actionable-only IR; 28323 seed)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -110,6 +110,8 @@ When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V toge
 **FW 454:** Clock / Clock ON / Clock OFF / schedule-timer bits never change the board. Frames whose only deltas are b1[4:7] + b2[0:3] are ignored (baseline refreshed only). Timer bits are never applied.
 
 **FW 455:** Swing + fixed grille never change the board. Frames whose only deltas are swing (b0.6 and/or b4), alone or with timer bits, are ignored.
+
+**FW 456:** Any frame that leaves power/mode/fan/temp unchanged but changes other bits (Sleep/Light/checksum/unknown grille, not only timer+swing) is ignored. Stops those presses from falling into the same-C temp path / SP preview flicker. Identical frames still allow same-C Up/Down.
 
 ## IR remote Modbus
 

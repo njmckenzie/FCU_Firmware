@@ -154,6 +154,11 @@
    FW 455: Swing + fixed grille never affect the board. Ignore frames whose
    only deltas are swing (b0.6 and/or b4); combine with timer-only ignore.
 
+   FW 456: Any non-actionable-only delta (Sleep/Light/checksum/unknown
+   grille bits, not just timer+swing) is ignore — was falling into same-C
+   temp path and opening SP preview (Grille / Clock OFF flicker). Identical
+   frames still allow same-C Up/Down.
+
    FW 419: IR capture fix — raw pulse dump (46946–46953), require a real
    leader-low before NEC, keep LEARN status on soft fails, looser bit
    windows. Diagnoses FW418 Power-press → status BAD / no 28510 store.
@@ -192,7 +197,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       455u   /* 4.55 — ignore swing/grille-only IR frames */
+#define FW_VERSION       456u   /* 4.56 — ignore all non-actionable-only IR */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3622,33 +3627,7 @@ static unsigned char ir_infer_remote_f(unsigned char prev_nib,
     return ir_c_bin_hi(c);
 }
 
-/* Timer/schedule/clock: b1[4:7] + b2[0:3]. */
-static unsigned char ir_gree_timer_bits_differ(const unsigned char *a,
-                                              const unsigned char *b)
-{
-    if (((a[1] ^ b[1]) & 0xF0u) != 0u) {
-        return 1u;
-    }
-    if (((a[2] ^ b[2]) & 0x0Fu) != 0u) {
-        return 1u;
-    }
-    return 0u;
-}
-
-/* Swing / fixed grille: b0 bit6 (SwingV auto) + byte4 (SwingV/H detail). */
-static unsigned char ir_gree_swing_bits_differ(const unsigned char *a,
-                                              const unsigned char *b)
-{
-    if (((a[0] ^ b[0]) & 0x40u) != 0u) {
-        return 1u;
-    }
-    if (a[4] != b[4]) {
-        return 1u;
-    }
-    return 0u;
-}
-
-/* True if actionable fields match (ignore timer bits + swing bits). */
+/* True if actionable fields match (ignore timer/swing/sleep/etc.). */
 static unsigned char ir_gree_actionable_equal(const unsigned char *a,
                                              const unsigned char *b)
 {
@@ -3742,16 +3721,25 @@ static void ir_apply_gree(const unsigned char *st)
         return;
     }
 
-    /* Clock/schedule and/or Swing/fixed grille only → zero board effect. */
-    if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u
-        && (ir_gree_timer_bits_differ(g_ir_gree_prev, st) != 0u
-            || ir_gree_swing_bits_differ(g_ir_gree_prev, st) != 0u)) {
-        g_ir_last_key = 0xFFu;
-        g_ir_temp_dir = 0u; /* don't leave Up/Down dir for same-C */
+    /* Power/mode/fan/temp unchanged but some other bit(s) moved
+       (timer/swing/sleep/light/checksum/unknown grille) → zero board
+       effect. Fully identical frames fall through for same-C Up/Down. */
+    if (ir_gree_actionable_equal(g_ir_gree_prev, st) != 0u) {
+        unsigned char same = 1u;
         for (i = 0u; i < 8u; i++) {
-            g_ir_gree_prev[i] = st[i];
+            if (g_ir_gree_prev[i] != st[i]) {
+                same = 0u;
+                break;
+            }
         }
-        return;
+        if (same == 0u) {
+            g_ir_last_key = 0xFFu;
+            g_ir_temp_dir = 0u; /* don't leave Up/Down dir for same-C */
+            for (i = 0u; i < 8u; i++) {
+                g_ir_gree_prev[i] = st[i];
+            }
+            return;
+        }
     }
 
     prev_power = (unsigned char)((g_ir_gree_prev[0] >> 3) & 1u);
