@@ -45,25 +45,24 @@ It has no compressor; the heat pump is separate.
 
 ---
 
-## Status (spare board, Nov 2026)
+## Status (spare board, Dec 2026)
 
-Where the bench work stands. Details live under `firmware/` READMEs and Project `docs/segment-finder-map.md`.
+Where the bench work stands. Details live under `firmware/` READMEs, `docs/user-manual.md`, and `docs/MXLK08 Fan Coil Firmware Spec.md`.
 
 **Proven on the spare:**
 - STM8S105 + **SDCC** + **stm8flash** (ST-LINK V2) on KubClaude.
 - Display path: 74HC164 with PE1 true open-drain settle; mux **digit 1 → LED → digit 2** with **TIM4 2 ms** slot holds (UG only at timer init — no per-slot UG).
 - **Digit 2 (PC7) = left**; **Digit 1 (PG0) = right**.
 - Segment / LED map from segment-finder walk (after one M = active-low): digits share Q0=g … Q5=dp … Q7=c; **LED9 heat = Q3**, **LED7 cool = Q4**; LED1+2+3 share Q5. (No LED8.)
-- `firmware/spare-display-walk` — button-stepped segment finder.
-- `firmware/spare-count-test` — 0–99 count (~1 s/step); even = heat + DP on digit 1; odd = cool + DP on digit 2.
-- `firmware/spare-sensor-display` — room (PB2) / coil (PB3) °F on the digits; room↔coil alternate; Fan toggles; on **main** (PR #20).
-- `firmware/spare-modbus-reads` — UART2 RS-485 Modbus RTU slave (addr 15, 9600 8N1): FC 03/04 reads; RX IRQ + HSE; on **main** (PR #22).
-- `firmware/spare-settings-writes` — step 4: AT24C02-class EEPROM (PB5/PB6), settings menu, FC 06/16 writes; on **main** (PR #23/#24, FW 205).
-- `firmware/spare-fan-loop` — step 5: TIM3 PD2 / pin 39 PWM (active low), PE2 / pin 34 tach **poll-only**, PI rpm loop, E0; FW **310** on **main** (PR #25).
-- `firmware/spare-valve-relay` — step 6 (partial): **PB4 / pin 17** → ULN IN3 → **RLY1** valve; Modbus **46805**; bench override **28501/28502** (30 min auto-clear); FW **401**; on **main** (PR #26). Hardware-only; no climate logic.
-- `firmware/spare-control-logic` — step 6–8 (climate + DHT22 + IR): shared `firmware/control` + PC harness; valve/PI fan + **DHT22 on CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**); humidity **46811**, DHT temp **46812**, fault **46813**, dew **46816**; dehumidify valve/fan + dew gate; **IR REC1 → PE0 / pin 36** NEC decode + learn map (**28505**, **28510–28514**, diag **46940–46973**); FW **437**. Bench defaults Power **188** / Mode **24** / Fan **0** / Up **48** / Down unmapped; quiet IR capture + short-burst recapture + **46973**; on_off clamped 0/1. (Step 6 climate = PR #27 / FW 403; DHT = PR #28 / FW 406; TIM2 = PR #31 / FW 408; why-ring = PR #30 / FW 409; blank-off = PR #33 / FW 410; IR = FW 418→437.)
+- Build-step images on **main**: display-walk, count-test, sensor-display, modbus-reads, settings-writes (FW 205), fan-loop (FW 310), valve-relay (FW 401).
+- `firmware/spare-control-logic` — current spare image **FW469** (`46901 = 469`): climate valve + PI fan + DHT22 + Gree IR; matrix **B01–B19 Passed**.
+  - Climate **SP gate** (FW416+): Cool/Heat/Auto fan target **0** when setpoint achieved (fixed speeds included). Fan-only unchanged; dehum uses RH/dew gates.
+  - Modbus: **28420** wire °F/°C vs **28319** panel units; gap/stub reads return **0** (B17); settings menu / EEPROM / **28321** address (B14–B16).
+  - Faults: **P4** room, **P5** coil (FW469 digit display), **E0** tach; room fault closes valve and stops fan; coil fault closes valve in cool and stops fan (B18/B19).
+  - IR (FW467+): stateless Gree apply — absolute °F `(b4 & 0x3F) + 60` (bit7 set), sticky units from **b4 bit6** (1 = °C), **b1** °C parity check. NEC learn map still present for Power/Mode/Fan/Up/Down.
+  - DHT22 on **CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**). Matrix **B20** (room source = DHT22) still deferred.
 
-**Still ahead:** EEPROM save of 284xx tuning, PID step test in the unit, full control polish; IR key codes still §9.3 until learned/captured (F.Cool / F.Heat / timers / sleep optional).
+**Still ahead:** EEPROM save of some 284xx tuning live edits, PID step test in the unit, **B20** DHT room-source campaign, **B21** reset-cause scoring (see **46903** note), optional IR features (F.Cool / timers / sleep), gain scheduling / param 07 enforcement.
 
 **Safety (do not skip):**
 - Unlock and flash **only with Nate’s explicit OK**, and only on the named board (spare until he says otherwise). Unlock erases the chip.
@@ -216,7 +215,7 @@ The pin numbers are the physical package pins. Nate's original count started at 
 - **Room input:** 5.1 kΩ pull-up to VDDA (5 V), then a series resistor and a small filter capacitor into the ADC.
 - **Coil input:** 4.7 kΩ pull-up.
 - **One ADC step is about 0.17 °F near room temperature.** Average 16 or more readings to reach the 0.1° goal.
-- **Faults:** P4 = room sensor, P5 = coil sensor (open or shorted).
+- **Faults:** **P4** = room sensor, **P5** = coil sensor (open or shorted). Replacement firmware shows both on the digits (P5 landed in FW469). Room fault: valve closed, fan off. Coil fault: valve closed in cooling, fan off.
 
 ### Valve (original logic)
 
@@ -280,10 +279,7 @@ The PID drives the **fan speed** smoothly; the **valve** only switches on and of
   - It stops when that difference falls to 5 °F.
   - Minimum run time 2 min. It starts at minimum speed.
 - **Parameter 07** becomes an optional heating comfort floor (0 = off).
-- **When the valve closes:**
-  - cooling: the fan keeps running at minimum
-  - dehumidify: the fan stops
-  - heating: the fan stops once the coil is no longer useful
+- **Climate fan setpoint gate (FW416+ preference):** Cool/Heat/Auto fan runs only while there is SP demand (same hysteresis as the valve). When satisfied, fan target is **0**, including fixed speeds. Dehumidify: fan stops unless valve open + RH above target + dew gate OK. Heating also still stops once the coil is no longer useful.
 - **Optional gain scheduling** (off by default): the heat pump lowers the supply water temperature in mild weather (weather compensation). While the valve is open, scale Kp by reference ΔT ÷ (coil − room), clamped to 0.5–2×.
 
 **Dehumidify details:**
@@ -486,7 +482,7 @@ Plain English for Nate:
 |---|---|
 | 46901 | Firmware version (102 = 1.02) |
 | 46902 | Minutes since start |
-| 46903 | Last reset cause (0 power-up, 1 watchdog, 2 programmer, 3 other) |
+| 46903 | On spare FW: **HSE/clock flag** (1 = HSE). Not reset cause until retargeted |
 | 46904 | Longest main-loop pass (µs) |
 | 46905 | Room ADC raw (×16 average) |
 | 46906 | Coil ADC raw (×16 average) |
@@ -619,7 +615,7 @@ Plain English for Nate:
 
 1. **Segment map:** which '164 output drives which segment and LED. Needed for build step 1 to show real digits (all-on works without it).
 2. **Fan PWM frequency and duty:** scope on STM8 pin 39 at Low, Medium and High.
-3. **IR remote key codes:** FW 427 defaults Power **188** / Mode **24** / Fan **0** / Up **48**; **Down** still unmapped (late-join never yielded a distinct byte — needs full pulse dump or external capture). Override via **28505** / **28510–28514**. Capture path as of **FW 462**: 200-pulse buffer, ≥300 ms raw window, published dump snapshot, frame count per real burst.
+3. **IR:** Gree absolute °F / bit6 units path is landed (FW467+). NEC learn defaults Power **188** / Mode **24** / Fan **0** / Up **48**; **Down** often still needs learn (**28505** / **28510–28514**). Optional F.Cool / timers / sleep still open.
 4. **Negative-temperature encoding:** a below-freezing Modbus reading of the coil temperature.
 5. **Buzzer:** polarity and type (active, or passive needing a tone).
 6. **PID step test** (later, in the unit):
@@ -642,7 +638,7 @@ Plain English for Nate:
 - `firmware\control\`: hardware-independent valve / PI fan decision code (STM8 + PC).
 - `reference\Chiltrix-CXI-manual.pdf`: the unit manual. Parameters are on pp. 29–31, troubleshooting on p. 37, and the resistance chart on p. 38.
 - `reference\Chiltrix-Modbus-protocol.md`: the original Modbus document.
-- `docs\`: Nate may add Markdown exports of the three design docs (firmware spec, board guide, test checklist). This file already contains their firmware-relevant content.
+- `docs/`: user manual, firmware spec, board guide, test plan/matrix, `docs/bring-up/` (checklist + thermistor table), IR upload packs.
 
 **Git caution:** this folder is in Proton Drive, and sync can corrupt a `.git` folder. Keep the code repository outside synced folders and push to GitHub.
 

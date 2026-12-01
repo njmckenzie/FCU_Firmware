@@ -232,7 +232,7 @@ Freeze/faults still win.
 **Primary (no new clip):** use the USB–RS-485 adapter you already have.
 
 1. Confirm spare board and DHT22 hookup unchanged (CN6 pin 1 GND, CN6 pin 2 → **PB0 / pin 21**, +5 V from PROG1).
-2. After Nate OK to flash FW 414, expect **46901 = 414**. With **28301=0**, digits and LEDs should be dark. Mode LEDs must match **28302**; speed LEDs must match **28303**.
+2. After Nate OK to flash the tip image, expect **46901 = 469**. With **28301=0**, digits and LEDs should be dark. Mode LEDs must match **28302**; speed LEDs must match **28303**.
 3. Watch live why-codes:
    `mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 2 /dev/ttyUSB0`
 4. Watch the event ring (poll when **46930** changes):
@@ -261,12 +261,12 @@ cd tools/control-harness && make run
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
 3. ST-LINK: **SWIM / GND / RST** only when flashing.
 4. `cd firmware/spare-control-logic && make && make flash`
-5. Expect **46901 = 414**.
+5. Expect **46901 = 469** (current tip). Older flash notes below may say 414; trust the header version.
 
 ### Retest after flash
 
 ```
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 414
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 469
 mbpoll -a 15 -b 9600 -t 3 -r 46811 -c 6 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46914 -c 1 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0   # hi byte → bits (want 40 = 0x28xx)
@@ -276,7 +276,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28303 -c 1 /dev/ttyUSB0   # fan; LED6/5/4 = Low/Med
 ```
 
 Expect: **46919 hi = 40**, **46813=0**, plausible **46811/46812**.  
-If hi stays ~13: old image. If hi=40 but 46813=1: checksum — paste regs.
+If **46901** is far below tip: old image. If hi=40 but 46813=1: checksum — paste regs.
 
 Optional dehum: `mbpoll -a 15 -b 9600 -t 4 -r 28302 /dev/ttyUSB0 2` then watch **46920/46921/46805**.
 

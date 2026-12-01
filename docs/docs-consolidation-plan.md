@@ -203,15 +203,15 @@ Compared operator docs and related sources to `firmware/spare-control-logic` (FW
 
 | Document | Verdict | Top gaps |
 | --- | --- | --- |
-| `docs/user-manual.md` | **Current** (patched this PR) | Was missing explicit SP gate, tight IR b4/bit6/b1 wording, and B18/B19 valve+fan-off fault detail; those are in now. DHT room-source (B20) still marked deferred. |
+| `docs/user-manual.md` | **Current** | SP gate, IR b4/bit6/b1, P4/P5, gap reads, B14–B16; B20 marked deferred. |
 | `docs/README.md` | **Current** | Reflects bring-up move and stlink delete. |
-| `docs/docs-consolidation-plan.md` | **Current** for structure | This audit section added. |
-| `docs/bring-up/MXLK08-P10 Board Test Checklist.md` | **Partially stale** (intentional history) | Early original-firmware discovery notes; keep as bring-up log, not live operator truth. P4/P5 pin assignment still valid. |
-| `docs/bring-up/Thermistor Table.xlsx` | **Current** as data | Path moved; content unchanged. |
-| `MXLK08 Fan Coil Firmware Spec.md` | **Partially stale / outdated on control** | Still says cooling fan keeps running at min when valve closes; FW416 + preference use SP demand gate (fan off when satisfied). IR section still “needs a capture.” Status narrative lags FW467–469. |
-| Plain-English Guide | **Mostly current** for hardware | Open questions remain; not a firmware-behavior source. |
-| `FCU Controller Test Plan.md` | **Partially stale** | Still centered on FW408 caveats; matrix Results through B19 are ahead of the Plan prose. Note B20 deferred; B21 expect for **46903** may be wrong (spare image uses **46903** as HSE/clock flag, not reset cause). |
-| `firmware/spare-control-logic/README.md` | **Partially stale header** | Banner still says `46901 = 467`; code is FW **469**. Body still best live changelog. |
-| `AGENT_CONTEXT.md` | **Partially stale** | Status still quotes FW437; **46903** described as reset cause; Cool “valve closed → min fan” design text may lag SP gate preference. Thermistor path should be `docs/bring-up/…`. |
+| `docs/docs-consolidation-plan.md` | **Current** for structure | Audit section kept; refresh pass recorded. |
+| `docs/bring-up/MXLK08-P10 Board Test Checklist.md` | **Partially stale** (intentional history) | Early original-firmware discovery notes; keep as bring-up log. |
+| `docs/bring-up/Thermistor Table.xlsx` | **Current** as data | Path under bring-up. |
+| `MXLK08 Fan Coil Firmware Spec.md` | **Current** after refresh | SP gate, IR decode, P5/FW469, gap reads, 28420/28319, 46903 HSE note. |
+| Plain-English Guide | **Mostly current** for hardware | Left alone (no contradictory behavior text). |
+| `FCU Controller Test Plan.md` | **Current** after refresh | B01–B19 Passed; B20 deferred; B21/46903 HSE; caveats off FW408-only framing. |
+| `firmware/spare-control-logic/README.md` | **Current enough** | Header + bench expect version aligned to **469**; changelog body kept. |
+| `AGENT_CONTEXT.md` | **Current** after refresh | Status FW469; SP gate; IR; P4/P5; 46903 HSE; bring-up paths. |
 
-**Follow-ups (not all in this PR):** refresh Spec control-logic paragraph to SP gate; bump spare README version line; fix AGENT_CONTEXT status + **46903**; annotate Test Plan B20/B21.
+**Refresh pass (this PR):** Spec, Test Plan, AGENT_CONTEXT, spare README quick wins completed Dec 1, 2026.

@@ -2,7 +2,19 @@
 
 Nov 27, 2026 · @Nate  
 Updated Nov 28, 2026 — added Option C RPM / generator-Hz tables from the firmware math, firmware 408 caveats, and pin-level bench setup.  
-Updated Nov 29, 2026 — FW 416 matrix expect sync (useful-coil pots for B06–B09, B10 8 s Up/Down, fixed Heat follows SP, Result in column B with Pass/Fail row colors).
+Updated Nov 29, 2026 — FW 416 matrix expect sync (useful-coil pots for B06–B09, B10 8 s Up/Down, fixed Heat follows SP, Result in column B with Pass/Fail row colors).  
+Updated Dec 1, 2026 — campaign status through **FW469**: **B01–B19 Passed**; **B20** DHT deferred; **B21** / **46903** notes; caveats retargeted off FW408-only framing.
+
+## Campaign status (spare board)
+
+| Rows | Status |
+| --- | --- |
+| **B01–B19** | **Passed** on the matrix (through FW468/FW469; P5 coil display confirmed on FW469) |
+| **B20** | **Deferred** — room source = DHT22 with fallback not campaign-closed yet |
+| **B21** | Not Pass-marked. Expect text that **46903** is reset cause is **wrong for the spare image**: **46903** currently reports the **HSE/clock flag** (1 = HSE), not power-up/programmer codes. Re-score only after the register is retargeted or the Expected column is rewritten |
+| **B22+** / seasons / unit | Still open; see open caveats below |
+
+Live image: confirm **46901** (expect **469** after the P5 flash). Modbus temps default to tenths of °F unless **28420 = 0**.
 
 ## How to use the matrix
 
@@ -25,7 +37,7 @@ The [FCU Controller Test Matrix](FCU%20Controller%20Test%20Matrix.xlsx) has 75 t
 
 - **First power-up through the dim-bulb tester** (U01) before anything else.
 - **Log with ModbusScope** for the day-long tests: 46801 room, 46802 coil, 46805 valve, 46811 humidity, 46814 PID output, 46815 fan target.
-- **The PID step test** (U06) uses the bench override (28501–28503) to hold the valve open and step the fan. On firmware 408, **28503 is accepted but ignored** — see caveats below.
+- **The PID step test** (U06) uses the bench override (28501–28503) to hold the valve open and step the fan. **28503** (forced fan rpm) is still accepted but ignored on the spare image — see open caveats below.
 
 ## Seasons and water temperatures
 
@@ -50,40 +62,40 @@ The fan coil's behavior depends on the water the CX34 sends, so the seasons are 
 
 **To refine:** send your P48 and P49 values (or the curve from the Excel tool), and the winter and shoulder coil temperatures in the matrix can be set to your actual curve. The bench tests don't depend on it; the unit tests will simply see whatever the curve delivers.
 
-## Spec gaps — recommended decisions for testing
+## Spec gaps — scoring decisions (current image)
 
-Writing expected results turned up five places where the written spec was unclear. Each is marked "SPEC GAP" or "SPEC CONFLICT" in the matrix Notes column. Below is what firmware 408 already does, and a recommended call for scoring this campaign. Confirm or override before marking Fail.
+These were the old SPEC GAP / CONFLICT notes. Scoring calls below match the live spare image through FW469.
 
 1. **Cooling fan after the valve closes (S03).**  
-   **416:** Cool/Heat fan follows SP demand (same open/close hysteresis as the valve). When the setpoint is achieved, fan target is **0** — the old Cool “valve closed → min” path is gone. Coil usefulness / freeze / faults still apply when the fan would otherwise run.  
+   Cool/Heat/Auto climate fan follows **SP demand** (FW416+). When the setpoint is achieved, fan target is **0**.  
    **Expect for S03:** fan off while SP satisfied, even if the coil is still useful.
 
 2. **Valve with wrong-temperature water (SA04).**  
-   **408 today:** valve opens on climate demand; fan stays blocked (coil not useful).  
-   **Recommend for this campaign:** leave open-on-demand + fan blocked. A later change can open, wait, then close and latch if the coil is the wrong way. Do not Fail SA04 for opening the valve.
+   Valve opens on climate demand; fan stays blocked when the coil is not useful.  
+   **Recommend:** do not Fail SA04 for opening the valve.
 
 3. **Auto mode when satisfied (SA03).**  
-   **416:** between heat and cool setpoints the code picks heat or cool by midpoint, but with no SP demand the valve stays closed and the fan is off. Parameter 20 cycling is not implemented.  
-   **Expect:** valve closed and fan off. Do not expect “1 minute every 15” cycling unless that feature is added later.
+   Between heat and cool setpoints with no SP demand: valve closed and fan off. Parameter 20 cycling is not implemented.  
+   **Expect:** valve closed and fan off.
 
 4. **Fan fault recovery (B09).**  
-   **408+ today:** if the fan is still commanded on and the tach returns, E0 clears by itself and the fan loop restarts — no Power press required.  
-   **Expect:** auto-clear. Stop the generator (E0), start it again, expect 46808 → 0 without a restart. Matrix Notes match this (no longer a SPEC GAP).
+   E0 clears when tach returns while the fan is still commanded on (no Power press). **B09 Passed.**
 
 5. **Room temperature on two digits (SH05).**  
-   **408 today:** the panel shows whole °F, rounded (`(tenths + 5) / 10`). So 67.4 °F shows as 67. Tenths stay in Modbus 46801.  
-   **Recommend:** keep whole degrees on the panel. Pass SH05 if the display shows 67 while 46801 = 674.
+   Panel shows whole °F, rounded (`(tenths + 5) / 10`). Tenths stay in Modbus **46801**.
 
 ---
 
-## Firmware 408 caveats (spare board today)
+## Open caveats (still blocked or deferred)
 
-Do **not** flash for this procedure. Mark these rows **Blocked**, not Fail, until the code lands:
+Mark these **Blocked** or leave unset, not Fail, until the feature lands or the Expected text is rewritten:
 
 1. **28503 (forced fan rpm) is ignored.** Modbus accepts the write, but the fan target does not change. Affects **B22** and **U06** as written. Valve force via **28501** / **28502** still works. Freeze guard and sensor faults still win over override.
 2. **Gain scheduling (28415) is not in the control code yet.** Row **W14** has nowhere to act.
 3. **Heating comfort floor (parameter 07 / 28314)** is stored in settings, but the shared control logic does not enforce it yet. Row **W12** is likely blocked.
-4. **There is no Modbus register that forces a fake room temperature.** Use the room pot on TEMP1 pins 3–4 (or optionally 28328 = 1 for DHT22 as room when that sensor is healthy).
+4. **B20 (room source = DHT22 with fallback)** is **deferred** — leave unset until Nate runs it with a healthy DHT22 hookup.
+5. **B21 / 46903:** do not Pass against “reset cause” Expected values. On the spare image **46903** is the **HSE flag**. Power-up still leaves valve and fan off until control asks for them.
+6. **There is no Modbus register that forces a fake room temperature.** Use the room pot on TEMP1 pins 3–4 (or **28328 = 1** for DHT22 as room when that sensor is healthy and B20 is in play).
 
 ---
 
@@ -93,7 +105,7 @@ Leave a blank line between items when you take notes.
 
 1. Mains unplugged. Korad **12 V**, about **0.3 A** limit, on **EC6+**. Do not run Korad and ST-LINK **PROG1 +5 V** together.
 
-2. Modbus: slave address **15**, **9600 8N1**. Confirm input register **46901 = 408**.
+2. Modbus: slave address **15**, **9600 8N1**. Confirm input register **46901** (expect **469** on the current spare flash).
 
 3. Tach path: signal generator **3 V** square wave, through **470 Ω–1 kΩ**, into **IC4 pin 1**. Ground to the **CN2 blue-wire / tach-return** side. Start the generator before power-up. Useful range about 5 Hz–1 kHz.
 
