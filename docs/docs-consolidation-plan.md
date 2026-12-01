@@ -1,7 +1,8 @@
 # Documentation consolidation plan
 
 Inventory and recommendations for the FCU Firmware docs set.  
-This PR does **not** delete large IR capture trees. Prefer archive layout and indexes first; move only low-risk navigation fixes (such as adding `docs/README.md` and the `docs/bring-up/` folder).
+PR #51 added the user manual, docs index, and `docs/bring-up/` without touching IR trees.  
+The IR follow-up (this PR) adds `docs/ir/`, collapses the top-level upload-pack stubs into that index, and **archives** (git-moves) capture working trees that are byte-identical to an upload-pack tarball. Unique campaigns stay under `docs/ir/campaigns/`. Nothing was deleted.
 
 Audience split used below:
 
@@ -26,8 +27,7 @@ Audience split used below:
 | `Appliance Control Board (MXLK08-P10) — Plain-English Guide.md` | Hardware description, connectors, isolation, display pin map | Hardware |
 | `FCU Controller Test Plan.md` | How to run the matrix; seasons; firmware caveats | Verification |
 | `FCU Controller Test Matrix.xlsx` | Executable Pass/Fail rows (source of truth for campaign results) | Verification |
-| `IR-UPLOAD-PACK.md` | Pointer into `ir-upload-fw463/` | IR archaeology |
-| `IR-UPLOAD-PACK-FW464-BIT6.md` | Pointer into `ir-upload-fw464-bit6/` | IR archaeology |
+| `ir/README.md` | IR campaign index (packs + unique + archive) | IR archaeology |
 
 ### `docs/bring-up/` (developmental / early board work)
 
@@ -38,24 +38,25 @@ Audience split used below:
 
 Not OEM reference material. Do **not** put these under `reference/`.
 
-### `docs/ir-upload-*` (curated packs)
+### `docs/ir-upload-*` (curated packs — canonical)
 
 | Path | Role |
 | --- | --- |
 | `ir-upload-fw463/` | Curated report + CSV + `ir-captures-raw.tar.gz` for FW463 |
 | `ir-upload-fw464-bit6/` | Same pattern for FW464 bit6 C/F work |
 
-These are the preferred long-term home for “shareable IR evidence.”
+These remain the preferred long-term home for “shareable IR evidence.” Paths stayed at `docs/ir-upload-*` (not renamed under `docs/ir/upload-*`) to avoid breaking existing links and pack READMEs.
 
-### `docs/ir-captures/` (working trees)
+### `docs/ir/` (index + campaigns + archive)
 
 | Path | Role |
 | --- | --- |
-| `README.md` | Partial index (older FW460–462 reports) |
-| `ir-raw-*`, `ir-cf-*`, `ir-f-map-*`, `ir-cf-up-fw467`, … | Sequence notes, raw `.txt` dumps, diff/fit reports across FW builds |
-| `fw461-both-half-armed.md` | Decode fix note |
+| `ir/README.md` | Full campaign checklist; links to packs; marks pack coverage |
+| `ir/campaigns/ir-cf-up-fw467/` | Unique FW467 campaign (**not** in either pack tarball) |
+| `ir/archive/*` | Former `ir-captures/*` trees that matched a pack tarball byte-for-byte |
+| `ir-captures/README.md` | Redirect stub to `ir/README.md` |
 
-Many folders overlap the upload packs (same campaigns, less curated). Treat as **working scratch** until archived.
+Top-level stubs `IR-UPLOAD-PACK.md` and `IR-UPLOAD-PACK-FW464-BIT6.md` were removed; their content lives in `ir/README.md`.
 
 ### Repo root / `reference/` / firmware READMEs (closely related)
 
@@ -84,7 +85,7 @@ Many folders overlap the upload packs (same campaigns, less curated). Treat as *
 | Modbus registers | `reference/Chiltrix-Modbus-protocol.md`, Firmware Spec “Modbus register map”, spare-control-logic README, User Manual | Vendor file = original; Spec = replacement; README = deltas; User Manual = HA subset |
 | Faults P4 / P5 / E0 | Bring-up checklist (discovery), Spec, User Manual, matrix rows | Align wording; User Manual cites codes; checklist keeps bench history |
 | Test execution | Test Plan + Matrix + bring-up checklist | Plan = narrative; Matrix = rows; Checklist = hardware bring-up (different phase) |
-| IR remote behavior | spare-control-logic README (FW418–467 narrative), ir-captures trees, ir-upload packs, User Manual (short) | Heavy duplication of decode history; operators only need User Manual + Spec pointers |
+| IR remote behavior | spare-control-logic README (FW418–467 narrative), `docs/ir/` index + packs + archive, User Manual (short) | Packs are canonical; archive holds byte-identical working trees; operators only need User Manual + Spec pointers |
 | Thermistor data | `bring-up/Thermistor Table.xlsx`, Guide TEMP1 section, tools/therm.py (code) | Keep spreadsheet as data source under bring-up |
 | Debug console | spare-control-logic README (sole home after stlink doc delete) | Done for this PR |
 
@@ -116,12 +117,11 @@ Many folders overlap the upload packs (same campaigns, less curated). Treat as *
 
 ### IR capture trees vs upload packs
 
-9. **Prefer upload packs as canonical evidence.**
-   - `docs/ir-upload-fw463/` and `docs/ir-upload-fw464-bit6/` already hold report + CSV + tarball.
-   - Working folders under `docs/ir-captures/` should eventually move to something like `docs/archive/ir-captures/` **or** be replaced by tarballs inside upload packs, then removed in a dedicated cleanup PR.
-10. **Do not delete capture trees in this PR.** Several folders are not clearly duplicate of an upload pack (for example `ir-cf-up-fw467`, `ir-f-map-fw463`). Inventory each folder against a pack before any delete.
-11. **Collapse the two top-level `IR-UPLOAD-PACK*.md` stubs** into sections of `docs/ir-captures/README.md` or a single `docs/ir/README.md` once an `ir/` subtree exists.
-12. **Expand `docs/ir-captures/README.md`** to list every campaign folder and whether it is superseded by an upload pack (low-risk edit; good follow-up).
+9. **Prefer upload packs as canonical evidence.** **Done (IR consolidation PR).**
+   - `docs/ir-upload-fw463/` and `docs/ir-upload-fw464-bit6/` remain the shareable report + CSV + tarball homes.
+10. **Archive only after folder-by-folder audit.** **Done.** Every former `ir-captures` campaign except `ir-cf-up-fw467` was byte-identical to a pack tarball and was git-moved to `docs/ir/archive/`. `ir-f-map-fw463` **is** in the FW463 pack (contrary to the earlier guess). `ir-cf-up-fw467` stays under `docs/ir/campaigns/`. No deletes.
+11. **Collapse the two top-level `IR-UPLOAD-PACK*.md` stubs** into `docs/ir/README.md`. **Done.**
+12. **Expand the IR index** to list every campaign and pack coverage. **Done** in `docs/ir/README.md` (with a redirect at `docs/ir-captures/README.md`).
 
 ### Moves / renames (remaining)
 
@@ -158,10 +158,12 @@ docs/
     test-matrix.xlsx                 # from FCU Controller Test Matrix.xlsx
 
   ir/
-    README.md                        # campaign index + links to packs
-    upload-fw463/                    # from ir-upload-fw463/
-    upload-fw464-bit6/               # from ir-upload-fw464-bit6/
-    archive/                         # optional: former ir-captures/* after audit
+    README.md                        # campaign index + links to packs (done)
+    campaigns/                       # unique trees not in a pack (done: ir-cf-up-fw467)
+    archive/                         # former ir-captures/* after audit (done)
+  ir-upload-fw463/                   # canonical pack path kept (not renamed yet)
+  ir-upload-fw464-bit6/              # canonical pack path kept (not renamed yet)
+  ir-captures/README.md              # redirect stub (done)
 
 reference/                           # unchanged: OEM sources only
   Chiltrix-Modbus-protocol.md
@@ -177,10 +179,9 @@ Until further renames happen, physical names can stay as they are if `docs/READM
 
 ## 5. Suggested follow-up PR sequence
 
-1. **This PR:** User Manual + consolidation plan + docs index; delete stlink doc; add `docs/bring-up/` for checklist + thermistor table (no IR capture deletes).
-2. **IR index PR:** Expand `ir-captures/README.md`; mark which folders are covered by upload packs.
-3. **Archive PR:** Move superseded capture folders under `docs/ir/archive/` (or tarball + delete) only after a folder-by-folder checklist.
-4. **Rename / folder PR:** kebab-case + optional `verification/` / `ir/` directories with README link updates.
+1. **PR #51:** User Manual + consolidation plan + docs index; delete stlink doc; add `docs/bring-up/` for checklist + thermistor table (no IR capture deletes). **Done.**
+2. **IR consolidation PR (this PR):** `docs/ir/README.md` index; collapse `IR-UPLOAD-PACK*.md` stubs; archive byte-identical capture trees under `docs/ir/archive/`; keep `ir-cf-up-fw467` under `docs/ir/campaigns/`. **Done.**
+3. **Optional later:** Rename `ir-upload-*` under `docs/ir/upload-*` if link churn is worth it; kebab-case spaced filenames; optional `verification/` folder.
 
 ---
 
@@ -188,12 +189,15 @@ Until further renames happen, physical names can stay as they are if `docs/READM
 
 | Question | Decision | Status |
 | --- | --- | --- |
-| Delete raw `ir-captures` now? | No; recommend first | Open until audit |
+| Delete raw `ir-captures` now? | **No deletes.** Archive byte-identical trees under `docs/ir/archive/`; keep unique campaigns | **Done (IR consolidation PR)** |
 | Where should HA live long-term? | User Manual + short HA snippet in Spec appendix if needed | User Manual started |
 | Rename spaced filenames? | Yes, in a dedicated PR with link sweep | Not in this PR |
 | Keep AGENT_CONTEXT at root? | Yes | Agreed for now |
 | Delete `docs/stlink-debug-console.md`? | **Yes.** Console steps already in spare-control-logic README; no merge needed | **Done (Nate, PR #51)** |
 | Where do thermistor table + board checklist live? | **`docs/bring-up/`** (developmental), not `reference/` | **Done (Nate, PR #51)** |
+| Collapse `IR-UPLOAD-PACK*.md` stubs? | **Yes** into `docs/ir/README.md` | **Done (IR consolidation PR)** |
+| Move packs under `docs/ir/upload-*`? | Not yet; keep `docs/ir-upload-*` paths to avoid link churn | Deferred |
+| Is `ir-f-map-fw463` unique? | **No** — fully present in FW463 pack tarball | Archived |
 
 ---
 
