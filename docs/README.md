@@ -16,18 +16,24 @@ Start here if you are choosing which document to open.
 | --- | --- |
 | [MXLK08 Fan Coil Firmware Spec.md](MXLK08%20Fan%20Coil%20Firmware%20Spec.md) | Replacement firmware requirements, control logic, full Modbus map |
 | [Appliance Control Board (MXLK08-P10) — Plain-English Guide.md](Appliance%20Control%20Board%20(MXLK08-P10)%20—%20Plain-English%20Guide.md) | Board tour, connectors, isolation, display pin map |
-| [../firmware/spare-control-logic/README.md](../firmware/spare-control-logic/README.md) | Living notes for the main spare-board image |
+| [../firmware/spare-control-logic/README.md](../firmware/spare-control-logic/README.md) | Living notes for the main spare-board image (includes ST-LINK / soft-UART console) |
 | [../AGENT_CONTEXT.md](../AGENT_CONTEXT.md) | Maintainer / coding-agent handoff (not an operator manual) |
 
-## Verification and bench
+## Verification
 
 | Document | What it is |
 | --- | --- |
 | [FCU Controller Test Plan.md](FCU%20Controller%20Test%20Plan.md) | How to run the campaign; seasons; caveats |
 | [FCU Controller Test Matrix.xlsx](FCU%20Controller%20Test%20Matrix.xlsx) | Pass / Fail rows (campaign source of truth) |
-| [MXLK08-P10 Board Test Checklist.md](MXLK08-P10%20Board%20Test%20Checklist.md) | Unpowered inspection and early powered checks |
-| [stlink-debug-console.md](stlink-debug-console.md) | Soft-UART / ST-LINK console notes |
-| [Thermistor Table.xlsx](Thermistor%20Table.xlsx) | NTC resistance chart data |
+
+## Bring-up (developmental)
+
+Early board inspection, first-power notes, and calibration source data. Not the day-to-day operator manual.
+
+| Document | What it is |
+| --- | --- |
+| [bring-up/MXLK08-P10 Board Test Checklist.md](bring-up/MXLK08-P10%20Board%20Test%20Checklist.md) | Unpowered inspection and early powered checks |
+| [bring-up/Thermistor Table.xlsx](bring-up/Thermistor%20Table.xlsx) | NTC resistance chart data |
 
 ## IR capture evidence (developers)
 

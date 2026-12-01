@@ -65,6 +65,8 @@ When Power is off, the digits and panel LEDs stay blank. Settings menu screens s
 | Automatic | High / Medium / Low LEDs chase in turn |
 | Ultra-low | No dedicated LED (used by auto / dehumidify logic) |
 
+**Climate fan setpoint gate:** in Cool, Heat, and Auto (when those modes are actively heating or cooling), the fan runs only while there is setpoint demand. When the room has reached the active setpoint (close side of the valve hysteresis), the fan target goes to **0**, including fixed Low/Med/High. Fan-only mode is unchanged. Dehumidify uses humidity and dew-point gates instead.
+
 ### Display units (°C / °F)
 
 Parameter **12** (Modbus holding **28319**) selects what the **panel** shows: `0` = °C, `1` = °F (default).  
@@ -83,7 +85,7 @@ Modbus temperature encoding is separate (holding **28420**). See [Modbus](#4-mod
 7. Press **Power** while a value is shown to exit without saving that edit (per original CXI behavior).
 8. After about **20 s** with no presses, the menu times out and returns to the main screen.
 
-Values live in EEPROM and survive power loss.
+Values live in EEPROM and survive power loss. Bench checks (matrix B14–B16) confirmed: M-save updates the matching Modbus register; Power while a value is shown discards that edit; a changed heat setpoint still reads correctly after a power cycle; writing **28321** changes the slave address after the reply (default **15**).
 
 ### Parameters that matter most for operators
 
@@ -168,9 +170,9 @@ Many tuning registers (**28401** and up) exist for PID, fan rpm limits, valve ti
 
 ### Gap reads return 0
 
-If you read a **block** of holdings in the mapped window (**28301–28514**) and some addresses in the middle are unused stubs, those gap addresses return **0** rather than a Modbus exception. Addresses outside the supported windows return illegal-address (exception **02**).
+If you read a **block** that includes unused stub addresses inside the firmware’s contiguous map (for example holding **28304**, or an unused input such as **46830**), those gaps return **0** rather than Modbus exception **02**. That matches matrix B17. Truly out-of-range addresses still raise exception **02**.
 
-Dropped original features (timers, floor heating, remote dry-contact status, and similar) also read as **0** (or a fixed safe value). Do not treat every zero as “feature disabled after a write.”
+Dropped original features (timers, floor heating, remote dry-contact status, and similar) also read as **0** (or a fixed safe value). Writes to dropped holdings are often accepted and ignored (readback stays 0). Do not treat every zero as “feature disabled after a write.”
 
 ### Home Assistant tips
 
@@ -202,14 +204,15 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 | 46810 | Coil sensor |
 | 46813 | External DHT22 |
 
-### Safe behavior (replacement firmware)
+### Safe behavior (replacement firmware, through FW469)
 
-- After reset or watchdog, outputs start **off** (valve closed, fan off).
+- After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
-- **E0:** fan command is forced off. On current images, E0 can clear when tach returns without requiring a reboot (confirm on your version).
+- **E0:** fan command is forced off. On current images, E0 can clear when tach returns without requiring a reboot.
 - **Freeze guard (cooling / dehumidify):** close the valve if the coil drops below about **36 °F**; allow reopen above about **41 °F**.
-- **Coil sensor fault in cooling:** valve closes (safety). Exact panel + Modbus combinations: verify against the live firmware if you need a compliance checklist.
-- **DHT22 fail during dehumidify:** mode switches to cool and **46813** latches until readings recover.
+- **Room sensor fault (P4):** **46809 = 1**, temperature reads **32767**, valve closes, fan stops (no control without a room reading). Open or short behave the same.
+- **Coil sensor fault (P5, FW469 display):** **46810 = 1**, coil temperature reads **32767**, valve closes in cooling (no freeze protection without a coil reading), fan stops.
+- **DHT22 fail during dehumidify:** mode switches to cool and **46813** sets. Matrix row **B20** (room source = DHT22 with fallback) is still deferred / not Pass-marked; treat DHT room-source behavior as present in code but not yet campaign-closed.
 
 **TEMP1 pin reminder:** pins **1–2** = coil (CT); pins **3–4** = room (AT). Removing the room sense line produces **P4**.
 
@@ -219,11 +222,11 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 The display IR receiver feeds **PE0 / package pin 36** on the STM8. The supported remote path is a **Gree-like** state frame used by the bench remote, not a deep protocol archaeology guide.
 
-What operators need to know:
+What operators need to know (stateless apply from FW467 onward):
 
 1. Point the remote at the display. Power, Mode, Fan, and temperature Up/Down change the same live settings as the panel and Modbus.
-2. Absolute Fahrenheit setpoint comes from Gree byte **b4** when the firmware accepts a valid frame: roughly `°F = (b4 & 0x3F) + 60`, checked against the °C nibble in the frame.
-3. Display **°C / °F** follows a sticky units bit in that frame (**bit6** on the relevant byte in current firmware): bit set means panel °C, clear means °F. Setpoint is not rewritten just to flip units.
+2. On each valid Gree frame, the absolute Fahrenheit setpoint is `°F = (b4 & 0x3F) + 60` (byte **b4** bit7 must be set). The frame is rejected unless the **b1** °C nibble matches `trunc((°F − 32) × 5 / 9)`.
+3. Panel **°C / °F** follows **b4 bit6** on that same frame: bit6 **1** → panel °C, bit6 **0** → panel °F (`units_f = !bit6`). Units stick with the bit; flipping units does not rewrite the setpoint by itself.
 4. Holding **28322** = 1 ignores IR apply. Panel buttons still work.
 5. Clock, sleep, swing, and similar remote-only cosmetics are ignored so they do not disturb setpoints.
 
@@ -240,7 +243,10 @@ What operators need to know:
 | [reference/Chiltrix-Modbus-protocol.md](../reference/Chiltrix-Modbus-protocol.md) | Original vendor Modbus table |
 | [firmware/spare-control-logic/README.md](../firmware/spare-control-logic/README.md) | Live firmware revision notes, DHT22 hookup, IR diag |
 | [FCU Controller Test Plan](FCU%20Controller%20Test%20Plan.md) + Test Matrix | Bench and in-unit verification |
+| [bring-up/MXLK08-P10 Board Test Checklist.md](bring-up/MXLK08-P10%20Board%20Test%20Checklist.md) | Early board inspection and first-power notes |
 | [docs/README.md](README.md) | Index of surviving top-level docs |
 | [docs-consolidation-plan.md](docs-consolidation-plan.md) | How the documentation set should shrink over time |
 
 OEM install detail (water temps, CX34 pairing): `reference/Chiltrix-CXI-manual.pdf`.
+
+Developmental data (thermistor chart): `docs/bring-up/Thermistor Table.xlsx`.

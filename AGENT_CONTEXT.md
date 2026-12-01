@@ -212,7 +212,7 @@ The pin numbers are the physical package pins. Nate's original count started at 
 
 ### Thermistors
 
-- **Sensor:** 5 kΩ at 25 °C NTC. Beta is about 3407 (0–25 °C) and about 3470 (25–50 °C). The manual's resistance chart from −30 to 100 °C is in `docs\Thermistor Table.xlsx`; `tools\therm.py` builds the table.
+- **Sensor:** 5 kΩ at 25 °C NTC. Beta is about 3407 (0–25 °C) and about 3470 (25–50 °C). The manual's resistance chart from −30 to 100 °C is in `docs/bring-up/Thermistor Table.xlsx`; `tools/therm.py` builds the table.
 - **Room input:** 5.1 kΩ pull-up to VDDA (5 V), then a series resistor and a small filter capacitor into the ADC.
 - **Coil input:** 4.7 kΩ pull-up.
 - **One ADC step is about 0.17 °F near room temperature.** Average 16 or more readings to reach the 0.1° goal.
@@ -636,8 +636,8 @@ Plain English for Nate:
 ## 10. Files in this folder
 
 - `AGENT_CONTEXT.md`: this file.
-- `docs\Thermistor Table.xlsx`: the manual's resistance chart, with the voltage and ADC columns.
-- `tools\therm.py`: the script that builds the thermistor table.
+- `docs/bring-up/Thermistor Table.xlsx`: the manual's resistance chart, with the voltage and ADC columns.
+- `tools/therm.py`: the script that builds the thermistor table.
 - `tools\control-harness\`: PC host tests for `firmware/control` (run before flashing climate logic).
 - `firmware\control\`: hardware-independent valve / PI fan decision code (STM8 + PC).
 - `reference\Chiltrix-CXI-manual.pdf`: the unit manual. Parameters are on pp. 29–31, troubleshooting on p. 37, and the resistance chart on p. 38.
