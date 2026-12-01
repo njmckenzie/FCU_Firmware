@@ -1,6 +1,7 @@
 # MXLK08 Fan Coil Firmware Spec
 
-Nov 23, 2026 · @Nate
+Nov 23, 2026 · @Nate  
+Updated Dec 1, 2026 — align control / IR / Modbus / faults with spare image through **FW469** (see `firmware/spare-control-logic`).
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -110,8 +111,8 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 - **Auto mode:** parameters 05 and 06 are removed. Auto mode uses the cooling and heating setpoints (03 and 04), i.e. whatever was last set in Cool and Heat modes.
 - **Dehumidify mode:** kept, as cooling with the fan at ultra-low speed (the original fixed it at Low). Available from the panel, the remote and Modbus (mode 2).
 - **Dehumidify valve control:** driven by humidity, from an external temperature and humidity sensor that plugs into the board.
-- **Fan when the valve closes:** stops in dehumidify (so a wet coil doesn't put moisture back into the room); keeps running in cooling.
-- **Control logic:** to be revisited. The original switches the valve on and off around the setpoint; the new firmware should use something like a PID controller.
+- **Climate fan setpoint gate (FW416+):** in Cool, Heat, and Auto (effective heat/cool), the fan runs only while there is setpoint demand (same open/close hysteresis as the valve). When the room has achieved the setpoint, fan target is **0**, including fixed Low/Med/High. The old Cool “valve closed → keep running at minimum” path is removed. Fan-only is unchanged. Dehumidify still stops the fan when the valve is closed or humidity/dew gates fail.
+- **Control logic:** PID-style continuous fan with an on/off valve (Option C), as implemented in `firmware/control`.
 - **Freeze protection (decided):** in cooling and dehumidify, close the valve if the coil drops below 36 °F and reopen it above about 41 °F.
 - **External temperature and humidity sensor:** DHT22 (AM2302) on CN6. Data on CN6 pin 2 (through a 2.4k series resistor to STM8 pin 21, PB0; a 10k pull-up to +5 V sits on the connector side, via the IC3 pin 1 node; no filter capacitor), ground on CN6 pin 1, +5 V from the PROG1 header. Readings: humidity and temperature in tenths, at most one reading every 2 s. The firmware times the sensor's pulses with a port-B pin-change interrupt and a free-running timer, so Modbus traffic isn't disturbed.
 - **Room temperature source (new parameter 21):** 0 = built-in room thermistor, 1 = external DHT22. If the DHT22 is selected but stops giving valid readings, control falls back to the thermistor and flags a sensor fault.
@@ -141,7 +142,7 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 - **Auto fan = PID mode:** the PID runs about every 10 s on the 0.1-degree room reading; its 0–100 % output maps linearly to fan rpm between the minimum and maximum. The integral term has anti-windup and is held while the valve is closed.
 - **Fixed speeds:** the Fan button still steps through ultra-low, low, medium, high and auto. Over Modbus, any custom rpm can be set. A fixed speed uses the simple on/off valve rule.
 - **Fan start (coil usefulness):** replaced by a coil-usefulness rule for heating and cooling. The fan may run only when the coil is useful: in heating, coil − room ≥ the on difference (starting point 10 °F); in cooling, room − coil ≥ the on difference. It stops when the difference falls to the off difference (starting point 5 °F), with a minimum run time (starting point 2 min) so it doesn't flicker on and off as the slow valve opens or as the running fan cools the coil. It starts at minimum speed. The PID's integral is held while the fan is blocked.
-- **When the valve closes:** in cooling the fan keeps running at minimum; in dehumidify it stops; in heating it stops once the coil is no longer useful.
+- **Setpoint gate (climate modes):** when Cool/Heat/Auto SP demand is satisfied, fan target is **0** (not “Cool keeps min rpm with valve closed”). Dehumidify: fan stops unless valve open, RH above target, and dew gate OK. Heating also still respects coil usefulness (fan stops once the coil is no longer useful).
 - **Maximum speed:** the original lists a "top" speed (46803 = 5) above high. Whether the motor can safely go above 1600 rpm is still to be tested.
 - **Weather-compensated supply water:** the heat pump lowers the water temperature in mild weather, so each % of fan delivers less heat. Optional gain scheduling: while the valve is open, scale Kp by (reference ΔT) ÷ (coil temperature − room temperature), clamped to 0.5×–2×. The coil sensor stands in for supply water temperature, so no outdoor sensor is needed.
 - **Parameter 07 vs. low water temperature:** with the coil-usefulness rule, parameter 07 becomes an optional absolute comfort floor for heating (0 = off). If used, it must sit below the lowest supply temperature on the heat pump's curve, or the fan never starts in mild weather.
@@ -224,8 +225,9 @@ One program on the STM8S105S6 (32 KB flash, 2 KB RAM), written in C and built wi
 | Spare relays and outputs | PA4 (9), PA6 (11), CN7 outputs | Held off |
 | Modbus | PD5 TX (42), PD6 RX (43), PD4 driver enable (41) | UART2, 9600 8N1, interrupt-driven. A message ends after 3.5 characters of silence (about 4 ms). Bytes heard while transmitting (own echo) are ignored. CRC checked; functions 03, 04, 06, 16 |
 | Settings | PB6 SDA (15), PB5 SCL (16) | EEPROM at address 0x50 over bit-banged I2C. All settings in one block with a version number and checksum; written only when something changed; factory defaults if the checksum fails |
-| IR remote | PE0 (36) | Pin interrupt plus timer to decode pulses. The remote's protocol still needs a capture |
-| Control | — | Modes, setpoints, PID, valve rule, coil-usefulness rule, dehumidify, freeze guard, as in Control logic |
+| IR remote | PE0 (36) | Gree-like state decode (FW467+): absolute °F from **b4** (`(b4 & 0x3F) + 60`, bit7 set), sticky panel units from **b4 bit6** (1 = °C), reject unless **b1** °C nibble matches `trunc((°F−32)×5/9)`. NEC learn map still available for Power/Mode/Fan/Up/Down |
+| Control | — | Modes, setpoints, PID, valve rule, coil-usefulness, climate SP gate, dehumidify, freeze guard, as in Control logic |
+| Fault display | — | **P4** room sensor, **P5** coil sensor (FW469 shows P5 on the digits), **E0** fan tach. Room fault closes valve and stops fan; coil fault closes valve in cool/dehum and stops fan |
 
 ### Measurement resolution
 
@@ -268,7 +270,7 @@ Four tools, each for a different stage:
 | --- | --- | --- |
 | 46901 | Firmware version | e.g. 102 = 1.02 |
 | 46902 | Time since start | minutes (wraps at 65535) |
-| 46903 | Last reset cause | 0 power-up, 1 watchdog, 2 programmer, 3 other |
+| 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |
 | 46905 | Room thermistor raw reading (averaged) | ADC counts × 16 |
 | 46906 | Coil thermistor raw reading (averaged) | ADC counts × 16 |
@@ -308,10 +310,9 @@ The control code is kept separate from the hardware code, so the same C files al
 
 ### Bench items still needed
 
-- **Segment map:** which '164 output (Q0–Q7) drives which segment and LED (continuity). Needed for step 1.
-- **Fan PWM frequency and duty:** scope on PD2 (STM8 pin 39) at Low, Medium and High, so the new PWM matches the original.
-- **IR remote protocol:** scope on the IR receiver output (CN8 pin 1) while pressing buttons. Needed for step 8.
-- **Below-freezing Modbus reading** of the coil temperature.
+- **Fan PWM frequency and duty:** scope on PD2 (STM8 pin 39) at Low, Medium and High, so the new PWM matches the original (still useful for motor matching).
+- **Below-freezing Modbus reading** of the coil temperature (sign encoding).
+- **IR:** Gree absolute °F / bit6 units path is landed (FW467+). Optional remote-only features (F.Cool, timers, sleep) remain undecided.
 
 ## Modbus register map
 
@@ -373,11 +374,14 @@ Source: Chiltrix "CXI-35005-310586 Modbus protocol", version 1.0. The new firmwa
 
 ### Firmware behavior
 
-- **Bad requests:** an unknown address returns exception 02; an out-of-range value (including a setpoint outside the 01/02 limits) returns exception 03 and changes nothing.
+- **Bad requests:** a truly out-of-map address returns exception 02; an out-of-range value (including a setpoint outside the 01/02 limits) returns exception 03 and changes nothing.
+- **Gap / stub reads return 0:** unused addresses inside the contiguous holding window (**28301–28514**) and unused inputs in the published input span (for example **28304**, **46830**) read as **0** rather than exception 02, so block polls stay simple (matrix B17). Dropped features likewise read 0 (or a fixed safe value); writes are often accepted and ignored.
+- **28319 vs 28420:** **28319** (param 12) changes the **panel** °C/°F only. **28420** sets Modbus wire temperature units (`1` = tenths °F default, `0` = tenths °C). Confirmed on FW468 (matrix B12/B13).
 - **Panel and Modbus share the same settings:** whichever changed a value last wins, and the display updates right away.
 - **EEPROM wear:** a value is saved only when it actually changes, so frequent writes from home automation don't wear out the EEPROM.
 - **Own echo:** the RS-485 receiver is always on, so the firmware ignores bytes it hears while it is transmitting.
 - **End of a message:** 3.5 characters of silence, about 4 ms at 9600 baud.
+- **Sensor faults:** room open/short → **P4**, **46809 = 1**, temps **32767**, valve closed, fan off. Coil open/short → **P5** on the digits (FW469), **46810 = 1**, valve closed in cooling, fan off.
 
 ### Manual issues to check with a capture
 
