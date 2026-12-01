@@ -37,14 +37,7 @@ Early board inspection, first-power notes, and calibration source data. Not the 
 
 ## IR capture evidence (developers)
 
-| Document | What it is |
-| --- | --- |
-| [ir/README.md](ir/README.md) | IR index: upload packs, unique campaigns, archive checklist |
-| [ir-upload-fw463/](ir-upload-fw463/) | Canonical FW463 pack (report + CSV + tarball) |
-| [ir-upload-fw464-bit6/](ir-upload-fw464-bit6/) | Canonical FW464 C/F bit6 pack (report + CSV + tarball) |
-| [ir/campaigns/ir-cf-up-fw467/](ir/campaigns/ir-cf-up-fw467/) | Unique FW467 C/F+Up campaign (not in a pack) |
-| [ir/archive/](ir/archive/) | Superseded working trees (byte-identical to pack tarballs) |
-| [ir-captures/README.md](ir-captures/README.md) | Redirect stub to `ir/README.md` |
+One folder: [`ir/`](ir/). Start at [`ir/README.md`](ir/README.md) for upload packs, the unique FW467 campaign, and the archive checklist.
 
 ## Documentation hygiene
 
