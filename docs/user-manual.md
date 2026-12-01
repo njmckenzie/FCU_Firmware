@@ -1,47 +1,50 @@
 # Chiltrix / MXLK08-P10 FCU Controller: User Manual
 
-Draft for installers, building operators, and Home Assistant integrators.  
-Firmware target: spare-board replacement image under `firmware/spare-control-logic` (see register **46901** for the live version number).
+This guide is for installers, building operators, and Home Assistant integrators.
 
-This is an operator guide. For full design detail, pin maps, and bench procedures, use the documents listed under [Further reading](#further-reading).
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. Read register **46901** on the live unit for the current version number.
+
+This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#further-reading).
 
 ---
 
 ## 1. What this controller does
 
-The board is a **hydronic fan coil unit (FCU) controller**. There is no compressor on this board. A separate heat pump supplies hot or chilled water.
+The board is a hydronic fan coil unit (FCU) controller. There is no compressor on this board. A separate heat pump supplies hot or chilled water.
 
 In normal operation the controller:
 
-1. Reads **room** and **coil** temperatures from thermistors on connector **TEMP1**.
-2. Optionally reads **humidity** (and a second temperature) from a DHT22 on connector **CN6**.
-3. Compares room temperature to the active setpoint (from the front panel, IR remote, or Modbus).
+1. Reads room and coil temperatures from thermistors on connector **TEMP1**.
+2. Optionally reads humidity (and a second temperature) from a DHT22 on connector **CN6**.
+3. Compares the room temperature to the active setpoint from the front panel, the IR remote, or Modbus.
 4. Opens or closes the water valve through relay **RLY1** (OUT1 powers an external 24 V valve transformer).
 5. Sets the brushless DC fan speed through connector **CN2**.
 6. Updates the front-panel display (board **MXLK04-D10** on cable **CN1** / display **CN8**).
-7. Answers **Modbus RTU** on the RS-485 terminal block (**GND / 485A / 485B / +12V**).
+7. Answers Modbus RTU on the RS-485 terminal block (**GND / 485A / 485B / +12V**).
 
-**Board IDs (hardware):** PCB MXLK08-P10; common labels include 95005-310701 / 35005-310586.
+**Board IDs (hardware):** PCB MXLK08-P10. Common labels include 95005-310701 / 35005-310586.
 
-**Unknown / not covered here:** full mains wiring diagrams, heat-pump outdoor reset curves, and brand-specific install manuals. Use the Chiltrix CXI install manual for plumbing and water temperatures.
+**Not covered here:** full mains wiring diagrams, heat-pump outdoor reset curves, and brand-specific install manuals. Use the Chiltrix CXI install manual for plumbing and water temperatures.
 
 ---
 
 ## 2. Display and front panel
 
-The display board has a **2-digit** readout, mode and fan LEDs, five buttons, a buzzer, and an IR receiver (**REC1**).
+The display board has a 2-digit readout, mode and fan LEDs, five buttons, a buzzer, and an IR receiver (**REC1**).
 
 ### Buttons (main screen)
 
-| Button | Silkscreen / role | Main-screen action |
+| Button | Silkscreen / role | What it does on the main screen |
 | --- | --- | --- |
-| Power | SW5 | Start or stop the unit. Also saves and exits the settings menu. |
+| Power | SW5 | Starts or stops the unit. Also saves and exits the settings menu. |
 | M | SW3 | Steps through modes. Hold about **10 s** to enter settings. |
-| Fan | SW4 | Steps fan speeds (when the mode allows). |
-| Up | SW1 | First press shows the setpoint; further presses raise it. |
-| Down | SW2 | First press shows the setpoint; further presses lower it. |
+| Fan | SW4 | Steps through fan speeds when the mode allows it. |
+| Up | SW1 | First press shows the setpoint. Further presses raise it. |
+| Down | SW2 | First press shows the setpoint. Further presses lower it. |
 
-Setpoint edit applies in **Cool** and **Heat** only. It is ignored in Auto, Fan-only, and Dehumidify, and while Power is off. After idle (about **8 s** on the panel), the digits return to room temperature.
+You can edit the setpoint in **Cool** and **Heat** only. The panel ignores setpoint edits in Auto, Fan-only, and Dehumidify, and while Power is off.
+
+After about **8 s** with no presses, the digits return to room temperature.
 
 When Power is off, the digits and panel LEDs stay blank. Settings menu screens still light if you enter them.
 
@@ -49,13 +52,15 @@ When Power is off, the digits and panel LEDs stay blank. Settings menu screens s
 
 | Mode | Panel cues | Notes |
 | --- | --- | --- |
-| Cooling | Cool LED steady | Setpoint adjustable |
-| Heating | Heat LED steady | Setpoint adjustable |
-| Automatic | Cool and Heat LEDs flash in turn | Uses cool/heat setpoints; panel setpoint edit disabled |
-| Ventilating (fan only) | Cool and Heat LEDs off | No auto fan; setpoint not adjustable |
-| Dehumidifying | Cool LED on ~2 s, off ~1 s | Needs a healthy DHT22; fan gated by humidity and dew point |
+| Cooling | Cool LED steady | Setpoint is adjustable |
+| Heating | Heat LED steady | Setpoint is adjustable |
+| Automatic | Cool and Heat LEDs flash in turn | Uses the Cool and Heat setpoints. Panel setpoint edit is disabled |
+| Ventilating (fan only) | Cool and Heat LEDs off | No climate valve. Setpoint is not adjustable |
+| Dehumidifying | Cool LED on ~2 s, off ~1 s | Needs a healthy DHT22. Fan follows humidity and dew-point rules |
 
-### Fan speeds
+**Automatic mode** picks Cool or Heat from the Cool setpoint (parameter **03**) and the Heat setpoint (parameter **04**). Separate Auto-mode targets (old parameters **05** / **06**) are unused.
+
+### Fan speed labels on the panel
 
 | Setting | Indicator |
 | --- | --- |
@@ -63,53 +68,136 @@ When Power is off, the digits and panel LEDs stay blank. Settings menu screens s
 | Medium | Medium LED steady |
 | Low | Low LED steady |
 | Automatic | High / Medium / Low LEDs chase in turn |
-| Ultra-low | No dedicated LED (used by auto / dehumidify logic) |
-
-**Climate fan setpoint gate:** in Cool, Heat, and Auto (when those modes are actively heating or cooling), the fan runs only while there is setpoint demand. When the room has reached the active setpoint (close side of the valve hysteresis), the fan target goes to **0**, including fixed Low/Med/High. Fan-only mode is unchanged. Dehumidify uses humidity and dew-point gates instead.
+| Ultra-low | No dedicated LED (used inside Auto fan and dehumidify) |
 
 ### Display units (°C / °F)
 
-Parameter **12** (Modbus holding **28319**) selects what the **panel** shows: `0` = °C, `1` = °F (default).  
-Modbus temperature encoding is separate (holding **28420**). See [Modbus](#4-modbus-overview-for-home-assistant).
+Parameter **12** (Modbus holding **28319**) selects what the **panel** shows: `0` = °C, `1` = °F (default).
+
+Modbus temperature encoding is separate (holding **28420**). See [Modbus](#5-modbus-overview-for-home-assistant).
 
 ---
 
-## 3. Settings menu (operators)
+## 3. How fan speed is selected in Auto mode
+
+Two different “Auto” choices matter. Do not mix them up:
+
+1. **Automatic mode** (the M-button climate mode) chooses whether the unit behaves as Cool or Heat from the room temperature and the Cool / Heat setpoints.
+2. **Automatic fan** (the Fan-button speed setting) chooses how hard the fan runs while Cool or Heat is active.
+
+This section is about **Automatic fan**.
+
+### What Automatic fan does
+
+When the fan setting is **Automatic**, the controller runs a PI (proportional–integral) loop on the room temperature about every **10 seconds**.
+
+The loop’s output is a demand from **0 % to 100 %**. That demand maps in a straight line to fan speed between the configured minimum and maximum rpm (defaults **500** and **1600**).
+
+So:
+
+- A larger temperature error (room farther from the active setpoint) raises fan speed.
+- As the room approaches the setpoint, fan speed falls toward the minimum.
+- The integral term fills in small leftover error. The firmware holds the integral while the valve is closed or the fan is blocked, so it does not wind up uselessly.
+
+Heating and cooling use opposite error signs, so the same loop works in both directions.
+
+You will see the High / Medium / Low LEDs chase while Automatic fan is selected. That chase means “Auto,” not a literal stepped speed.
+
+### Fixed speeds vs Automatic fan
+
+| Fan setting | What the controller does |
+| --- | --- |
+| Ultra-low / Low / Medium / High | Runs that fixed rpm while climate demand allows it |
+| Automatic | Continuously adjusts rpm from the PI loop between min and max |
+| Custom (Modbus **28303 = 7**) | Runs the rpm in holding **28407** while climate demand allows it |
+
+Fixed speeds still obey the climate **setpoint gate** described next. Automatic fan does too.
+
+### When the fan stops (climate setpoint gate)
+
+In **Cool**, **Heat**, and **Automatic mode** (while it is effectively cooling or heating), the fan runs only while the room still needs climate action.
+
+When the room has achieved the active setpoint (the close side of the same open/close band the valve uses), the fan target goes to **0**. That stop applies to:
+
+- Automatic fan
+- Fixed Low / Medium / High / Ultra-low
+- Custom rpm
+
+There is no longer a Cool path that keeps the fan at minimum after the valve closes just because the room is satisfied.
+
+**Exceptions:**
+
+- **Fan-only (ventilating):** the fan keeps running at the selected fixed speed. The climate setpoint gate does not apply.
+- **Dehumidify:** the fan does **not** follow the Cool/Heat setpoint gate. It uses humidity and dew-point rules instead (see below).
+
+### Other reasons the fan may stay off
+
+Even when setpoint demand exists, the fan can stay off (or briefly hold at minimum) for safety and comfort:
+
+- The coil is not useful yet (for example, heating with a cold coil, so the unit does not blow cold air).
+- Freeze protection has closed the valve in Cool or Dehumidify.
+- A room or coil sensor fault is active.
+- Fan tach fault **E0** forces the fan command off.
+
+### Dehumidify fan behavior (the exception)
+
+In Dehumidify the fan does not track Cool/Heat setpoint demand.
+
+It runs at **minimum** speed only while all of these are true:
+
+- The valve is open for drying.
+- Room humidity is above the humidity target.
+- The coil is cold enough relative to the room dew point.
+
+Otherwise the fan stops, so a wet coil does not put moisture back into the room.
+
+Dehumidify is available only while the DHT22 is healthy. If that sensor fails during dehumidify, the unit switches to Cool and raises the DHT fault flag.
+
+---
+
+## 4. Settings menu (operators)
 
 1. Hold **M** for about **10 seconds**. The display shows parameter **01** (some original units with serial prefix `242` ask for password `66` first; confirm on your unit if you see that).
-2. Use **Up** / **Down** to choose parameter **01–20** (and newer numbers if present).
+2. Use **Up** / **Down** to choose a parameter number.
 3. Press **M** to view the value.
 4. Use **Up** / **Down** to change it.
 5. Press **M** to save that value and return to the parameter number.
 6. Press **Power** on a parameter number to exit and keep saved changes.
-7. Press **Power** while a value is shown to exit without saving that edit (per original CXI behavior).
+7. Press **Power** while a value is shown to exit without saving that edit (original CXI behavior).
 8. After about **20 s** with no presses, the menu times out and returns to the main screen.
 
-Values live in EEPROM and survive power loss. Bench checks (matrix B14–B16) confirmed: M-save updates the matching Modbus register; Power while a value is shown discards that edit; a changed heat setpoint still reads correctly after a power cycle; writing **28321** changes the slave address after the reply (default **15**).
+Values live in EEPROM and survive power loss.
+
+Bench checks (matrix B14–B16) confirmed:
+
+- An M-save updates the matching Modbus register.
+- Power while a value is shown discards that edit.
+- A changed heat setpoint still reads correctly after a power cycle.
+- Writing **28321** changes the slave address after the reply (default **15**).
 
 ### Parameters that matter most for operators
 
 | No. | Name | Typical use |
 | --- | --- | --- |
 | 01 / 02 | Setpoint upper / lower limit | Clamp what users can request |
-| 03 / 04 | Cooling / heating target | Normal Cool and Heat setpoints |
-| 07 | Heating fan-start coil temp | Comfort floor so heating does not blow cold air (see firmware notes if coil-usefulness replaced this) |
-| 08 | Cooling hot-coil fan stop | Optional stop if coil is too warm for cooling |
-| 09 | Ultra-low fan | Allow very low auto-fan step |
+| 03 / 04 | Cooling / heating target | Normal Cool and Heat setpoints (also used by Automatic mode) |
+| 07 | Heating comfort floor | Optional absolute floor so heating does not blow cold air (0 = off) |
+| 08 | Cooling hot-coil fan stop | Optional stop if the coil is too warm for cooling |
+| 09 | Ultra-low fan | Allow the very low Auto-fan / dehumidify speed |
 | 10 | Water valve fitted | Must be **1** if RLY1 should drive a valve |
 | 12 | Display units | Panel °C vs °F (**28319**) |
 | 14 | Address | Modbus slave address (**28321**), default **15** |
-| 15 | Keypad / IR lock | On this firmware, **28322** is IR remote lockout; panel buttons still work |
+| 15 | Keypad / IR lock | On this firmware, **28322** locks out the IR remote. Panel buttons still work |
 | 21 | Room temperature source | `0` = TEMP1 room thermistor, `1` = DHT22 (falls back on fault) |
 | 22 | Humidity target | Dehumidify RH target (%), also **28329** |
 
-Parameters **05** and **06** (auto-mode separate targets) are unused in the replacement firmware: Auto uses **03** / **04**. Writes to the matching Modbus mirrors are ignored.
+Parameters **05** and **06** (separate Auto-mode targets) are unused. Automatic mode uses **03** / **04**. Writes to the matching Modbus mirrors are ignored.
 
 **Unknown:** exact password / keypad-lock behavior for parameters **16–19** on the replacement image. Treat as “check on unit” until verified.
 
 ---
 
-## 4. Modbus overview for Home Assistant
+## 5. Modbus overview for Home Assistant
 
 ### Link settings
 
@@ -121,16 +209,16 @@ Parameters **05** and **06** (auto-mode separate targets) are unused in the repl
 | Slave address | Parameter **14** / holding **28321** (default **15**) |
 | Function codes | **03** read holding, **04** read input, **06** write single, **16** write multiple |
 
-Register numbers on the wire are the addresses in the tables below (not offset by one). Confirmed on the original unit.
+Register numbers on the wire are the addresses in the tables below (not offset by one). That matches the original unit.
 
 ### Temperature encoding
 
 | Topic | Behavior |
 | --- | --- |
-| Holding **28420** | `1` (default) = Modbus temperatures in **tenths of °F** (724 = 72.4 °F). `0` = tenths of °C like the original Chiltrix map. |
-| Holding **28319** | Panel display units only. Does **not** change Modbus scaling. |
-| Faulty sensor | Temperature registers report **32767**. |
-| Setpoints **28310** / **28311** | Stored as whole °F; over Modbus they appear as tenths (720 = 72 °F). Writes round to whole °F. |
+| Holding **28420** | `1` (default) = Modbus temperatures in **tenths of °F** (724 = 72.4 °F). `0` = tenths of °C like the original Chiltrix map |
+| Holding **28319** | Panel display units only. Does **not** change Modbus scaling |
+| Faulty sensor | Temperature registers report **32767** |
+| Setpoints **28310** / **28311** | Stored as whole °F. Over Modbus they appear as tenths (720 = 72 °F). Writes round to whole °F |
 
 ### Key holding registers (FC 03 / 06 / 16)
 
@@ -149,7 +237,7 @@ Register numbers on the wire are the addresses in the tables below (not offset b
 | 28329 | Humidity target | % RH |
 | 28420 | Modbus temp units | 0 tenths °C, 1 tenths °F |
 
-Many tuning registers (**28401** and up) exist for PID, fan rpm limits, valve timing, and dehumidify bands. See the firmware spec for the full list. They are intended for commissioning, not day-to-day HA dashboards.
+Many tuning registers (**28401** and up) exist for PI gains, fan rpm limits, valve timing, and dehumidify bands. See the firmware spec for the full list. They are for commissioning, not day-to-day Home Assistant dashboards.
 
 ### Key input registers (FC 04)
 
@@ -179,11 +267,11 @@ Dropped original features (timers, floor heating, remote dry-contact status, and
 - Prefer polling **46801**, **46805**, **46808–46813**, and writing **28301 / 28302 / 28303 / 28310 / 28311**.
 - Keep poll rates moderate. Settings save to EEPROM only when a value actually changes.
 - Dehumidify mode (**28302 = 2**) is rejected with exception **03** if the DHT22 is unhealthy.
-- Confirm **28420** matches how your HA templates interpret temperature registers.
+- Confirm **28420** matches how your Home Assistant templates interpret temperature registers.
 
 ---
 
-## 5. Faults and safe behavior
+## 6. Faults and safe behavior
 
 ### Panel fault codes
 
@@ -208,33 +296,33 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
-- **E0:** fan command is forced off. On current images, E0 can clear when tach returns without requiring a reboot.
+- **E0:** the fan command is forced off. On current images, E0 can clear when tach returns without a reboot.
 - **Freeze guard (cooling / dehumidify):** close the valve if the coil drops below about **36 °F**; allow reopen above about **41 °F**.
 - **Room sensor fault (P4):** **46809 = 1**, temperature reads **32767**, valve closes, fan stops (no control without a room reading). Open or short behave the same.
 - **Coil sensor fault (P5, FW469 display):** **46810 = 1**, coil temperature reads **32767**, valve closes in cooling (no freeze protection without a coil reading), fan stops.
-- **DHT22 fail during dehumidify:** mode switches to cool and **46813** sets. Matrix row **B20** (room source = DHT22 with fallback) is still deferred / not Pass-marked; treat DHT room-source behavior as present in code but not yet campaign-closed.
+- **DHT22 fail during dehumidify:** mode switches to Cool and **46813** sets. Matrix row **B20** (room source = DHT22 with fallback) is still deferred / not Pass-marked. Treat DHT room-source behavior as present in code but not yet campaign-closed.
 
 **TEMP1 pin reminder:** pins **1–2** = coil (CT); pins **3–4** = room (AT). Removing the room sense line produces **P4**.
 
 ---
 
-## 6. IR remote (operator notes)
+## 7. IR remote (operator notes)
 
-The display IR receiver feeds **PE0 / package pin 36** on the STM8. The supported remote path is a **Gree-like** state frame used by the bench remote, not a deep protocol archaeology guide.
+Point the remote at the display. Power, Mode, Fan, temperature Up/Down, and the °C/°F control change the same live settings as the panel and Modbus.
 
-What operators need to know (stateless apply from FW467 onward):
+What operators need to know:
 
-1. Point the remote at the display. Power, Mode, Fan, and temperature Up/Down change the same live settings as the panel and Modbus.
-2. On each valid Gree frame, the absolute Fahrenheit setpoint is `°F = (b4 & 0x3F) + 60` (byte **b4** bit7 must be set). The frame is rejected unless the **b1** °C nibble matches `trunc((°F − 32) × 5 / 9)`.
-3. Panel **°C / °F** follows **b4 bit6** on that same frame: bit6 **1** → panel °C, bit6 **0** → panel °F (`units_f = !bit6`). Units stick with the bit; flipping units does not rewrite the setpoint by itself.
-4. Holding **28322** = 1 ignores IR apply. Panel buttons still work.
-5. Clock, sleep, swing, and similar remote-only cosmetics are ignored so they do not disturb setpoints.
+- Each accepted remote command applies the current on/off, mode, fan, setpoint, and display units in one shot. Later presses replace that state. They do not “nudge” an old IR memory.
+- Temperature Up and Down set the Cool or Heat setpoint in whole degrees Fahrenheit (the same degrees the panel uses).
+- The remote’s °C/°F control changes what the panel shows. It does not by itself rewrite the stored setpoint.
+- Holding **28322 = 1** ignores IR apply. Panel buttons still work.
+- Clock, sleep, swing, and similar remote-only cosmetics are ignored so they do not disturb setpoints.
 
-**Unknown / advanced:** NEC learn map registers (**28505**, **28510–28514**) and IR diagnostic inputs (**46940+**) are for bench bring-up. See the control-logic README, not this manual.
+Bench bring-up registers (learn maps, raw IR dumps) are not part of day-to-day operation. See the control-logic README if you are capturing frames on the bench.
 
 ---
 
-## 7. Further reading
+## 8. Further reading
 
 | Document | Use when you need |
 | --- | --- |
