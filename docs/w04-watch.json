@@ -1,0 +1,152 @@
+{
+  "tz": "America/New_York",
+  "fan_on_logger_t": "2026-12-06 12:38:02",
+  "fan_on_evidence": "log room675/676 coil829 tgt522",
+  "nate_fan_on": {
+    "room": 67.5,
+    "coil": 83,
+    "target": 522
+  },
+  "nate_after_cool": {
+    "room": 65.8,
+    "coil": 65
+  },
+  "hold_samples": [
+    {
+      "elapsed_s": 96.0,
+      "t": "2026-12-06 12:39:38.336",
+      "fw": 472,
+      "mode": 4,
+      "room": 658,
+      "coil": 655,
+      "valve": 1,
+      "target": 566,
+      "blocked": 0,
+      "vw": 12,
+      "fw_why": 7,
+      "ok": true
+    },
+    {
+      "elapsed_s": 100.0,
+      "t": "2026-12-06 12:39:42.612",
+      "fw": 472,
+      "mode": 4,
+      "room": 658,
+      "coil": 655,
+      "valve": 1,
+      "target": 566,
+      "blocked": 0,
+      "vw": 12,
+      "fw_why": 7,
+      "ok": true
+    },
+    {
+      "elapsed_s": 104.0,
+      "t": "2026-12-06 12:39:46.909",
+      "fw": 472,
+      "mode": 4,
+      "room": 658,
+      "coil": 655,
+      "valve": 1,
+      "target": 566,
+      "blocked": 0,
+      "vw": 12,
+      "fw_why": 7,
+      "ok": true
+    },
+    {
+      "elapsed_s": 111.0,
+      "t": "2026-12-06 12:39:53.462",
+      "fw": 472,
+      "mode": 4,
+      "room": 658,
+      "coil": 655,
+      "valve": 1,
+      "target": 566,
+      "blocked": 0,
+      "vw": 12,
+      "fw_why": 7,
+      "ok": true
+    },
+    {
+      "elapsed_s": 115.0,
+      "t": "2026-12-06 12:39:57.750",
+      "fw": 472,
+      "mode": 4,
+      "room": 658,
+      "coil": 655,
+      "valve": 1,
+      "target": 566,
+      "blocked": 1,
+      "vw": 12,
+      "fw_why": 3,
+      "ok": true
+    },
+    {
+      "elapsed_s": 117.0,
+      "t": "2026-12-06 12:39:59.177",
+      "fw": 472,
+      "mode": 4,
+      "room": 660,
+      "coil": 655,
+      "valve": 1,
+      "target": 0,
+      "blocked": 1,
+      "vw": 12,
+      "fw_why": 3,
+      "ok": true
+    }
+  ],
+  "events": [
+    {
+      "event": "fan_stop",
+      "elapsed_s": 117.0,
+      "sample": {
+        "t": "2026-12-06 12:39:59.177",
+        "fw": 472,
+        "mode": 4,
+        "room": 660,
+        "coil": 655,
+        "valve": 1,
+        "target": 0,
+        "blocked": 1,
+        "vw": 12,
+        "fw_why": 3,
+        "ok": true
+      }
+    }
+  ],
+  "stop_at": "2026-12-06 12:39:59.177",
+  "stop_elapsed_s": 117.0,
+  "stop_sample": {
+    "t": "2026-12-06 12:39:59.177",
+    "fw": 472,
+    "mode": 4,
+    "room": 660,
+    "coil": 655,
+    "valve": 1,
+    "target": 0,
+    "blocked": 1,
+    "vw": 12,
+    "fw_why": 3,
+    "ok": true
+  },
+  "stop_confirm": {
+    "t": "2026-12-06 12:40:00.616",
+    "fw": 472,
+    "mode": 4,
+    "room": 660,
+    "coil": 655,
+    "valve": 1,
+    "target": 0,
+    "blocked": 1,
+    "vw": 12,
+    "fw_why": 3,
+    "ok": true
+  },
+  "saw_bit2": false,
+  "stopped": true,
+  "held_after_cool": true,
+  "pass": true,
+  "note": "FW keeps fan_allowed latched during min-run without always setting 46911 bit2; Pass on fan staying on ~2min then stopping after non-useful coil drop."
+}
