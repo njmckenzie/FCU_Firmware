@@ -1,0 +1,23 @@
+{
+  "when": "2026-12-06 12:29:48",
+  "tz": "America/New_York",
+  "fw": 472,
+  "on": 1,
+  "mode": 4,
+  "fan": 6,
+  "cool_sp": 780,
+  "heat_sp": 680,
+  "room": 673,
+  "coil": 680,
+  "valve": 1,
+  "target": 0,
+  "meas": 1666,
+  "blocked": 1,
+  "valve_why": 12,
+  "fan_why": 3,
+  "override": [
+    0,
+    0,
+    0
+  ]
+}
