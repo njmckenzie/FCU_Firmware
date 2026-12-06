@@ -15,7 +15,7 @@ The board is a hydronic fan coil unit (FCU) controller. There is no compressor o
 In normal operation the controller:
 
 1. Reads room and coil temperatures from thermistors on connector **TEMP1**.
-2. Optionally reads humidity (and a second temperature) from a DHT22 on connector **CN6**.
+2. Optionally reads humidity (and a second temperature) from a DHT22 on connector **CN6** (or on **PROG1 SWIM** when that pin is selected).
 3. Compares the room temperature to the active setpoint from the front panel, the IR remote, or Modbus.
 4. Opens or closes the water valve through relay **RLY1** (OUT1 powers an external 24 V valve transformer).
 5. Sets the brushless DC fan speed through connector **CN2**.
@@ -54,7 +54,7 @@ When Power is off, the digits and panel LEDs stay blank. Settings menu screens s
 | --- | --- | --- |
 | Cooling | Cool LED steady | Setpoint is adjustable |
 | Heating | Heat LED steady | Setpoint is adjustable |
-| Automatic | Cool and Heat LEDs flash in turn | Uses the Cool and Heat setpoints. Panel setpoint edit is disabled |
+| Automatic | Cool and Heat LEDs flash in turn | Uses the Cool and Heat setpoints. Panel setpoint edit is disabled. See [Automatic mode](#3-how-automatic-mode-works) |
 | Ventilating (fan only) | Cool and Heat LEDs off | No climate valve. Setpoint is not adjustable |
 | Dehumidifying | Cool LED on ~2 s, off ~1 s | Needs a healthy DHT22. Fan follows humidity and dew-point rules |
 
@@ -74,18 +74,63 @@ When Power is off, the digits and panel LEDs stay blank. Settings menu screens s
 
 Parameter **12** (Modbus holding **28319**) selects what the **panel** shows: `0` = °C, `1` = °F (default).
 
-Modbus temperature encoding is separate (holding **28420**). See [Modbus](#5-modbus-overview-for-home-assistant).
+Modbus temperature encoding is separate (holding **28420**). See [Modbus](#6-modbus-overview-for-home-assistant).
 
 ---
 
-## 3. How fan speed is selected in Auto mode
+## 3. How Automatic mode works
 
 Two different “Auto” choices matter. Do not mix them up:
 
-1. **Automatic mode** (the M-button climate mode) chooses whether the unit behaves as Cool or Heat from the room temperature and the Cool / Heat setpoints.
-2. **Automatic fan** (the Fan-button speed setting) chooses how hard the fan runs while Cool or Heat is active.
+1. **Automatic mode** (the M-button climate mode, Modbus **28302 = 0**) chooses whether the unit behaves as Cool, Heat, or briefly Fan-only from the room temperature and the Cool / Heat setpoints.
+2. **Automatic fan** (the Fan-button speed setting, Modbus **28303 = 6**) chooses how hard the fan runs while Cool or Heat is active. See [Automatic fan](#4-how-fan-speed-is-selected-in-automatic-fan).
 
-This section is about **Automatic fan**.
+This section is about **Automatic mode** (climate).
+
+### Setpoints Automatic mode uses
+
+Automatic mode does **not** use separate Auto targets. It uses:
+
+- Cool setpoint = parameter **03** / holding **28310** (whatever was last set in Cool)
+- Heat setpoint = parameter **04** / holding **28311** (whatever was last set in Heat)
+
+Old parameters **05** / **06** (holdings **28312** / **28313**) still appear on the map for compatibility. They **read as mirrors** of **28310** / **28311**. Writes to them are ignored.
+
+The panel will not let you change the setpoint while Automatic mode is selected. Switch to Cool or Heat, set the targets, then return to Automatic.
+
+### How the controller picks Cool or Heat
+
+On every control tick the firmware computes an **effective mode** from the room temperature (whole °F) and the two setpoints:
+
+1. If room ≥ Cool setpoint → effective **Cool**.
+2. Else if room ≤ Heat setpoint → effective **Heat**.
+3. Else the room is between the two setpoints. The firmware takes the midpoint of Cool and Heat:
+   - room above the midpoint → effective **Cool**
+   - room below the midpoint → effective **Heat**
+   - room exactly on the midpoint → effective **Fan-only** (no climate valve)
+
+That effective mode is what the valve and fan logic then follow. You can read it live on input **46923**.
+
+### What happens after it picks Cool or Heat
+
+Once Automatic mode has an effective Cool or Heat action, the rest of climate control is the same as if you had selected Cool or Heat on the panel:
+
+- The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), and closes on the close threshold / delay path (holdings **28409** / **28410**), with minimum on/off times (**28411** / **28412**).
+- The **fan** follows the Fan-button setting (fixed speed or Automatic fan). In Cool / Heat / Automatic (while effectively cooling or heating), the climate **setpoint gate** still applies: when the room has achieved the active setpoint, fan target goes to **0**.
+- Freeze protection, coil usefulness, and sensor faults still win over climate demand.
+
+So Automatic mode is a Cool/Heat selector, not a separate control algorithm. Between the Cool and Heat setpoints the unit usually sits satisfied (valve closed, fan off) even though the effective mode may still report Cool or Heat until the room crosses the midpoint exactly into Fan-only.
+
+### Panel cues while Automatic is selected
+
+- Cool and Heat LEDs keep flashing in turn on the main screen. That means “Automatic mode is selected,” not which effective action is live.
+- Use Modbus **46923** (effective mode) and the why-codes in [Diagnostics](#7-diagnostics-fan-why-valve-why-and-status) if you need to see the live Cool / Heat / Fan decision.
+
+---
+
+## 4. How fan speed is selected in Automatic fan
+
+This section is about **Automatic fan** (Fan-button speed = Automatic / Modbus **28303 = 6**), not Automatic climate mode.
 
 ### What Automatic fan does
 
@@ -155,7 +200,7 @@ Dehumidify is available only while the DHT22 is healthy. If that sensor fails du
 
 ---
 
-## 4. Settings menu (operators)
+## 5. Settings menu (operators)
 
 1. Hold **M** for about **10 seconds**. The display shows parameter **01** (some original units with serial prefix `242` ask for password `66` first; confirm on your unit if you see that).
 2. Use **Up** / **Down** to choose a parameter number.
@@ -197,7 +242,7 @@ Parameters **05** and **06** (separate Auto-mode targets) are unused. Automatic 
 
 ---
 
-## 5. Modbus overview for Home Assistant
+## 6. Modbus overview for Home Assistant
 
 ### Link settings
 
@@ -237,7 +282,51 @@ Register numbers on the wire are the addresses in the tables below (not offset b
 | 28329 | Humidity target | % RH |
 | 28420 | Modbus temp units | 0 tenths °C, 1 tenths °F |
 
-Many tuning registers (**28401** and up) exist for PI gains, fan rpm limits, valve timing, and dehumidify bands. See the firmware spec for the full list. They are for commissioning, not day-to-day Home Assistant dashboards.
+### Other holding registers (not listed above)
+
+These are implemented on the spare-control-logic image. Day-to-day Home Assistant dashboards usually do not need them; commissioning and bench work do.
+
+| Addr | Content | Values / units / notes |
+| --- | --- | --- |
+| 28306 / 28307 | Timers (original) | Dropped: read **0**; writes accepted and ignored |
+| 28312 | Auto cool setpoint (param 05) | Reads mirror of **28310**; writes ignored |
+| 28313 | Auto heat setpoint (param 06) | Reads mirror of **28311**; writes ignored |
+| 28314 | Heating comfort floor (param 07) | Whole °F (0 = off) |
+| 28315 | Cooling hot-coil fan stop (param 08) | 0 / 1 |
+| 28316 | Ultra-low fan allowed (param 09) | 0 / 1 |
+| 28317 | Water valve fitted (param 10) | 0 / 1 |
+| 28318 | Floor heating (param 11) | Dropped: read **0** |
+| 28320 | Main controller (param 13) | Dropped: read **1** (standalone) |
+| 28323 | IR remote inferred °F | Whole °F shadow used by the IR path; 0 = unknown |
+| 28401 | PID Kp | × 0.01 |
+| 28402 | PID integral time | seconds |
+| 28403 | PID derivative time | seconds (default 0 = PI) |
+| 28404 | PID update interval | seconds (default 10) |
+| 28405 | Fan minimum speed | rpm (default 500) |
+| 28406 | Fan maximum speed | rpm (default 1600) |
+| 28407 | Custom fixed fan speed | rpm (used when **28303 = 7**) |
+| 28408 | Valve open threshold | tenths of °F (default 5 = 0.5 °F) |
+| 28409 | Valve close threshold | tenths of °F (default 3 = 0.3 °F) |
+| 28410 | Valve close delay at min fan | seconds (default 300) |
+| 28411 | Valve minimum on time | seconds (default 300) |
+| 28412 | Valve minimum off time | seconds (default 300) |
+| 28413 | Humidity band | % RH (default 3) |
+| 28414 | Dehumidify temperature floor | whole °F (default 68) |
+| 28416 | Coil-useful on difference | whole °F (default 10) |
+| 28417 | Coil-useful off difference | whole °F (default 5) |
+| 28418 | Dew-point margin | tenths of °F (default 20 = 2.0 °F) |
+| 28419 | Fan minimum run time | seconds (default 120) |
+| 28501 | Bench override enable | 0 / 1; auto-clears after 30 min or on restart; not saved |
+| 28502 | Forced valve while override on | 0 closed, 1 open (min on/off still apply) |
+| 28503 | Forced fan rpm while override on | 0 = force fan off (FW470+); clamped to **28406** |
+| 28504 | Status verbosity | 0 compact; 1 fill **46924–46929**; 2 also soft-UART on PB7 |
+| 28505 | IR learn next key | 0 off; 1 Power; 2 Mode; 3 Fan; 4 Up; 5 Down |
+| 28506 | IR pulse dump start index | 0…139 |
+| 28507 | IR raw dump arm | 1 = raw tick dump mode |
+| 28508 | DHT data pin select | 0 = CN6/PB0; 1 = PROG1 SWIM/PD1 (default on current images) |
+| 28510–28514 | Mapped NEC cmds | Power / Mode / Fan / Up / Down |
+
+Freeze protection and sensor faults still win while bench override is on.
 
 ### Key input registers (FC 04)
 
@@ -254,7 +343,67 @@ Many tuning registers (**28401** and up) exist for PI gains, fan rpm limits, val
 | 46811 | Humidity | Tenths % RH (552 = 55.2 %) |
 | 46812 | DHT22 temperature | Always the external sensor; **32767** if invalid |
 | 46813 | DHT22 fault | 1 = unhealthy; dehumidify locked out |
-| 46901 | Firmware version | e.g. 469 |
+| 46901 | Firmware version | e.g. 472 |
+
+### Other input registers (not listed above)
+
+| Addr | Content | Notes |
+| --- | --- | --- |
+| 46806 | CN5 on/off relay stub | Dropped: read **0** |
+| 46807 | CN3 heat-request relay stub | Dropped: read **0** |
+| 46814 | PID output | % |
+| 46815 | Fan target speed | rpm |
+| 46816 | Room dew point | TEMP1 (tenths) |
+| 46902 | Minutes since start | Wraps at 65535 |
+| 46903 | Clock / HSE flag | **1** = HSE running on spare image (not reset-cause) |
+| 46904 | PE2 tach pin live shadow | Live PE2 level used by tach path |
+| 46905 | Room thermistor raw ADC | Averaged counts × 16 |
+| 46906 | Coil thermistor raw ADC | Averaged counts × 16 |
+| 46907 | PID error | Tenths of °F (sign per mode) |
+| 46908 | PID proportional part | Tenths of % |
+| 46909 | PID integral part | Tenths of % |
+| 46910 | Valve lock / override timer | Seconds remaining (min on/off preferred; else override) |
+| 46911 | Fan-blocked flags | Bit mask — see [Diagnostics](#7-diagnostics-fan-why-valve-why-and-status) |
+| 46912 | Fan PWM duty | Tenths of % |
+| 46913 | Tach frequency | Tenths of Hz |
+| 46914 | DHT22 failed-reading count | All fail reasons |
+| 46915 | Modbus OK message count | For this slave address |
+| 46916 | Modbus CRC error count | |
+| 46917 | EEPROM writes since start | |
+| 46918 | EEPROM error flag | |
+| 46919 | EEPROM load + DHT bits | Lo = EEPROM load flag; hi = bits captured last DHT try (40 = full frame) |
+| 46920 | Valve Why code | See diagnostics |
+| 46921 | Fan Why code | See diagnostics |
+| 46922 | Status bits | See diagnostics |
+| 46923 | Effective mode | Same codes as **28302** (0 auto…4 heat), after Automatic-mode selection |
+| 46924 | Climate demand | Tenths of °F; **0** unless **28504 ≥ 1** |
+| 46925 | Climate want | 0 / 1; verbosity-gated |
+| 46926 | Valve want | 0 / 1; verbosity-gated |
+| 46927 | Seconds at fan minimum | Verbosity-gated |
+| 46928 | Fan run seconds | Verbosity-gated |
+| 46929 | PID age seconds | Verbosity-gated |
+| 46930 | Why-event sequence | Increments on each valve/fan why change |
+| 46931 | Why-ring next write index | 0–7 |
+| 46932–46939 | Why-event ring | Lo byte = Valve Why; hi byte = Fan Why |
+| 46940 | Last IR address | Lo = addr; hi = inv |
+| 46941 | Last IR command / status | Lo = cmd; hi = status (0 idle, 1 ok, 2 bad, 3 repeat, 4 learn-armed) |
+| 46942 | IR frame / burst count | |
+| 46943 | Live PE0 IR pin level | Idle should read **1** |
+| 46944 | IR map saved / learn slot | Lo = map OK; hi = learn slot |
+| 46945 | Last matched IR key | 0 Power … 4 Down, or 255 |
+| 46946 | IR pulse count / fail | Lo = pulses; hi = fail reason |
+| 46947 | IR leader-low ticks | |
+| 46948 | IR leader-high ticks | |
+| 46949–46972 | IR pulse dump window | Paged from **28506** |
+| 46973 | IR bit / gap prove | Lo = bit count; hi = max half-period |
+| 46974–46977 | Gree state bytes | Paired bytes 0–1 … 6–7 |
+| 46978 | DHT good-read count | |
+| 46979 | DHT fail: no response | |
+| 46980 | DHT fail: bad checksum / range | |
+| 46981 | DHT fail: incomplete bits | |
+| 46982 | DHT EXTI edge count | Debug |
+| 46983 | DHT pin mirror | Same meaning as **28508** |
+| 46984 | SWIM / SWD state | Bit0 = SWD applied; bit1 = Power-hold skip |
 
 ### Gap reads return 0
 
@@ -268,10 +417,124 @@ Dropped original features (timers, floor heating, remote dry-contact status, and
 - Keep poll rates moderate. Settings save to EEPROM only when a value actually changes.
 - Dehumidify mode (**28302 = 2**) is rejected with exception **03** if the DHT22 is unhealthy.
 - Confirm **28420** matches how your Home Assistant templates interpret temperature registers.
+- For “why is the fan / valve doing that?” poll **46920** / **46921** (and optionally the **46930–46939** ring).
 
 ---
 
-## 6. Faults and safe behavior
+## 7. Diagnostics: Fan Why, Valve Why, and status
+
+These codes explain *why* the valve and fan are in their current states. They are always available over Modbus. They are meant for installers, commissioning, and Home Assistant troubleshooting — not for day-to-day occupants.
+
+### Live why-codes
+
+| Register | Name | Meaning |
+| --- | --- | --- |
+| **46920** | Valve Why | Why the water valve is open or closed |
+| **46921** | Fan Why | Why the fan is running or stopped |
+| **46922** | Status bits | Compact live flags |
+| **46923** | Effective mode | Mode after Automatic selection (Cool / Heat / Fan / …) |
+
+Poll example (slave **15**, USB–RS485):
+
+```
+mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 4 /dev/ttyUSB0
+```
+
+### Valve Why (**46920**)
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Unit off |
+| 1 | Valve not fitted (param **10** / **28317** = 0) |
+| 2 | Fan-only mode (no climate valve) |
+| 3 | Dehumidify: humidity satisfied / dry |
+| 4 | No open demand (within band) |
+| 5 | Past close threshold |
+| 6 | Open; waiting fan-at-min close delay |
+| 7 | Freeze guard |
+| 8 | Room sensor fault (P4) |
+| 9 | Coil sensor fault in cooling (P5 path) |
+| 10 | Locked closed (minimum off time) |
+| 11 | Locked open (minimum on time) |
+| 12 | Climate open (past open threshold / holding) |
+| 13 | Bench override force open (**28501** + **28502**) |
+| 14 | Bench override force close |
+| 15 | Dehumidify: room below temperature floor |
+| 16 | Dehumidify: humidity demand (valve open) |
+| 17 | Dehumidify: DHT22 fault (firmware also switches to Cool) |
+
+### Fan Why (**46921**)
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Unit off / no run request |
+| 1 | Sensor fault |
+| 2 | Freeze guard |
+| 3 | Coil not useful yet |
+| 4 | Valve closed (heat / dehumidify path) |
+| 5 | Fan tach fault **E0** |
+| 6 | Running fixed Fan-button speed or custom rpm |
+| 7 | Running Automatic-fan PI |
+| 8 | No setpoint demand (climate SP gate; fan target 0) |
+| 9 | Minimum-run hold |
+| 10 | Automatic-fan PI hunting / saturated |
+| 11 | Dehumidify: coil above dew-point gate |
+| 12 | Dehumidify: minimum rpm while drying |
+| 13 | Bench override forced fan rpm (**28501** + **28503**) |
+
+When **E0** is latched, the live **46921** read reports **5** even if the control path had another provisional reason.
+
+### Status bits (**46922**)
+
+| Bit | Mask | Meaning |
+| --- | --- | --- |
+| 0 | 1 | Valve on |
+| 1 | 2 | Bench override active |
+| 2 | 4 | Freeze latched |
+| 3 | 8 | Climate want |
+| 4 | 16 | Fan run |
+| 5 | 32 | PID integral held |
+| 6 | 64 | PID hunting |
+| 7 | 128 | Safety forcing valve closed (freeze or fault) |
+
+### Fan-blocked flags (**46911**)
+
+These bits explain what is holding the fan off (or in a hold) even when climate would otherwise run it:
+
+| Bit | Mask | Meaning |
+| --- | --- | --- |
+| 0 | 1 | Coil not useful |
+| 1 | 2 | Minimum-run hold |
+| 2 | 4 | Above dew-point gate (dehumidify) |
+| 3 | 8 | Freeze guard |
+| 4 | 16 | Sensor fault |
+| 5 | 32 | Valve closed |
+
+### Why-event ring (**46930–46939**)
+
+Every time Valve Why or Fan Why changes, the firmware:
+
+1. Increments sequence **46930**.
+2. Writes a ring slot at index **46931** (then advances 0…7).
+3. Stores **lo byte = Valve Why**, **hi byte = Fan Why** in **46932–46939**.
+
+Poll the ring when **46930** changes. Compact verbosity (**28504 = 0**) still fills the ring; only **46924–46929** are gated by verbosity.
+
+Optional text console (bench clip, not required): write **28504 = 2**, clip USB–TTL **RX** to **PB7 / package pin 14** and **GND** to **PROG1 GND**, open **9600 8N1**. Lines look like `V0C F07` (hex Valve Why / Fan Why) on each change. ST-LINK is for programming only — it is not a text console.
+
+### Other diagnostics that belong here
+
+| Topic | Where to look |
+| --- | --- |
+| Panel fault codes **E0 / P4 / P5** | [Faults](#8-faults-and-safe-behavior) |
+| DHT health / pin | **46811–46813**, **46914**, **46919**, **46978–46984**, **28508** |
+| PID live parts | **46814**, **46907–46909** |
+| IR capture / learn | **46940–46977**, **28505–28507**, **28510–28514** |
+| Effective Automatic decision | **46923** |
+
+---
+
+## 8. Faults and safe behavior
 
 ### Panel fault codes
 
@@ -292,7 +555,7 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 | 46810 | Coil sensor |
 | 46813 | External DHT22 |
 
-### Safe behavior (replacement firmware, through FW469)
+### Safe behavior (replacement firmware, through FW469+)
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
@@ -306,7 +569,87 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 ---
 
-## 7. IR remote (operator notes)
+## 9. Flashing new firmware to an existing FCU
+
+This section is for updating the replacement image on a board that already runs (or will run) the spare-control-logic firmware. It is docs-only guidance — flash only when the board owner has approved the exact unit and image.
+
+### What you need
+
+| Item | Role |
+| --- | --- |
+| Host PC with **SDCC** and **stm8flash** | Build `firmware/spare-control-logic` and talk to the chip |
+| **ST-LINK V2** | SWIM programmer |
+| Access to board header **PROG1** | Pin order **RST / GND / SWIM / +5V** |
+| Safe low-voltage power | Bench: Korad **12 V / ~0.3 A** on **EC6+**. In a unit: **mains unplugged** before opening and before attaching ST-LINK |
+| USB–RS485 adapter (recommended) | Confirm version on **46901** after the flash |
+| Optional DHT22 harness | Unplug from **PROG1** before every flash if it shares the SWIM pin |
+
+### Power and wiring rules
+
+1. **Identify the board** (spare vs installed FCU) before any unlock or write.
+2. **Mains unplugged** for any installed unit. Do not attach ST-LINK while the FCU is on building power.
+3. Bench power: Korad **12.0 V** on **EC6+**, return on **PROG1 GND**, current limit about **0.3 A**.
+4. ST-LINK wires: **SWIM / GND / RST only**.
+5. **Do not** feed **PROG1 +5 V** from the ST-LINK at the same time as Korad (or unit) **12 V** on the relay / 7805 rail.
+6. If a DHT22 is wired to **PROG1 SWIM** (current default pin select **28508 = 1**), **unplug the sensor from PROG1 before flashing**. A connected DHT (or a stuck-low data line) can confuse stm8flash and leave the MCU hard to recover.
+7. Keep **RST** connected for recovery. SWIM + GND alone is not enough when the core is wedged.
+8. After flashing, unplug ST-LINK before putting a DHT22 back on SWIM.
+
+### First flash of an OEM (read-protected) chip
+
+Factory images usually have read-out protection (ROP) on. A dump reads as zeros. Unlocking **erases** the original firmware permanently — there is no backup path through SWIM.
+
+```
+stm8flash -c stlinkv2 -p 'stm8s105?6' -u
+```
+
+Run unlock only with explicit approval on the named board. After unlock, load the new image with the normal write / verify / reset sequence below.
+
+### Build and flash (already-unlocked / replacement image)
+
+From the repo:
+
+```
+cd firmware/spare-control-logic
+make
+make flash
+```
+
+`make flash` runs, in order:
+
+1. Write `build/main.ihx`
+2. Verify
+3. `stm8flash … -R` reset so SWIM does not leave the MCU halted
+
+Equivalent manual commands:
+
+```
+stm8flash -c stlinkv2 -p 'stm8s105?6' -w build/main.ihx
+stm8flash -c stlinkv2 -p 'stm8s105?6' -v build/main.ihx
+stm8flash -c stlinkv2 -p 'stm8s105?6' -R
+```
+
+### If stm8flash will not attach
+
+Current images delay disabling SWIM for about **2 s** after reset. Hold the front-panel **Power** button at power-up to **skip** that SWIM→GPIO handoff so the programmer can still attach. A normal reset clears that skip again.
+
+Confirm **RST**, **GND**, and **SWIM** are on **PROG1**, the DHT is unplugged from SWIM, and only one 5 V / 12 V feed is active per the rules above.
+
+### After the flash
+
+1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
+2. Restore any DHT22 wiring only after programming is finished.
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load (for example **472** on the tip described by this manual).
+4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
+5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
+
+### What this flash does not change
+
+EEPROM settings (setpoints, address, IR map, and similar) are separate from program flash. Still verify critical settings after a major upgrade. Bench override holdings (**28501–28504** and friends) are not saved across restart.
+
+---
+
+## 10. IR remote (operator notes)
 
 Point the remote at the display. Power, Mode, Fan, temperature Up/Down, and the °C/°F control change the same live settings as the panel and Modbus.
 
@@ -322,14 +665,14 @@ Bench bring-up registers (learn maps, raw IR dumps) are not part of day-to-day o
 
 ---
 
-## 8. Further reading
+## 11. Further reading
 
 | Document | Use when you need |
 | --- | --- |
 | [MXLK08 Fan Coil Firmware Spec](MXLK08%20Fan%20Coil%20Firmware%20Spec.md) | Full parameter list, control logic, complete Modbus map |
 | [Appliance Control Board (MXLK08-P10) — Plain-English Guide](Appliance%20Control%20Board%20(MXLK08-P10)%20—%20Plain-English%20Guide.md) | Hardware tour, connectors, isolation, pin maps |
 | [reference/Chiltrix-Modbus-protocol.md](../reference/Chiltrix-Modbus-protocol.md) | Original vendor Modbus table |
-| [firmware/spare-control-logic/README.md](../firmware/spare-control-logic/README.md) | Live firmware revision notes, DHT22 hookup, IR diag |
+| [firmware/spare-control-logic/README.md](../firmware/spare-control-logic/README.md) | Live firmware revision notes, DHT22 hookup, IR diag, flash cautions |
 | [FCU Controller Test Plan](FCU%20Controller%20Test%20Plan.md) + Test Matrix | Bench and in-unit verification |
 | [bring-up/MXLK08-P10 Board Test Checklist.md](bring-up/MXLK08-P10%20Board%20Test%20Checklist.md) | Early board inspection and first-power notes |
 | [docs/README.md](README.md) | Index of surviving top-level docs |
