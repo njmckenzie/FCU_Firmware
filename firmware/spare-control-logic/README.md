@@ -212,10 +212,11 @@ Also: **46801** room (source per 28328), **46805** valve, **46911** fan-blocked 
 |------|---------|
 | 11 | Off — coil above dew-point gate |
 | 12 | Run — dehum min rpm |
+| 13 | Run — bench override forced rpm (**28503**, FW470+) |
 
 ## Override + verbosity
 
-**28501** override enable (30 min auto-clear). **28502** forced valve.
+**28501** override enable (30 min auto-clear). **28502** forced valve. **28503** forced fan rpm while override is on (`0` = force fan off; FW470+).
 
 **28504** verbosity:
 

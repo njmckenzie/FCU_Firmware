@@ -305,6 +305,43 @@ static void test_override_timeout_armed(void)
     expect_eq_c("ovrd valve on", st.valve_on, 1u);
 }
 
+/* B22: override forces fan rpm even with no climate demand. */
+static void test_override_fan_rpm(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.room_tf = 700; /* no heat demand vs 68 °F SP */
+    in.coil_tf = 700; /* coil not useful for heat */
+    in.ovrd_en = 1u;
+    in.ovrd_valve = 1u;
+    in.ovrd_fan_rpm = 1000u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("ovrd fan run", st.fan_run, 1u);
+    expect_eq_u("ovrd fan rpm", st.fan_target_rpm, 1000u);
+    expect_eq_c("ovrd fan why", st.fan_why, CTRL_FW_RUN_OVRD);
+    expect_eq_c("ovrd valve still on", st.valve_on, 1u);
+
+    in.ovrd_fan_rpm = 0u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("ovrd fan off", st.fan_run, 0u);
+    expect_eq_u("ovrd fan zero", st.fan_target_rpm, 0u);
+
+    /* Freeze still wins over forced fan. */
+    in.ovrd_fan_rpm = 1000u;
+    in.mode = CTRL_MODE_COOL;
+    in.coil_tf = 340;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("ovrd fan freeze off", st.fan_run, 0u);
+    expect_eq_c("ovrd freeze valve", st.valve_on, 0u);
+}
+
 static void test_why_codes(void)
 {
     ctrl_in_t in;
@@ -496,6 +533,7 @@ static void run_unit_tests(void)
     test_cool_sp_satisfied_fan_off();
     test_cool_fixed_follows_sp();
     test_override_timeout_armed();
+    test_override_fan_rpm();
     test_why_codes();
     test_dht22_decode();
     test_dewpoint();

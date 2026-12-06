@@ -45,6 +45,7 @@ void ctrl_in_defaults(ctrl_in_t *in)
     in->fault_coil = 0u;
     in->ovrd_en = 0u;
     in->ovrd_valve = 0u;
+    in->ovrd_fan_rpm = 0u;
     in->open_thresh_tf = 5u;    /* 0.5 °F */
     in->close_thresh_tf = 3u;   /* 0.3 °F */
     in->close_delay_s = 300u;
@@ -564,12 +565,39 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         st->fan_run_s = 0u;
     }
 
+    /* Bench override (28501 + 28503): force fan target regardless of
+       climate temperatures. Freeze guard and sensor faults still win. */
+    if (in->ovrd_en != 0u && st->ovrd_remain_s > 0u) {
+        if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_FREEZE)) != 0u) {
+            run = 0u;
+            target = 0u;
+        } else if (in->ovrd_fan_rpm == 0u) {
+            run = 0u;
+            target = 0u;
+            blk = 0u;
+        } else {
+            run = 1u;
+            target = in->ovrd_fan_rpm;
+            if (target > in->fan_max_rpm) {
+                target = in->fan_max_rpm;
+            }
+            blk = 0u;
+        }
+    }
+
     st->blocked = blk;
     st->fan_target_rpm = target;
     st->fan_run = run;
 
     /* Provisional fan_why; ctrl_set_reasons may refine (hunt / E0). */
-    if (run == 0u) {
+    if (in->ovrd_en != 0u && st->ovrd_remain_s > 0u
+        && (blk & (CTRL_BLK_FAULT | CTRL_BLK_FREEZE)) == 0u) {
+        if (run != 0u) {
+            st->fan_why = CTRL_FW_RUN_OVRD;
+        } else {
+            st->fan_why = CTRL_FW_OFF_UNIT;
+        }
+    } else if (run == 0u) {
         if ((blk & CTRL_BLK_FAULT) != 0u) {
             st->fan_why = CTRL_FW_OFF_FAULT;
         } else if ((blk & CTRL_BLK_FREEZE) != 0u) {

@@ -73,6 +73,7 @@ extern "C" {
 #define CTRL_FW_RUN_HUNT      10u  /* auto PI, hunting / saturated */
 #define CTRL_FW_OFF_DEW       11u  /* dehum: coil above dew-point gate */
 #define CTRL_FW_RUN_DEHUM_MIN 12u  /* dehum: min rpm while drying */
+#define CTRL_FW_RUN_OVRD      13u  /* 28501+28503 forced fan rpm */
 
 /* 46922 status bit flags */
 #define CTRL_ST_VALVE_ON       1u
@@ -104,6 +105,7 @@ typedef struct {
     unsigned char fault_coil;       /* 1 = P5 */
     unsigned char ovrd_en;          /* 28501 */
     unsigned char ovrd_valve;       /* 28502 forced 0/1 */
+    unsigned int  ovrd_fan_rpm;     /* 28503 forced rpm; 0 = force fan off */
     unsigned int  open_thresh_tf;   /* 28408; default 5 */
     unsigned int  close_thresh_tf;  /* 28409; default 3 */
     unsigned int  close_delay_s;    /* 28410; default 300 */

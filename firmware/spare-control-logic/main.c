@@ -260,7 +260,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       469u   /* 4.69 — display P5 on coil fault */
+#define FW_VERSION       470u   /* 4.70 — 28503 forced fan rpm under override */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -378,6 +378,7 @@ static unsigned int  g_fan_last_ms;
 static ctrl_state_t  g_ctrl;
 static unsigned char g_ovrd_en;           /* 28501 */
 static unsigned char g_ovrd_valve;        /* 28502 forced 0/1 while override on */
+static unsigned int  g_ovrd_fan_rpm;      /* 28503 forced rpm; 0 = force fan off */
 static unsigned int  g_valve_min_on_s;    /* 28411 */
 static unsigned int  g_valve_min_off_s;   /* 28412 */
 static unsigned int  g_open_thresh_tf;    /* 28408 */
@@ -1825,7 +1826,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28420u: return (unsigned int)g_set.mb_temp_f;
     case 28501u: return (unsigned int)g_ovrd_en;
     case 28502u: return (unsigned int)g_ovrd_valve;
-    case 28503u: return 0u; /* fan rpm override — follow-up */
+    case 28503u: return reg_u16(g_ovrd_fan_rpm);
     case 28504u: return (unsigned int)g_verbosity;
     case 28505u: return (unsigned int)g_ir_learn; /* 0 off; 1..5 learn slot */
     case 28506u: return (unsigned int)g_ir_dump_base; /* pulse dump start idx */
@@ -2148,7 +2149,8 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         g_ovrd_valve = (unsigned char)val;
         break;
     case 28503u:
-        /* Accepted and ignored until fan override lands. */
+        /* Forced fan rpm while 28501 override is on. 0 = force fan off. */
+        g_ovrd_fan_rpm = val;
         break;
     case 28504u:
         /* 0=compact, 1=extra 46924–46929, 2=also PB7 / pin 14 soft-UART. */
@@ -3197,6 +3199,7 @@ static void ctrl_fill_in(ctrl_in_t *in)
     in->fault_coil = g_fault_coil;
     in->ovrd_en = g_ovrd_en;
     in->ovrd_valve = g_ovrd_valve;
+    in->ovrd_fan_rpm = g_ovrd_fan_rpm;
     in->open_thresh_tf = g_open_thresh_tf;
     in->close_thresh_tf = g_close_thresh_tf;
     in->close_delay_s = g_close_delay_s;
@@ -3269,6 +3272,7 @@ static void valve_init(void)
     ctrl_in_defaults(&def);
     g_ovrd_en = 0u;
     g_ovrd_valve = 0u;
+    g_ovrd_fan_rpm = 0u;
     g_open_thresh_tf = def.open_thresh_tf;
     g_close_thresh_tf = def.close_thresh_tf;
     g_close_delay_s = def.close_delay_s;
