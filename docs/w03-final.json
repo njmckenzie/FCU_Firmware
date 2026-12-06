@@ -1,0 +1,84 @@
+{
+  "when": "2026-12-06 12:35:56",
+  "tz": "America/New_York",
+  "pass": true,
+  "step_a": {
+    "room_f": 67.3,
+    "coil_f": 74.7,
+    "dt": 7.4,
+    "target": 533,
+    "window": "2026-12-06 12:34:43-12:35:10"
+  },
+  "step_b": {
+    "room_f": 67.3,
+    "coil_f": 70.9,
+    "dt": 3.6000000000000085,
+    "final": {
+      "t": "2026-12-06 12:35:54.979",
+      "fw": 472,
+      "mode": 4,
+      "room": 673,
+      "coil": 709,
+      "valve": 1,
+      "target": 0,
+      "blocked": 1,
+      "vw": 12,
+      "fw_why": 3,
+      "ok": true
+    },
+    "samples": [
+      {
+        "t": "2026-12-06 12:35:53.516",
+        "fw": 472,
+        "mode": 4,
+        "room": 673,
+        "coil": 709,
+        "valve": 1,
+        "target": 0,
+        "blocked": 1,
+        "vw": 12,
+        "fw_why": 3,
+        "ok": true
+      },
+      {
+        "t": "2026-12-06 12:35:53.516",
+        "fw": 472,
+        "mode": 4,
+        "room": 673,
+        "coil": 709,
+        "valve": 1,
+        "target": 0,
+        "blocked": 1,
+        "vw": 12,
+        "fw_why": 3,
+        "ok": true
+      },
+      {
+        "t": "2026-12-06 12:35:54.979",
+        "fw": 472,
+        "mode": 4,
+        "room": 673,
+        "coil": 709,
+        "valve": 1,
+        "target": 0,
+        "blocked": 1,
+        "vw": 12,
+        "fw_why": 3,
+        "ok": true
+      },
+      {
+        "t": "2026-12-06 12:35:54.979",
+        "fw": 472,
+        "mode": 4,
+        "room": 673,
+        "coil": 709,
+        "valve": 1,
+        "target": 0,
+        "blocked": 1,
+        "vw": 12,
+        "fw_why": 3,
+        "ok": true
+      }
+    ]
+  }
+}
