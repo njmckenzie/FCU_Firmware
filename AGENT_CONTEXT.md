@@ -55,12 +55,12 @@ Where the bench work stands. Details live under `firmware/` READMEs, `docs/user-
 - **Digit 2 (PC7) = left**; **Digit 1 (PG0) = right**.
 - Segment / LED map from segment-finder walk (after one M = active-low): digits share Q0=g … Q5=dp … Q7=c; **LED9 heat = Q3**, **LED7 cool = Q4**; LED1+2+3 share Q5. (No LED8.)
 - Build-step images on **main**: display-walk, count-test, sensor-display, modbus-reads, settings-writes (FW 205), fan-loop (FW 310), valve-relay (FW 401).
-- `firmware/spare-control-logic` — spare image **FW470** (`46901 = 470`) adds **28503** forced fan rpm under bench override; bench was last flashed **FW469** until Nate OK. Climate valve + PI fan + DHT22 + Gree IR; matrix **B01–B19 / B21 Passed** (B20 deferred).
+- `firmware/spare-control-logic` — spare image **FW472** (`46901 = 472`): DHT22 default on **PROG1 SWIM → PD1 / package pin 38** (GND / +5 V on PROG1), selectable back to **CN6/PB0** via **28508**; **28503** forced fan under override (FW470+). Climate valve + PI fan + Gree IR; matrix **B01–B19 / B21–B22 Passed** (B20 pending DHT on SWIM).
   - Climate **SP gate** (FW416+): Cool/Heat/Auto fan target **0** when setpoint achieved (fixed speeds included). Fan-only unchanged; dehum uses RH/dew gates.
   - Modbus: **28420** wire °F/°C vs **28319** panel units; gap/stub reads return **0** (B17); settings menu / EEPROM / **28321** address (B14–B16).
   - Faults: **P4** room, **P5** coil (FW469 digit display), **E0** tach; room fault closes valve and stops fan; coil fault closes valve in cool and stops fan (B18/B19).
   - IR (FW467+): stateless Gree apply — absolute °F `(b4 & 0x3F) + 60` (bit7 set), sticky units from **b4 bit6** (1 = °C), **b1** °C parity check. NEC learn map still present for Power/Mode/Fan/Up/Down.
-  - DHT22 on **CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**). Matrix **B20** (room source = DHT22) still deferred.
+  - DHT22 (FW472): default **PROG1 SWIM → PD1 / pin 38**; optional **CN6 → PB0 / pin 21** via **28508**. Tests **STM8 internal pull-up** first (no external resistor on the SWIM harness). **CFG_GCR.SWD** is delayed ~2 s after reset, or skipped if front-panel **Power** is held at power-up, so stm8flash can still attach.
 
 **Still ahead:** EEPROM save of some 284xx tuning live edits, PID step test in the unit, **B20** DHT room-source campaign, **B21** reset-cause scoring (see **46903** note), optional IR features (F.Cool / timers / sleep), gain scheduling / param 07 enforcement.
 
@@ -129,7 +129,7 @@ The pin numbers are the physical package pins. Nate's original count started at 
 | 18 | PB3 (AIN3) | **Coil** thermistor | TEMP1 pins 1–2 |
 | 19 | PB2 (AIN2) | **Room** thermistor | TEMP1 pins 3–4 |
 | 20, 33, 40, 44 | — | ULN IN4–7 → CN7 outputs | Unused; hold off |
-| 21 | PB0 (AIN0) | CN6 pin 2 → **DHT22 data** | 2.4 kΩ series resistor; 10 kΩ pull-up to +5 V on the connector side; no capacitor |
+| 21 | PB0 (AIN0) | CN6 pin 2 → optional **DHT22 data** (**28508=0**) | Board has 2.4 kΩ series; FW472 default is PROG1/PD1 instead |
 | 22 | PE6 | Buzzer (display board Q7) | Polarity and buzzer type not yet confirmed |
 | 23 | PE5 | SW5 Power button | Active low |
 | 24 | PC1 | SW4 Fan button | Active low |
@@ -143,7 +143,7 @@ The pin numbers are the physical package pins. Nate's original count started at 
 | 35 | PE1 | 74HC164 data | **True open-drain pin** (I2C SCL alternate function); 19.5 k pull-up on the display board |
 | 36 | PE0 | IR receiver REC1 | NEC demod (FW 418); command bytes learned via Modbus or `IR_DEF_*` |
 | 37 | PD0 | 74HC164 clock | |
-| 38 | SWIM | Programming | PROG1 |
+| 38 | PD1 (SWIM) | Programming **or** DHT22 data (FW472 default, **28508=1**) | PROG1 SWIM — unplug DHT before flash; RST required for recovery |
 | 39 | PD2 (TIM3_CH1) | Fan speed PWM → IC3 → fan Vsp | **Active low** |
 | 41 | PD4 | RS-485 driver enable (DE) via 1 k | High = transmit |
 | 42 | PD5 | UART2 TX | |
@@ -295,20 +295,24 @@ The PID drives the **fan speed** smoothly; the **valve** only switches on and of
   Otherwise the fan is off, so water on a wet coil is not blown back into the room.
 - **Dew point:** calculated from the DHT22's temperature and humidity. A simple approximation or a lookup table is fine; target accuracy is about 1 °F.
 
-### External sensor: DHT22 (AM2302) on CN6
+### External sensor: DHT22 (AM2302) — PROG1 SWIM / PD1 (FW472 default)
 
-- **Wiring:** data on CN6 pin 2 (PB0), ground on CN6 pin 1, **+5 V from the PROG1 header**.
+- **Default wiring (FW471+):** data on **PROG1 SWIM** (**PD1 / package pin 38**), ground on **PROG1 GND**, **+5 V on PROG1 +5**. Selectable alternate: **CN6 pin 2 → PB0 / package pin 21** via Modbus **28508** (0 = PB0, 1 = PD1).
+- **Pull-up:** the SWIM harness has **no external pull-up** (resistor removed). Firmware drives the data pin open-drain for the start pulse, then releases to **input with the STM8 internal pull-up** and leaves that pull-up on whenever the pin is an input. Run hundreds of reads and watch **46978** (good) vs **46979/46980/46981** (no response / bad checksum / bad bit count). **If the internal pull-up is unreliable** (many no-response or checksum faults with a known-good sensor), add an external **4.7–10 kΩ** resistor from the DHT data line to **+5 V** and retest.
+- **Flash / SWIM safety:**
+  - **Unplug the DHT22 from PROG1 before flashing.** While firmware is running, SWIM looks like DHT start pulses; a connected sensor (or a stuck low) can confuse stm8flash and leave the MCU hard to talk to.
+  - **RST must be connected** on PROG1 for stm8flash recovery (`-R` and attach after a bad session). SWIM + GND alone is not enough when the core is wedged.
+  - Firmware delays **CFG_GCR.SWD** (SWIM→GPIO) by about **2 s** after reset. Hold the front-panel **Power** button at power-up to **skip** that disable so the debugger / stm8flash can still attach. A normal reset clears SWD again.
+  - Unplug ST-LINK from PROG1 while the sensor runs on SWIM.
 - **Protocol (single wire):**
-  - The host pulls the line low for at least 1 ms, then releases it.
+  - The host pulls the line low for **1–2 ms**, then releases it (input + internal pull-up).
   - The sensor answers 80 µs low, then 80 µs high.
-  - Then 40 bits follow. Each bit is 50 µs low, then high for about 26–28 µs (a 0) or about 70 µs (a 1).
+  - Then 40 bits follow. Each bit is 50 µs low, then high for about 26–28 µs (a 0) or about 70 µs (a 1). Bits are decoded by high duration (~50 µs threshold) with TIM2; Port D EXTI is armed for PD1 only when that pin is selected.
   - The 40 bits are: humidity ×10 (16 bits), temperature ×10 (16 bits), checksum (8 bits).
   - **Temperature sign is bit 15, sign-and-size, not two's complement.**
-- **Reading rate:** at most one reading every 2 s.
-- **Timing:** time the bits with a port-B pin-change interrupt plus a free-running timer. Do not disable interrupts for about 5 ms, or Modbus bytes will be lost.
-- **Start pulse through the series resistor:** because of the 2.4 k series resistor and the 10 k pull-up, the line only drops to about 1.0 V when the STM8 pulls it low. That should still count as low; if the sensor doesn't respond, the resistor can be jumpered.
+- **Reading rate:** at most one reading every 2 s (also wait ≥2 s after power-up / after SWD applies).
 - **Faults:** 3 bad readings in a row = sensor fault.
-- **New parameter 21, room temperature source:** 0 = built-in thermistor, 1 = DHT22. If the DHT22 is selected but fails, fall back to the thermistor and flag the fault.
+- **Parameter 21, room temperature source:** 0 = built-in thermistor, 1 = DHT22. If the DHT22 is selected but fails, fall back to the thermistor and flag the fault.
 
 ### Removed or dropped features
 

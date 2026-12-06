@@ -2,9 +2,10 @@
 
    Keeps proven path: display mux, Modbus RX IRQ + HSE 9600, EEPROM
    settings, menu, TIM3 fan PWM / PE2 tach PI, PB4 / pin 17 → RLY1.
-   Climate via firmware/control + DHT22 on CN6:
-     PB0 / package pin 21 ← CN6 pin 2 (data); CN6 pin 1 = GND;
-     +5 V from PROG1 header (do not put VCC on the data pin).
+   Climate via firmware/control + DHT22 (FW472):
+     Default PD1 / pin 38 ← PROG1 SWIM; optional CN6/PB0 via 28508.
+     Internal pull-up first (no external R on SWIM harness); SWD ~2 s
+     delay or Power-hold skip; split fail counters 46978–46981.
      Humidity/temp → 46811/46812; fault → 46813; dew → 46816.
      Dehumidify valve/fan + dew-point gate; DHT fail → cool + flag.
 
@@ -260,7 +261,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       470u   /* 4.70 — 28503 forced fan rpm under override */
+#define FW_VERSION       472u   /* 4.72 — DHT PD1 internal PU, SWD delay, pin select */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -408,21 +409,34 @@ static unsigned char g_dbg_last_vw;
 static unsigned char g_dbg_last_fw;
 static unsigned char g_dbg_have_last;
 
-/* ---- DHT22 on CN6 pin 2 → PB0 / package pin 21 ---- */
+/* ---- DHT22: selectable CN6/PB0 or PROG1 SWIM/PD1 ---- */
 #define DHT_INTERVAL_MS   2000u
-#define DHT_START_MS      8u      /* host start low; datasheet ≥1 ms; visible on scope */
+#define DHT_START_MS      2u      /* host start low 1–2 ms (Nate FW472) */
 #define DHT_FAULT_STREAK  3u
+#define DHT_SWD_DELAY_MS  2000u   /* keep SWIM alive ~2 s after reset for stm8flash */
 /* TIM2 @ HSE/16 ≈ 1.45 µs/tick.
-   Bit0 high ~28 µs (~19 ticks), bit1 ~70 µs (~48 ticks). Mid ≈ 34. */
+   Bit0 high ~28 µs (~19 ticks), bit1 ~70 µs (~48 ticks). Mid ≈ 34 (~50 µs). */
 #define DHT_BIT1_TICKS    34u
 /* Level-wait timeouts in TIM2 ticks (~1.45 µs). */
 #define DHT_WAIT_RESP_T   300u    /* ~430 µs — presence edges */
 #define DHT_WAIT_BIT_T    200u    /* ~290 µs — per bit edge */
 
+#define DHT_PIN_PB0       0u      /* CN6 pin 2 → PB0 / package pin 21 */
+#define DHT_PIN_PD1       1u      /* PROG1 SWIM → PD1 / package pin 38 */
+
+#define DHT_FAIL_NORESP   1u
+#define DHT_FAIL_BITS     2u
+#define DHT_FAIL_CSUM     3u
+
 static unsigned int  g_dht_last_ms;
 static unsigned char g_dht_fault;         /* 46813 sticky until good streak */
 static unsigned char g_dht_fail_streak;
 static unsigned int  g_dht_fail_count;    /* 46914 cumulative fails */
+static unsigned int  g_dht_ok_count;      /* 46978 good reads */
+static unsigned int  g_dht_fail_noresp;   /* 46979 */
+static unsigned int  g_dht_fail_csum;     /* 46980 */
+static unsigned int  g_dht_fail_bits;     /* 46981 */
+static unsigned int  g_dht_exti_edges;    /* 46982 EXTI edge count (debug) */
 static unsigned int  g_dht_humid_x10;     /* 46811 */
 static int           g_dht_temp_tf;       /* 46812 tenths °F */
 static int           g_dht_dew_tf;        /* 46816 */
@@ -431,6 +445,9 @@ static int           g_therm_room_tf;     /* raw thermistor room */
 static unsigned char g_dht_last_bits;     /* bits seen last attempt (→ 46919 hi) */
 static unsigned char g_dht_bit_i;
 static unsigned char g_dht_hi_one[40];
+static unsigned char g_dht_pin;           /* 28506: 0=PB0, 1=PD1 (default) */
+static unsigned char g_swd_skip;          /* 1 = Power held at boot — leave SWIM on */
+static unsigned char g_swd_done;          /* 1 = CFG_GCR.SWD already applied */
 
 /* ---- IR remote REC1 → PE0 / package pin 36 (NEC demod, active-low) ----
    TIM2 free-runs (~1.45 µs/tick) for pulse timing. Port-E EXTI is not used
@@ -574,6 +591,9 @@ static void control_tick(void);
 static unsigned int input_get(unsigned int addr);
 static void dht22_init(void);
 static void dht22_poll(void);
+static void dht_swd_service(void);
+static void dht_apply_swd(void);
+static void dht_line_release(void);
 static void mode_cycle_next(void);
 static void fan_button_cycle(void);
 static void sp_show_clear(void);
@@ -1831,6 +1851,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28505u: return (unsigned int)g_ir_learn; /* 0 off; 1..5 learn slot */
     case 28506u: return (unsigned int)g_ir_dump_base; /* pulse dump start idx */
     case 28507u: return (unsigned int)g_ir_raw_arm;   /* 1 = raw tick dump */
+    case 28508u: return (unsigned int)g_dht_pin;      /* 0=CN6/PB0, 1=SWIM/PD1 */
     case 28510u: return (unsigned int)g_set.ir_power;
     case 28511u: return (unsigned int)g_set.ir_mode;
     case 28512u: return (unsigned int)g_set.ir_fan;
@@ -1838,7 +1859,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28514u: return (unsigned int)g_set.ir_down;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46977u) {
+        if (addr >= 46801u && addr <= 46985u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28514u) {
@@ -2190,6 +2211,26 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             g_ir_dump_base = 0u;
         }
         break;
+    case 28508u:
+        /* DHT data pin: 0 = CN6/PB0, 1 = PROG1 SWIM/PD1. Runtime only. */
+        if (val > 1u) {
+            return 3u;
+        }
+        if ((unsigned char)val != g_dht_pin) {
+            BIT_CLR(PB_CR2, 1u << 0);
+            BIT_CLR(PD_CR2, 1u << 1);
+            g_dht_pin = (unsigned char)val;
+            if (g_dht_pin == DHT_PIN_PD1
+                && g_swd_done == 0u
+                && g_swd_skip == 0u
+                && g_ms >= DHT_SWD_DELAY_MS) {
+                dht_apply_swd();
+            } else {
+                dht_line_release();
+                g_dht_last_ms = g_ms;
+            }
+        }
+        break;
     case 28510u:
     case 28511u:
     case 28512u:
@@ -2270,6 +2311,16 @@ static unsigned int input_get(unsigned int addr)
     case 46912u: return reg_u16(g_fan_duty_t);
     case 46913u: return reg_u16(g_tach_hz_x10);
     case 46914u: return reg_u16(g_dht_fail_count); /* DHT22 failed readings */
+    case 46978u: return reg_u16(g_dht_ok_count);     /* good DHT reads */
+    case 46979u: return reg_u16(g_dht_fail_noresp);  /* no presence / no response */
+    case 46980u: return reg_u16(g_dht_fail_csum);    /* bad checksum / range */
+    case 46981u: return reg_u16(g_dht_fail_bits);    /* incomplete bit frame */
+    case 46982u: return reg_u16(g_dht_exti_edges);   /* EXTI edge count (debug) */
+    case 46983u: return (unsigned int)g_dht_pin;     /* mirror of 28508 */
+    case 46984u:
+        /* SWIM/SWD state: bit0=SWD applied, bit1=Power-hold skip. */
+        return (unsigned int)((g_swd_done != 0u) ? 1u : 0u)
+             | (unsigned int)((g_swd_skip != 0u) ? 2u : 0u);
     case 46915u: return reg_u16(g_mb_ok);
     case 46916u: return reg_u16(g_mb_crc_err);
     case 46917u: return reg_u16(g_ee_writes);
@@ -2419,9 +2470,9 @@ static unsigned int input_get(unsigned int addr)
         }
     }
     default:
-        /* Contiguous poll window: holes in 46801–46977 are 0 stubs so a
+        /* Contiguous poll window: holes in 46801–46985 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46977u) {
+        if (addr >= 46801u && addr <= 46985u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -2927,10 +2978,14 @@ static void refresh_patterns(void)
     show_two_digits(whole);
 }
 
-/* ---- DHT22 (AM2302): CN6 pin 2 → PB0 / pin 21; CN6 pin 1 = GND;
-   +5 V from PROG1. Start = ~8 ms OD low. Bits = tight TIM2 poll of PB0
-   (EXTI only got ~13/40 — edges too fast vs ISR latency). Global IRQs stay
-   on so Modbus RX is not masked for the ~5 ms frame. ---- */
+/* ---- DHT22 (AM2302) FW472
+   Selectable pin (28508): 0 = CN6/PB0 pin 21, 1 = PROG1 SWIM/PD1 pin 38.
+   No external pull-up on the SWIM harness — use STM8 internal pull-up first.
+   SWIM: delay CFG_GCR.SWD ~2 s after reset, or skip if Power (PE5) held at
+   boot so stm8flash can still attach. Start = 1–2 ms open-drain low, then
+   input + internal pull-up. Port D EXTI (EXTI3) armed for PD1 only when that
+   pin is selected; bit decode stays TIM2 poll (~50 µs high threshold).
+   Unplug DHT from SWIM before flashing; RST required for stm8flash recovery. ---- */
 
 static unsigned int tim2_cnt(void)
 {
@@ -2946,31 +3001,73 @@ static unsigned int tim2_cnt(void)
     return (unsigned int)(((unsigned int)h1 << 8) | (unsigned int)lo);
 }
 
-static unsigned char dht_pb0(void)
+static unsigned char dht_line_read(void)
 {
-    return (unsigned char)((PB_IDR >> 0) & 1u);
+    if (g_dht_pin == DHT_PIN_PB0) {
+        return (unsigned char)((PB_IDR >> 0) & 1u);
+    }
+    return (unsigned char)((PD_IDR >> 1) & 1u);
 }
 
+/* Idle: input + internal pull-up; EXTI only on the selected data pin. */
 static void dht_line_release(void)
 {
-    /* Input floating — external 10 kΩ pull-up on CN6 side holds the line. */
-    BIT_CLR(PB_CR2, 1u << 0); /* no EXTI */
-    BIT_CLR(PB_DDR, 1u << 0);
-    BIT_CLR(PB_CR1, 1u << 0); /* no internal pull-up */
-    BIT_CLR(PB_ODR, 1u << 0);
+    BIT_CLR(PB_CR2, 1u << 0);
+    BIT_CLR(PD_CR2, 1u << 1);
+
+    if (g_dht_pin == DHT_PIN_PB0) {
+        BIT_CLR(PB_DDR, 1u << 0);
+        BIT_SET(PB_CR1, 1u << 0); /* internal pull-up while input */
+        BIT_CLR(PB_ODR, 1u << 0);
+        BIT_SET(PB_CR2, 1u << 0); /* EXTI Port B — PB0 only */
+        return;
+    }
+
+    /* PD1: only drive as GPIO after SWD, or while SWIM intentionally left on
+       we still configure pull-up but leave EXTI/SWIM alone until SWD. */
+    BIT_CLR(PD_DDR, 1u << 1);
+    BIT_SET(PD_CR1, 1u << 1); /* internal pull-up while input */
+    BIT_CLR(PD_ODR, 1u << 1);
+    if (g_swd_done != 0u) {
+        BIT_SET(PD_CR2, 1u << 1); /* EXTI Port D (EXTI3) — PD1 only */
+    }
+}
+
+/* Capture path: input + pull-up, EXTI off so TIM2 edge waits stay tight. */
+static void dht_line_release_quiet(void)
+{
+    if (g_dht_pin == DHT_PIN_PB0) {
+        BIT_CLR(PB_CR2, 1u << 0);
+        BIT_CLR(PB_DDR, 1u << 0);
+        BIT_SET(PB_CR1, 1u << 0);
+        BIT_CLR(PB_ODR, 1u << 0);
+        return;
+    }
+    BIT_CLR(PD_CR2, 1u << 1);
+    BIT_CLR(PD_DDR, 1u << 1);
+    BIT_SET(PD_CR1, 1u << 1);
+    BIT_CLR(PD_ODR, 1u << 1);
 }
 
 static void dht_line_drive_low(void)
 {
     /* Open-drain low (1-wire style). */
-    BIT_CLR(PB_CR2, 1u << 0);
-    BIT_CLR(PB_ODR, 1u << 0);
-    BIT_CLR(PB_CR1, 1u << 0); /* open-drain */
-    BIT_SET(PB_DDR, 1u << 0);
-    BIT_CLR(PB_ODR, 1u << 0);
+    if (g_dht_pin == DHT_PIN_PB0) {
+        BIT_CLR(PB_CR2, 1u << 0);
+        BIT_CLR(PB_ODR, 1u << 0);
+        BIT_CLR(PB_CR1, 1u << 0); /* open-drain */
+        BIT_SET(PB_DDR, 1u << 0);
+        BIT_CLR(PB_ODR, 1u << 0);
+        return;
+    }
+    BIT_CLR(PD_CR2, 1u << 1);
+    BIT_CLR(PD_ODR, 1u << 1);
+    BIT_CLR(PD_CR1, 1u << 1); /* open-drain */
+    BIT_SET(PD_DDR, 1u << 1);
+    BIT_CLR(PD_ODR, 1u << 1);
 }
 
-/* Wait until PB0 == level or TIM2 timeout. Returns 1 on success.
+/* Wait until data line == level or TIM2 timeout. Returns 1 on success.
    Also aborts if TIM2 CNTR never advances (wrong register map / clock),
    so a dead timer cannot hang the main loop and starve Modbus forever. */
 static unsigned char dht_wait_level(unsigned char level, unsigned int timeout_ticks)
@@ -2983,7 +3080,7 @@ static unsigned char dht_wait_level(unsigned char level, unsigned int timeout_ti
     t0 = tim2_cnt();
     last = t0;
     guard = 0u;
-    while (dht_pb0() != level) {
+    while (dht_line_read() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
@@ -3002,14 +3099,67 @@ static unsigned char dht_wait_level(unsigned char level, unsigned int timeout_ti
     return 1u;
 }
 
+static void dht_exti_sensitivity_init(void)
+{
+    /* Port B + Port D: both edges (shared per port; DHT is the user). */
+    EXTI_CR1 = (unsigned char)((EXTI_CR1 & (unsigned char)~EXTI_CR1_P1IS_MASK)
+                               | EXTI_CR1_P1IS_BOTH);
+    EXTI_CR1 = (unsigned char)((EXTI_CR1 & (unsigned char)~EXTI_CR1_P3IS_MASK)
+                               | EXTI_CR1_P3IS_BOTH);
+}
+
+static void dht_apply_swd(void)
+{
+    CFG_GCR = (unsigned char)(CFG_GCR | CFG_GCR_SWD);
+    g_swd_done = 1u;
+    /* Fresh ≥2 s quiet after SWIM→GPIO before first DHT start pulse. */
+    g_dht_last_ms = g_ms;
+    dht_line_release();
+}
+
+/* Delayed SWD, or never if Power was held at boot (debugger attach). */
+static void dht_swd_service(void)
+{
+    if (g_swd_done != 0u) {
+        return;
+    }
+    if (g_swd_skip != 0u) {
+        return;
+    }
+    if (g_dht_pin != DHT_PIN_PD1) {
+        return;
+    }
+    if (g_ms < DHT_SWD_DELAY_MS) {
+        return;
+    }
+    dht_apply_swd();
+}
+
+void portb_isr(void) __interrupt(PORTB_IRQ)
+{
+    /* DHT on PB0 only — other Port B pins must keep CR2 clear for EXTI. */
+    if (g_dht_pin == DHT_PIN_PB0) {
+        if (g_dht_exti_edges < 65535u) {
+            g_dht_exti_edges++;
+        }
+    }
+}
+
+void portd_isr(void) __interrupt(PORTD_IRQ)
+{
+    /* EXTI3 / Port D: PD1 DHT only. PD0/2/4/5/6 must not enable input EXTI. */
+    if (g_dht_pin == DHT_PIN_PD1) {
+        if (g_dht_exti_edges < 65535u) {
+            g_dht_exti_edges++;
+        }
+    }
+}
+
 static void dht22_init(void)
 {
     TIM1_CCER1 = 0x00;
     TIM1_CCER2 = 0x00;
     TIM1_BKR = 0x00;
-
-    /* PB0 digital — keep Schmitt trigger enabled. */
-    ADC_TDRL = (unsigned char)(ADC_TDRL & (unsigned char)~(1u << 0));
 
     /* TIM2 free-running: HSE 11.0592 MHz / 16 ≈ 691 kHz (~1.45 µs). */
     TIM2_CR1 = 0x00;
@@ -3021,12 +3171,26 @@ static void dht22_init(void)
     TIM2_EGR = TIM2_EGR_UG;
     TIM2_CR1 = TIM2_CR1_CEN;
 
+    if (g_dht_pin != DHT_PIN_PB0) {
+        g_dht_pin = DHT_PIN_PD1;
+    }
+    g_swd_done = 0u;
+    /* g_swd_skip set in main() from Power held at boot, before this call. */
+
+    dht_exti_sensitivity_init();
+    /* Do NOT set CFG_GCR.SWD here — dht_swd_service() after ~2 s, unless
+       Power-held skip leaves SWIM for stm8flash. */
     dht_line_release();
 
     g_dht_last_ms = g_ms;
     g_dht_fault = 1u; /* until first good read */
     g_dht_fail_streak = 0u;
     g_dht_fail_count = 0u;
+    g_dht_ok_count = 0u;
+    g_dht_fail_noresp = 0u;
+    g_dht_fail_csum = 0u;
+    g_dht_fail_bits = 0u;
+    g_dht_exti_edges = 0u;
     g_dht_humid_x10 = 0u;
     g_dht_temp_tf = 0;
     g_dht_dew_tf = 0;
@@ -3035,11 +3199,24 @@ static void dht22_init(void)
     g_dht_bit_i = 0u;
 }
 
-static void dht22_on_fail(void)
+static void dht22_on_fail(unsigned char reason)
 {
     g_dht_last_bits = g_dht_bit_i;
     if (g_dht_fail_count < 65535u) {
         g_dht_fail_count++;
+    }
+    if (reason == DHT_FAIL_NORESP) {
+        if (g_dht_fail_noresp < 65535u) {
+            g_dht_fail_noresp++;
+        }
+    } else if (reason == DHT_FAIL_BITS) {
+        if (g_dht_fail_bits < 65535u) {
+            g_dht_fail_bits++;
+        }
+    } else if (reason == DHT_FAIL_CSUM) {
+        if (g_dht_fail_csum < 65535u) {
+            g_dht_fail_csum++;
+        }
     }
     if (g_dht_fail_streak < 255u) {
         g_dht_fail_streak++;
@@ -3064,6 +3241,9 @@ static void dht22_on_ok(const dht22_sample_t *s)
     g_dht_valid = 1u;
     g_dht_fail_streak = 0u;
     g_dht_fault = 0u;
+    if (g_dht_ok_count < 65535u) {
+        g_dht_ok_count++;
+    }
     dht_line_release();
 }
 
@@ -3117,24 +3297,38 @@ static void dht22_poll(void)
     dht22_sample_t sample;
     unsigned char rc;
 
+    /* PD1 needs SWD before GPIO start pulses; Power-hold leaves SWIM for flash. */
+    if (g_dht_pin == DHT_PIN_PD1) {
+        if (g_swd_skip != 0u) {
+            return;
+        }
+        if (g_swd_done == 0u) {
+            return;
+        }
+    }
+
     now = g_ms;
     if ((unsigned int)(now - g_dht_last_ms) < DHT_INTERVAL_MS) {
         return;
     }
     g_dht_last_ms = now;
 
-    /* Host start: ~8 ms low (mux kept alive). */
+    /* Host start: 1–2 ms open-drain low (mux kept alive). */
     dht_line_drive_low();
     t0 = g_ms;
     while ((unsigned int)(g_ms - t0) < DHT_START_MS) {
         tick_service();
         mux_poll();
     }
-    dht_line_release();
+    dht_line_release_quiet();
 
     /* Immediate tight poll — sensor answers within tens of µs. */
     if (dht_capture_bits() == 0u) {
-        dht22_on_fail();
+        if (g_dht_bit_i == 0u) {
+            dht22_on_fail(DHT_FAIL_NORESP);
+        } else {
+            dht22_on_fail(DHT_FAIL_BITS);
+        }
         return;
     }
 
@@ -3145,7 +3339,7 @@ static void dht22_poll(void)
     } else {
         /* Full 40 bits but bad checksum / range — still report 40. */
         g_dht_bit_i = 40u;
-        dht22_on_fail();
+        dht22_on_fail(DHT_FAIL_CSUM);
     }
 }
 
@@ -5508,6 +5702,9 @@ void main(void)
     settings_load();
     fan_init();
     valve_init();
+    /* Hold front-panel Power at power-up to keep SWIM for stm8flash/debug. */
+    g_swd_skip = btn_power();
+    g_dht_pin = DHT_PIN_PD1;
     dht22_init();
     sample_sensors();
     since_sample = 0u;
@@ -5534,6 +5731,7 @@ void main(void)
         ir_poll();
         tach_poll();
         fan_loop();
+        dht_swd_service();
         dht22_poll();
         control_tick();
 
