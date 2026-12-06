@@ -67,6 +67,10 @@
 #define CLK_SWCR_SWIF   0x08
 #define CLK_PCKENR1_TIM4 0x10
 
+/* Option / config: disable SWIM so PD1 (package pin 38) is GPIO. */
+#define CFG_GCR     REG(0x7F60)
+#define CFG_GCR_SWD 0x01  /* 1 = SWIM off, pin usable as I/O */
+
 /* Beeper. Reset leaves it off. Writing 0 keeps it off. */
 #define BEEP_CSR REG(0x50F3)
 

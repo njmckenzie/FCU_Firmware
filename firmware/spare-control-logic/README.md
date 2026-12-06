@@ -4,13 +4,15 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
 
 - **PB4 (package pin 17)** → ULN2003A IN3 → **RLY1** → water valve  
 - Fan: **PD2 / pin 39** PWM (active low), **PE2 / pin 34** tach  
-- **DHT22 / AM2302 on CN6:**  
-  - **CN6 pin 2** → **PB0 / package pin 21** (data)  
-  - **CN6 pin 1** = GND  
-  - **+5 V from PROG1** (do not swap VCC onto the data pin)  
-- FW **46901 = 469** (P5 coil fault display; IR stateless: SP from b4; units from bit6)
+- **DHT22 / AM2302 on PROG1 (FW471+):**  
+  - **PROG1 SWIM** → **PD1 / package pin 38** (data)  
+  - **PROG1 GND**  
+  - **PROG1 +5 V** (do not put +5 V on the data pin)  
+  - External **~4.7–10 kΩ** pull-up data→+5 V if the harness does not include one  
+  - **Unplug ST-LINK** while the sensor runs; flash with sensor off SWIM  
+- FW **46901 = 471** (DHT on PROG1 SWIM; prior: P5 display, IR, 28503 override)
 
-**Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only.  
+**Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only when programming.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
 
 **FW 406:** ~18 ms OD start on **PB0 / pin 21**, then tight TIM2 poll of the 40 bit pulses (EXTI dropped edges). Global IRQs stay on.
@@ -232,7 +234,7 @@ Freeze/faults still win.
 
 **Primary (no new clip):** use the USB–RS-485 adapter you already have.
 
-1. Confirm spare board and DHT22 hookup unchanged (CN6 pin 1 GND, CN6 pin 2 → **PB0 / pin 21**, +5 V from PROG1).
+1. Confirm spare board and DHT22 on **PROG1** (SWIM → **PD1 / pin 38**, GND, +5 V). ST-LINK unplugged while running.
 2. After Nate OK to flash the tip image, expect **46901 = 469**. With **28301=0**, digits and LEDs should be dark. Mode LEDs must match **28302**; speed LEDs must match **28303**.
 3. Watch live why-codes:
    `mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 2 /dev/ttyUSB0`
@@ -258,9 +260,9 @@ cd tools/control-harness && make run
 
 ## Nate bench (after OK to flash)
 
-1. Confirm **spare** board. DHT22: CN6 pin1 GND, CN6 pin2 data→PB0/pin21, **+5 V from PROG1**.
+1. Confirm **spare** board. DHT22 on **PROG1**: data on **SWIM** (**PD1 / pin 38**), **GND**, **+5 V** (FW471+). Unplug ST-LINK before running the sensor.
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
-3. ST-LINK: **SWIM / GND / RST** only when flashing.
+3. ST-LINK: **SWIM / GND / RST** only when flashing (sensor disconnected from SWIM).
 4. `cd firmware/spare-control-logic && make && make flash`
 5. Expect **46901 = 469** (current tip). Older flash notes below may say 414; trust the header version.
 

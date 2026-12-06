@@ -55,12 +55,12 @@ Where the bench work stands. Details live under `firmware/` READMEs, `docs/user-
 - **Digit 2 (PC7) = left**; **Digit 1 (PG0) = right**.
 - Segment / LED map from segment-finder walk (after one M = active-low): digits share Q0=g … Q5=dp … Q7=c; **LED9 heat = Q3**, **LED7 cool = Q4**; LED1+2+3 share Q5. (No LED8.)
 - Build-step images on **main**: display-walk, count-test, sensor-display, modbus-reads, settings-writes (FW 205), fan-loop (FW 310), valve-relay (FW 401).
-- `firmware/spare-control-logic` — spare image **FW470** (`46901 = 470`) adds **28503** forced fan rpm under bench override; bench was last flashed **FW469** until Nate OK. Climate valve + PI fan + DHT22 + Gree IR; matrix **B01–B19 / B21 Passed** (B20 deferred).
+- `firmware/spare-control-logic` — spare image **FW471** (`46901 = 471`): DHT22 data on **PROG1 SWIM → PD1 / package pin 38** (GND / +5 V on PROG1); **28503** forced fan under override (FW470+). Climate valve + PI fan + Gree IR; matrix **B01–B19 / B21–B22 Passed** (B20 pending DHT on SWIM).
   - Climate **SP gate** (FW416+): Cool/Heat/Auto fan target **0** when setpoint achieved (fixed speeds included). Fan-only unchanged; dehum uses RH/dew gates.
   - Modbus: **28420** wire °F/°C vs **28319** panel units; gap/stub reads return **0** (B17); settings menu / EEPROM / **28321** address (B14–B16).
   - Faults: **P4** room, **P5** coil (FW469 digit display), **E0** tach; room fault closes valve and stops fan; coil fault closes valve in cool and stops fan (B18/B19).
   - IR (FW467+): stateless Gree apply — absolute °F `(b4 & 0x3F) + 60` (bit7 set), sticky units from **b4 bit6** (1 = °C), **b1** °C parity check. NEC learn map still present for Power/Mode/Fan/Up/Down.
-  - DHT22 on **CN6 pin 2 → PB0 / pin 21** (GND CN6 pin 1, **+5 V from PROG1**). Matrix **B20** (room source = DHT22) still deferred.
+  - DHT22 (FW471+): **PROG1 SWIM** data → **PD1 / pin 38**; **PROG1 GND** and **PROG1 +5 V**. Unplug ST-LINK before running the sensor. Firmware sets **CFG_GCR.SWD** so SWIM is GPIO; reset restores SWIM for programming.
 
 **Still ahead:** EEPROM save of some 284xx tuning live edits, PID step test in the unit, **B20** DHT room-source campaign, **B21** reset-cause scoring (see **46903** note), optional IR features (F.Cool / timers / sleep), gain scheduling / param 07 enforcement.
 
@@ -143,7 +143,7 @@ The pin numbers are the physical package pins. Nate's original count started at 
 | 35 | PE1 | 74HC164 data | **True open-drain pin** (I2C SCL alternate function); 19.5 k pull-up on the display board |
 | 36 | PE0 | IR receiver REC1 | NEC demod (FW 418); command bytes learned via Modbus or `IR_DEF_*` |
 | 37 | PD0 | 74HC164 clock | |
-| 38 | SWIM | Programming | PROG1 |
+| 38 | PD1 (SWIM) | Programming **or** DHT22 data (FW471+) | PROG1 SWIM |
 | 39 | PD2 (TIM3_CH1) | Fan speed PWM → IC3 → fan Vsp | **Active low** |
 | 41 | PD4 | RS-485 driver enable (DE) via 1 k | High = transmit |
 | 42 | PD5 | UART2 TX | |
@@ -295,9 +295,9 @@ The PID drives the **fan speed** smoothly; the **valve** only switches on and of
   Otherwise the fan is off, so water on a wet coil is not blown back into the room.
 - **Dew point:** calculated from the DHT22's temperature and humidity. A simple approximation or a lookup table is fine; target accuracy is about 1 °F.
 
-### External sensor: DHT22 (AM2302) on CN6
+### External sensor: DHT22 (AM2302) on PROG1 (FW471+)
 
-- **Wiring:** data on CN6 pin 2 (PB0), ground on CN6 pin 1, **+5 V from the PROG1 header**.
+- **Wiring:** data on **PROG1 SWIM** (**PD1 / package pin 38**), ground on **PROG1 GND**, **+5 V on PROG1 +5**. Add an external **~4.7–10 kΩ** pull-up from data to +5 V if the harness does not already include one. **Unplug ST-LINK** from PROG1 while the sensor runs. Do not use CN6 / PB0 for this path.
 - **Protocol (single wire):**
   - The host pulls the line low for at least 1 ms, then releases it.
   - The sensor answers 80 µs low, then 80 µs high.

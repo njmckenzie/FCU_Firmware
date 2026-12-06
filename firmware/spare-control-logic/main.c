@@ -2,8 +2,8 @@
 
    Keeps proven path: display mux, Modbus RX IRQ + HSE 9600, EEPROM
    settings, menu, TIM3 fan PWM / PE2 tach PI, PB4 / pin 17 → RLY1.
-   Climate via firmware/control + DHT22 on CN6:
-     PB0 / package pin 21 ← CN6 pin 2 (data); CN6 pin 1 = GND;
+   Climate via firmware/control + DHT22 on PROG1 SWIM:
+     PD1 / package pin 38 ← PROG1 SWIM (data); PROG1 GND / +5 V;
      +5 V from PROG1 header (do not put VCC on the data pin).
      Humidity/temp → 46811/46812; fault → 46813; dew → 46816.
      Dehumidify valve/fan + dew-point gate; DHT fail → cool + flag.
@@ -260,7 +260,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       470u   /* 4.70 — 28503 forced fan rpm under override */
+#define FW_VERSION       471u   /* 4.71 — DHT22 on PROG1 SWIM (PD1 / pin 38) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -408,7 +408,7 @@ static unsigned char g_dbg_last_vw;
 static unsigned char g_dbg_last_fw;
 static unsigned char g_dbg_have_last;
 
-/* ---- DHT22 on CN6 pin 2 → PB0 / package pin 21 ---- */
+/* ---- DHT22 on PROG1 SWIM → PD1 / package pin 38 ---- */
 #define DHT_INTERVAL_MS   2000u
 #define DHT_START_MS      8u      /* host start low; datasheet ≥1 ms; visible on scope */
 #define DHT_FAULT_STREAK  3u
@@ -2927,10 +2927,13 @@ static void refresh_patterns(void)
     show_two_digits(whole);
 }
 
-/* ---- DHT22 (AM2302): CN6 pin 2 → PB0 / pin 21; CN6 pin 1 = GND;
-   +5 V from PROG1. Start = ~8 ms OD low. Bits = tight TIM2 poll of PB0
-   (EXTI only got ~13/40 — edges too fast vs ISR latency). Global IRQs stay
-   on so Modbus RX is not masked for the ~5 ms frame. ---- */
+/* ---- DHT22 (AM2302): PROG1 SWIM → PD1 / package pin 38; PROG1 GND / +5 V.
+   CFG_GCR.SWD disables SWIM so PD1 is GPIO. Start = ~8 ms OD low. Bits =
+   tight TIM2 poll of PD1 (EXTI was too slow). Global IRQs stay on so Modbus
+   RX is not masked for the ~5 ms frame. ST-LINK must be unplugged from SWIM
+   while the sensor runs. Reset clears SWD so programming works again. ---- */
+
+#define DHT_PIN_MASK (1u << 1) /* PD1 */
 
 static unsigned int tim2_cnt(void)
 {
@@ -2946,31 +2949,31 @@ static unsigned int tim2_cnt(void)
     return (unsigned int)(((unsigned int)h1 << 8) | (unsigned int)lo);
 }
 
-static unsigned char dht_pb0(void)
+static unsigned char dht_line_read(void)
 {
-    return (unsigned char)((PB_IDR >> 0) & 1u);
+    return (unsigned char)((PD_IDR >> 1) & 1u);
 }
 
 static void dht_line_release(void)
 {
-    /* Input floating — external 10 kΩ pull-up on CN6 side holds the line. */
-    BIT_CLR(PB_CR2, 1u << 0); /* no EXTI */
-    BIT_CLR(PB_DDR, 1u << 0);
-    BIT_CLR(PB_CR1, 1u << 0); /* no internal pull-up */
-    BIT_CLR(PB_ODR, 1u << 0);
+    /* Input floating — external ~4.7–10 kΩ pull-up to +5 V holds the line. */
+    BIT_CLR(PD_CR2, DHT_PIN_MASK); /* no EXTI */
+    BIT_CLR(PD_DDR, DHT_PIN_MASK);
+    BIT_CLR(PD_CR1, DHT_PIN_MASK); /* no internal pull-up */
+    BIT_CLR(PD_ODR, DHT_PIN_MASK);
 }
 
 static void dht_line_drive_low(void)
 {
     /* Open-drain low (1-wire style). */
-    BIT_CLR(PB_CR2, 1u << 0);
-    BIT_CLR(PB_ODR, 1u << 0);
-    BIT_CLR(PB_CR1, 1u << 0); /* open-drain */
-    BIT_SET(PB_DDR, 1u << 0);
-    BIT_CLR(PB_ODR, 1u << 0);
+    BIT_CLR(PD_CR2, DHT_PIN_MASK);
+    BIT_CLR(PD_ODR, DHT_PIN_MASK);
+    BIT_CLR(PD_CR1, DHT_PIN_MASK); /* open-drain */
+    BIT_SET(PD_DDR, DHT_PIN_MASK);
+    BIT_CLR(PD_ODR, DHT_PIN_MASK);
 }
 
-/* Wait until PB0 == level or TIM2 timeout. Returns 1 on success.
+/* Wait until PD1 == level or TIM2 timeout. Returns 1 on success.
    Also aborts if TIM2 CNTR never advances (wrong register map / clock),
    so a dead timer cannot hang the main loop and starve Modbus forever. */
 static unsigned char dht_wait_level(unsigned char level, unsigned int timeout_ticks)
@@ -2983,7 +2986,7 @@ static unsigned char dht_wait_level(unsigned char level, unsigned int timeout_ti
     t0 = tim2_cnt();
     last = t0;
     guard = 0u;
-    while (dht_pb0() != level) {
+    while (dht_line_read() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
             return 0u;
@@ -3008,8 +3011,8 @@ static void dht22_init(void)
     TIM1_CCER2 = 0x00;
     TIM1_BKR = 0x00;
 
-    /* PB0 digital — keep Schmitt trigger enabled. */
-    ADC_TDRL = (unsigned char)(ADC_TDRL & (unsigned char)~(1u << 0));
+    /* Disable SWIM so PD1 / pin 38 is ordinary GPIO (cleared again on reset). */
+    CFG_GCR = (unsigned char)(CFG_GCR | CFG_GCR_SWD);
 
     /* TIM2 free-running: HSE 11.0592 MHz / 16 ≈ 691 kHz (~1.45 µs). */
     TIM2_CR1 = 0x00;
