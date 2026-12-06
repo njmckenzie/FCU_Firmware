@@ -1,0 +1,183 @@
+{
+  "when": "2026-12-06 12:29:41",
+  "tz": "America/New_York",
+  "series": [
+    {
+      "t": "12:28:21",
+      "room": 675,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:28:26",
+      "room": 675,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:28:32",
+      "room": 673,
+      "coil": 680,
+      "valve": 1,
+      "target": 522,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:28:37",
+      "room": 673,
+      "coil": 680,
+      "valve": 1,
+      "target": 522,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:28:42",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:28:48",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:28:53",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:28:58",
+      "room": 673,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:04",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:09",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:14",
+      "room": 673,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:20",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:25",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:30",
+      "room": 671,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:36",
+      "room": 673,
+      "coil": 680,
+      "valve": 1,
+      "target": 533,
+      "blocked": 0,
+      "vw": 12,
+      "fw": 7,
+      "mode": 4
+    },
+    {
+      "t": "12:29:41",
+      "room": 673,
+      "coil": 680,
+      "valve": 1,
+      "target": 0,
+      "blocked": 1,
+      "vw": 12,
+      "fw": 3,
+      "mode": 4
+    }
+  ],
+  "pass": true
+}
