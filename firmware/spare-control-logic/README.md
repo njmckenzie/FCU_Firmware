@@ -4,13 +4,14 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
 
 - **PB4 (package pin 17)** → ULN2003A IN3 → **RLY1** → water valve  
 - Fan: **PD2 / pin 39** PWM (active low), **PE2 / pin 34** tach  
-- **DHT22 / AM2302 on PROG1 (FW471+):**  
-  - **PROG1 SWIM** → **PD1 / package pin 38** (data)  
-  - **PROG1 GND**  
-  - **PROG1 +5 V** (do not put +5 V on the data pin)  
-  - External **~4.7–10 kΩ** pull-up data→+5 V if the harness does not include one  
-  - **Unplug ST-LINK** while the sensor runs; flash with sensor off SWIM  
-- FW **46901 = 471** (DHT on PROG1 SWIM; prior: P5 display, IR, 28503 override)
+- **DHT22 / AM2302 (FW472):**  
+  - Default **PROG1 SWIM** → **PD1 / package pin 38** (data); **PROG1 GND** / **+5 V**  
+  - Selectable **CN6/PB0** via **28508** (0=PB0, 1=PD1)  
+  - **No external pull-up** on the SWIM harness — firmware uses STM8 **internal pull-up** first  
+  - If internal pull-up proves unreliable over many reads, add **4.7–10 kΩ** data→+5 V  
+  - **Unplug DHT from SWIM before flashing**; connect **RST** for stm8flash recovery  
+  - SWD disable delayed ~2 s after reset; hold **Power** at boot to keep SWIM for flash/debug  
+- FW **46901 = 472** (internal PU / SWD delay / pin select / split fail counters)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only when programming.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -179,15 +180,23 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **46812** | R | DHT22 temperature, tenths °F (always DHT22; 32767 if invalid) |
 | **46813** | R | DHT22 fault (1 = fault; also locks out dehumidify) |
 | **46816** | R | Room dew point, tenths °F |
-| **46914** | R | DHT22 failed-reading count |
+| **46914** | R | DHT22 failed-reading count (all reasons) |
 | **46919** | R | Lo = EEPROM load flag; **hi = DHT bits captured last try** (40 = full frame) |
+| **46978** | R | DHT good-read count |
+| **46979** | R | DHT fails: no response / no presence |
+| **46980** | R | DHT fails: bad checksum / range |
+| **46981** | R | DHT fails: bad / incomplete bit count |
+| **46982** | R | DHT EXTI edge count (debug) |
+| **46983** | R | DHT pin mirror (0=PB0, 1=PD1) |
+| **46984** | R | SWIM state: bit0=SWD applied, bit1=Power-hold skip |
+| **28508** | R/W | DHT pin select: **0 = CN6/PB0**, **1 = PROG1 SWIM/PD1** |
 | **28328** | R/W | Room temp source: 0 thermistor, 1 DHT22 (falls back on fault) |
 | **28329** | R/W | Humidity target % RH (default 50) |
 | **28413** | R/W | Humidity band % RH (default 3) |
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**428**) |
+| **46901** | R | Firmware version (**472**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |

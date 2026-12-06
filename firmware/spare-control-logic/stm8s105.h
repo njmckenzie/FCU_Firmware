@@ -180,11 +180,16 @@
 #define UART2_RX_IRQ 21
 /* IRQ4 = EXTI Port B (DHT22 data on PB0 / pin 21). */
 #define PORTB_IRQ 4
+/* IRQ6 = EXTI Port D (DHT22 data on PD1 / pin 38 when selected). */
+#define PORTD_IRQ 6
 /* IRQ7 = EXTI Port E (tach on PE2; filter PE1 in ISR). */
 #define PORTE_IRQ 7
 
 /* EXTI_CR1 Port B sensitivity bits 3:2 — both edges. */
 #define EXTI_CR1_P1IS_MASK 0x0Cu
 #define EXTI_CR1_P1IS_BOTH 0x0Cu
+/* EXTI_CR1 Port D sensitivity bits 7:6 — both edges. */
+#define EXTI_CR1_P3IS_MASK 0xC0u
+#define EXTI_CR1_P3IS_BOTH 0xC0u
 
 #endif
