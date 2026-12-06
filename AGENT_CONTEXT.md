@@ -55,7 +55,7 @@ Where the bench work stands. Details live under `firmware/` READMEs, `docs/user-
 - **Digit 2 (PC7) = left**; **Digit 1 (PG0) = right**.
 - Segment / LED map from segment-finder walk (after one M = active-low): digits share Q0=g … Q5=dp … Q7=c; **LED9 heat = Q3**, **LED7 cool = Q4**; LED1+2+3 share Q5. (No LED8.)
 - Build-step images on **main**: display-walk, count-test, sensor-display, modbus-reads, settings-writes (FW 205), fan-loop (FW 310), valve-relay (FW 401).
-- `firmware/spare-control-logic` — current spare image **FW469** (`46901 = 469`): climate valve + PI fan + DHT22 + Gree IR; matrix **B01–B19 Passed**.
+- `firmware/spare-control-logic` — spare image **FW470** (`46901 = 470`) adds **28503** forced fan rpm under bench override; bench was last flashed **FW469** until Nate OK. Climate valve + PI fan + DHT22 + Gree IR; matrix **B01–B19 / B21 Passed** (B20 deferred).
   - Climate **SP gate** (FW416+): Cool/Heat/Auto fan target **0** when setpoint achieved (fixed speeds included). Fan-only unchanged; dehum uses RH/dew gates.
   - Modbus: **28420** wire °F/°C vs **28319** panel units; gap/stub reads return **0** (B17); settings menu / EEPROM / **28321** address (B14–B16).
   - Faults: **P4** room, **P5** coil (FW469 digit display), **E0** tach; room fault closes valve and stops fan; coil fault closes valve in cool and stops fan (B18/B19).
@@ -445,6 +445,7 @@ Plain English for Nate:
 
 - **28501** = override enable (0/1). Auto-clears after **30 min** or on restart. Not saved to EEPROM. **New in our firmware** (not original Chiltrix).
 - **28502** = forced valve state (0/1) while override is on. Min on/off times (**28411/28412**) still apply.
+- **28503** = forced fan rpm while override is on (**0** = force fan off). Honored from **FW470**. Clamped to fan max (**28406**). Not saved.
 - **28504** = status verbosity (0 = compact why-codes only, 1 = also fill 46924–46929, 2 = also soft-UART on **PB7 / package pin 14**). Not saved.
 - Freeze guard and sensor faults **still apply** during override (safety wins). Also used for the PID step test.
 
@@ -452,7 +453,7 @@ Plain English for Nate:
 |---|---|---|
 | 28501 | Override enable (0/1) | Turns itself off after 30 min or on restart |
 | 28502 | Forced valve (0/1) | Minimum on/off times still apply |
-| 28503 | Forced fan rpm (0 = off) | |
+| 28503 | Forced fan rpm (0 = off) | FW470+; ignored on older builds |
 | 28504 | Status verbosity (0/1/2) | 0 compact; 1 extra 46924–46929; 2 + PB7 soft-UART |
 
 ### Input registers (04 read)
