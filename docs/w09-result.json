@@ -1,0 +1,20 @@
+{
+  "test": "W09",
+  "pass": true,
+  "open_at": "2026-12-07 17:44:05",
+  "close_at": "2026-12-07 17:49:19.403",
+  "held_s": 313.5,
+  "raise70_s_after_open": 12.1,
+  "max_lock": 300,
+  "close_snapshot": {
+    "room": "70.3\u00b0F",
+    "coil": "113.5\u00b0F",
+    "valve": 0,
+    "lock": 299,
+    "vwhy": 5,
+    "vwhy_n": "CLOSE_THRESH",
+    "28411": 300,
+    "28412": 300
+  },
+  "updated_at": "2026-12-07 17:49:18.311"
+}
