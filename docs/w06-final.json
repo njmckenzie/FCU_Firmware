@@ -1,0 +1,87 @@
+{
+  "when": "2026-12-06 20:42:28",
+  "tz": "America/New_York",
+  "pass": false,
+  "result": "Failed",
+  "ti_temp": 5,
+  "ti_restored": false,
+  "ti_left_at": 5,
+  "hit1600": true,
+  "hit1600_approx": "2026-12-06 19:37 America/New_York",
+  "I_grew": true,
+  "anti_windup_saturation": false,
+  "note": "I winds OK with Ti=5. Anti-windup fails on fan saturation: pid_hold_i only when valve closed or blocked (control.c), not when output pegged. No flash; pots alone; Ti left at 5 per Nate.",
+  "actual": "FW472 Heat room~66.4\u201366.6; Ti temporarily 5 (left at 5, not restored). 46909 wound up OK and raised 46815 to 1600 (~19:37 America/New_York). After saturate, 46909 kept climbing (e.g. 1246\u21921331) with valve open; 46922 HOLD_I clear \u2014 anti-windup on fan saturation FAIL.",
+  "code": {
+    "file": "firmware/control/control.c ctrl_tick_pid",
+    "hold_i_triggers": [
+      "valve_on==0",
+      "blocked & (COIL|FAULT|FREEZE|VALVE)"
+    ],
+    "missing": "no hold when pid_out_pct pegged / 46815 at fan max"
+  },
+  "dig_evidence": {
+    "fan_saturated": true,
+    "I_start": 1312,
+    "I_end": 1331,
+    "I_delta": 19,
+    "valve_on": 1,
+    "blocked": 0,
+    "status_bits": 25,
+    "CTRL_ST_PID_HOLD_I_set": false
+  },
+  "dig_samples_tail": [
+    {
+      "t": "2026-12-06 19:41:11",
+      "room": 666,
+      "tgt": 1600,
+      "pct": 100,
+      "I": 1312,
+      "err": 14,
+      "valve": 1,
+      "blk": 0,
+      "status_bits": 25,
+      "hold_i_bit": false,
+      "Ti": 5
+    },
+    {
+      "t": "2026-12-06 19:41:22",
+      "room": 666,
+      "tgt": 1600,
+      "pct": 100,
+      "I": 1319,
+      "err": 16,
+      "valve": 1,
+      "blk": 0,
+      "status_bits": 25,
+      "hold_i_bit": false,
+      "Ti": 5
+    },
+    {
+      "t": "2026-12-06 19:41:32",
+      "room": 664,
+      "tgt": 1600,
+      "pct": 100,
+      "I": 1324,
+      "err": 14,
+      "valve": 1,
+      "blk": 0,
+      "status_bits": 25,
+      "hold_i_bit": false,
+      "Ti": 5
+    },
+    {
+      "t": "2026-12-06 19:41:42",
+      "room": 664,
+      "tgt": 1600,
+      "pct": 100,
+      "I": 1331,
+      "err": 16,
+      "valve": 1,
+      "blk": 0,
+      "status_bits": 25,
+      "hold_i_bit": false,
+      "Ti": 5
+    }
+  ]
+}
