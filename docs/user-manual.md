@@ -442,45 +442,49 @@ mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 4 /dev/ttyUSB0
 
 ### Valve Why (**46920**)
 
-| Code | Meaning |
+Read this when the water valve is not doing what you expect. The code is the firmware’s current reason for the valve being open or closed (priority is safety first, then off / override / lock, then climate or dehumidify).
+
+| Code | What it means in practice |
 | --- | --- |
-| 0 | Unit off |
-| 1 | Valve not fitted (param **10** / **28317** = 0) |
-| 2 | Fan-only mode (no climate valve) |
-| 3 | Dehumidify: humidity satisfied / dry |
-| 4 | No open demand (within band) |
-| 5 | Past close threshold |
-| 6 | Open; waiting fan-at-min close delay |
-| 7 | Freeze guard |
-| 8 | Room sensor fault (P4) |
-| 9 | Coil sensor fault in cooling (P5 path) |
-| 10 | Locked closed (minimum off time) |
-| 11 | Locked open (minimum on time) |
-| 12 | Climate open (past open threshold / holding) |
-| 13 | Bench override force open (**28501** + **28502**) |
-| 14 | Bench override force close |
-| 15 | Dehumidify: room below temperature floor |
-| 16 | Dehumidify: humidity demand (valve open) |
-| 17 | Dehumidify: DHT22 fault (firmware also switches to Cool) |
+| 0 | Power is off. The unit is not running, so the valve stays closed. |
+| 1 | “Valve fitted” is cleared (parameter **10** / holding **28317** = 0). Firmware will not command the water valve on this board. |
+| 2 | Mode is Fan-only (ventilating). There is no climate water control in this mode, so the valve stays closed. |
+| 3 | Dehumidify is selected and humidity is already satisfied (in band / dry). The valve is closed because more drying is not needed. |
+| 4 | Cool or Heat has no open demand yet. The room is still inside the deadband (it has not crossed the open threshold in **28408**), so the valve stays closed. |
+| 5 | The room has crossed the close threshold (**28409**). Demand is on the satisfied / close side of the band, so the valve is closed. |
+| 6 | The valve is still open, but close demand is active and Automatic fan is waiting out the fan-at-min close delay (**28410**). Once the fan has been at minimum long enough, the valve can close. |
+| 7 | Freeze guard has latched. The coil got too cold, so the valve is forced closed until the coil warms enough to clear freeze. |
+| 8 | Room sensor fault (**P4**). The valve is closed for safety because room temperature is not trustworthy. |
+| 9 | Coil sensor fault (**P5**) while cooling or dehumidifying. The valve is closed because freeze protection cannot run without a usable coil reading. |
+| 10 | Minimum off time is still counting (**28412**). The valve wants to open, but it stays locked closed until that timer finishes. |
+| 11 | Minimum on time is still counting (**28411**). The valve wants to close, but it stays locked open until that timer finishes. |
+| 12 | Climate demand has the valve open: the room is past the open threshold, or the valve is holding open while demand remains. |
+| 13 | Bench override is forcing the valve open (**28501** + **28502** = open). Minimum on/off timers can still delay the actual relay. |
+| 14 | Bench override is forcing the valve closed (**28501** + **28502** = closed). |
+| 15 | Dehumidify is selected, but the room is below the temperature floor (**28414**). The valve stays closed so drying does not overcool the space. |
+| 16 | Dehumidify humidity demand is active. The valve is open so chilled water can dry the air. |
+| 17 | Dehumidify cannot run because the DHT22 is faulted or humidity is invalid. Firmware also switches the unit to Cool. |
 
 ### Fan Why (**46921**)
 
-| Code | Meaning |
+Read this when the fan is running, stopped, or stuck at an unexpected speed. The code is the firmware’s current reason for the fan command (blocked / off reasons win over run reasons).
+
+| Code | What it means in practice |
 | --- | --- |
-| 0 | Unit off / no run request |
-| 1 | Sensor fault |
-| 2 | Freeze guard |
-| 3 | Coil not useful yet |
-| 4 | Valve closed (heat / dehumidify path) |
-| 5 | Fan tach fault **E0** |
-| 6 | Running fixed Fan-button speed or custom rpm |
-| 7 | Running Automatic-fan PI |
-| 8 | No setpoint demand (climate SP gate; fan target 0) |
-| 9 | Minimum-run hold |
-| 10 | Automatic-fan PI hunting / saturated |
-| 11 | Dehumidify: coil above dew-point gate |
-| 12 | Dehumidify: minimum rpm while drying |
-| 13 | Bench override forced fan rpm (**28501** + **28503**) |
+| 0 | The fan is off because the unit is off, or the current mode has no run request. |
+| 1 | A sensor fault is blocking the fan (room and/or coil path as applicable). Fix or clear the fault before expecting airflow. |
+| 2 | Freeze guard has the fan off (together with freeze closing the valve in Cool / Dehumidify). |
+| 3 | Coil usefulness gate: the coil is not useful yet (for example heating while the coil is still cold). The fan stays off so the unit does not blow the wrong temperature air. Watch **28416** / **28417** and coil vs room ΔT. |
+| 4 | Heat or Dehumidify path with the valve closed. The fan stays off until the valve opens (no heat or drying water available). |
+| 5 | Fan tach fault **E0** is latched. The live **46921** read reports **5** even if control had another provisional reason. |
+| 6 | The fan is running at a fixed Fan-button speed (Low / Medium / High / Ultra-low) or at the custom rpm setting (**28407**). |
+| 7 | Automatic fan is running under the PI speed loop: error from setpoint maps into a target rpm between min and max. |
+| 8 | Climate Cool / Heat setpoint gate: the room has achieved the active setpoint (close side of the same band the valve uses), so fan target is **0**. Fixed speeds and Automatic fan both stop for this reason. |
+| 9 | Minimum-run hold: after the fan starts, it stays at least at minimum for the min-run timer (**28419**) before it is allowed to stop for a non-safety reason. |
+| 10 | Automatic fan PI is hunting or saturated (the loop is fighting limits / integral hold). Useful when speed looks stuck high or is oscillating. |
+| 11 | Dehumidify dew-point gate: the coil is not cold enough relative to room dew point (**28418** margin). The fan stays off so a wet coil does not put moisture back into the room. |
+| 12 | Dehumidify is actively drying at minimum rpm: valve open, humidity above target, and dew-point gate OK. |
+| 13 | Bench override is forcing a fan rpm (**28501** + **28503**). Writing **0** to **28503** while override is on forces the fan off. |
 
 When **E0** is latched, the live **46921** read reports **5** even if the control path had another provisional reason.
 
