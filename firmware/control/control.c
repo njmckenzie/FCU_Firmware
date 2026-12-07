@@ -856,6 +856,11 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
                         | CTRL_BLK_VALVE)) != 0u) {
         hold_i = 1u;
     }
+    /* Saturation anti-windup: hold I when fan demand already at 100%
+       (maps to fan_max_rpm). Valve/blocked holds above still apply. */
+    if (st->pid_out_pct >= 100u) {
+        hold_i = 1u;
+    }
     st->pid_hold_i = hold_i;
 
     if (hold_i == 0u && in->ti_s > 0u) {
