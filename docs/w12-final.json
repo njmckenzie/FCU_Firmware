@@ -1,0 +1,37 @@
+{
+  "when": "2026-12-07 18:14:35",
+  "tz": "America/New_York",
+  "test": "W12",
+  "pass": false,
+  "reason": "comfort_floor_not_enforced_at_coil_90",
+  "28303": 6,
+  "28314_during": 95,
+  "step_a_coil90": {
+    "t": "2026-12-07 18:13:40.302",
+    "room_h": "67.1\u00b0F",
+    "coil_h": "90.1\u00b0F",
+    "tgt": 533,
+    "blocked": 0,
+    "fwhy": 7,
+    "fwhy_n": "RUN_PI",
+    "comfort": 95,
+    "pass": false,
+    "note": "Fan ran below comfort floor \u2014 not enforced in FW472."
+  },
+  "step_b_coil100": {
+    "t": "2026-12-07 18:14:34.900",
+    "room": 671,
+    "room_h": "67.1\u00b0F",
+    "coil": 1008,
+    "coil_h": "100.8\u00b0F",
+    "valve": 1,
+    "tgt": 533,
+    "blocked": 0,
+    "fwhy": 7,
+    "fwhy_n": "RUN_PI",
+    "comfort": 95,
+    "fan": 6,
+    "note": "Coil above floor; fan runs as expected \u2014 but step A already failed."
+  },
+  "note": "Failed: param 07/28314 stored but control does not block fan below floor. No flash. Restore 28314=0."
+}
