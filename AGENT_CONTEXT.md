@@ -422,8 +422,8 @@ These are lowest priority, and the IR protocol still needs a scope capture.
 
 | Addr | Content | Units | Default |
 |---|---|---|---|
-| 28401 | PID Kp | ×0.01 (% fan per °F) | Tune on the unit |
-| 28402 | PID integral time | s | Tune on the unit |
+| 28401 | PID Kp | ×0.01 (% fan per °F) | **1000** (10.00 %/°F) |
+| 28402 | PID integral time | s | **5** |
 | 28403 | PID derivative time | s | 0 |
 | 28404 | PID interval | s | 10 |
 | 28405 | Fan minimum speed | rpm | 500 |

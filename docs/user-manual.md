@@ -299,8 +299,8 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28318 | Floor heating (param 11) | Dropped: read **0** |
 | 28320 | Main controller (param 13) | Dropped: read **1** (standalone) |
 | 28323 | IR remote inferred °F | Whole °F shadow used by the IR path; 0 = unknown |
-| 28401 | PID Kp | × 0.01 |
-| 28402 | PID integral time | seconds |
+| 28401 | PID Kp | × 0.01 (default **1000** = 10.00 %/°F) |
+| 28402 | PID integral time | seconds (default **5**) |
 | 28403 | PID derivative time | seconds (default 0 = PI) |
 | 28404 | PID update interval | seconds (default 10) |
 | 28405 | Fan minimum speed | rpm (default 500) |
