@@ -1,0 +1,46 @@
+{
+  "when": "2026-12-07 18:06:13",
+  "tz": "America/New_York",
+  "test": "W10",
+  "pass": true,
+  "closed_at": "2026-12-07 18:01:12.612",
+  "hold_start": "2026-12-07 18:01:12.612",
+  "hold_s": 300.3,
+  "baseline_I": 12,
+  "final_I": 12,
+  "I_unique": [
+    12
+  ],
+  "I_flat": true,
+  "valve_opened_during_hold": false,
+  "n_samples": 151,
+  "first": {
+    "t": "2026-12-07 18:01:12.612",
+    "room": 693,
+    "room_h": "69.3\u00b0F",
+    "coil": 709,
+    "coil_h": "70.9\u00b0F",
+    "valve": 0,
+    "lock": 299,
+    "vwhy": 5,
+    "vwhy_n": "CLOSE_THRESH",
+    "I": 12,
+    "P": 0,
+    "ok": true
+  },
+  "last": {
+    "t": "2026-12-07 18:06:13.455",
+    "room": 693,
+    "room_h": "69.3\u00b0F",
+    "coil": 709,
+    "coil_h": "70.9\u00b0F",
+    "valve": 0,
+    "lock": 0,
+    "vwhy": 5,
+    "vwhy_n": "CLOSE_THRESH",
+    "I": 12,
+    "P": 0,
+    "ok": true
+  },
+  "note": "Integral held while valve closed; room/coil pots only."
+}
