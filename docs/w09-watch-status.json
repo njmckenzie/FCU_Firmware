@@ -1,0 +1,25 @@
+{
+  "updated_at": "2026-12-07 17:49:15.817",
+  "phase": "min_on_hold",
+  "pass": null,
+  "max_lock": 300,
+  "min_on_seen": true,
+  "open_t": 1796683445.8770332,
+  "raise70_t": 1796683457.9569774,
+  "detail": "",
+  "live": {
+    "t": "2026-12-07 17:49:15.817",
+    "phase": "min_on_hold",
+    "room": 703,
+    "coil": 1135,
+    "valve": 1,
+    "lock": 0,
+    "vwhy": 6,
+    "fwhy": 8,
+    "28411": 300,
+    "28412": 300
+  },
+  "28411": 300,
+  "coil_human": "113.5\u00b0F",
+  "room_human": "70.3\u00b0F"
+}

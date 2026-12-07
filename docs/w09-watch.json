@@ -1,0 +1,11 @@
+{
+  "test": "W09",
+  "feature": "Valve minimum on time",
+  "fw": 472,
+  "started_at": "2026-12-07 17:36:00 America/New_York",
+  "28411": 300,
+  "28412": 300,
+  "armed": true,
+  "phase": "wait_close",
+  "notes": "28411 written 300 after Nate OK. Coil warm ~113F. Room ~69.1 valve_why=6 CLOSE_DELAY; waiting close then fresh open at 66 then raise to 70 within 30s."
+}
