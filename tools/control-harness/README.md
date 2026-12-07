@@ -22,6 +22,7 @@ Unit tests (fast):
 - **DHT22 decode** (checksum, sign-magnitude temp, bits→bytes)
 - **Dew point** (~1 °F of Magnus reference)
 - **Dehumidify** valve open/close, dew-point fan gate, DHT fault → valve closed
+- **Heating comfort floor** (param 07): fan blocked below floor, runs above, 0 = off
 
 Scenarios (CSV): cold morning, mild day, setpoint step, stuck valve,
 unplugged coil, near freeze, **humid dehumidify**.

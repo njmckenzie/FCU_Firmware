@@ -520,6 +520,54 @@ static void test_dehum_dht_fault(void)
     expect_eq_c("dehum fault why", st.valve_why, CTRL_VW_DEHUM_FAULT);
 }
 
+/* W12: heating comfort floor (param 07 / 28314) blocks fan below absolute
+   coil °F even when ΔT usefulness would allow it; clears above the floor. */
+static void test_heat_comfort_floor(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 72u;
+    in.room_tf = 671;           /* ~67.1 °F — heat demand */
+    in.comfort_floor_f = 95u;   /* 28314 = 95 °F */
+
+    /* Step A: coil below floor but useful vs room (ΔT >> 10 °F). */
+    in.coil_tf = 901;           /* 90.1 °F */
+    tick_n(&st, &in, 3u);
+    expect_eq_c("comfort@90 valve", st.valve_on, 1u);
+    expect_eq_c("comfort@90 fan off", st.fan_run, 0u);
+    expect_eq_u("comfort@90 rpm", st.fan_target_rpm, 0u);
+    expect_eq_u("comfort@90 blocked",
+                (unsigned int)(st.blocked & CTRL_BLK_COMFORT),
+                (unsigned int)CTRL_BLK_COMFORT);
+    expect_eq_c("comfort@90 why", st.fan_why, CTRL_FW_OFF_COMFORT);
+
+    /* Step B: coil above floor → fan may run. */
+    in.coil_tf = 1008;          /* 100.8 °F */
+    tick_n(&st, &in, 3u);
+    expect_eq_c("comfort@100 valve", st.valve_on, 1u);
+    expect_eq_c("comfort@100 fan on", st.fan_run, 1u);
+    expect_eq_u("comfort@100 rpm>0", st.fan_target_rpm > 0u ? 1u : 0u, 1u);
+    expect_eq_u("comfort@100 blocked",
+                (unsigned int)(st.blocked & CTRL_BLK_COMFORT), 0u);
+
+    /* 0 = off: same sub-floor coil no longer blocks. */
+    in.comfort_floor_f = 0u;
+    in.coil_tf = 901;
+    tick_n(&st, &in, 3u);
+    expect_eq_c("comfort off fan on", st.fan_run, 1u);
+    expect_eq_u("comfort off blocked",
+                (unsigned int)(st.blocked & CTRL_BLK_COMFORT), 0u);
+}
+
 /* W06: I grows until fan demand hits 100%/max rpm, then holds (anti-windup).
    Valve-closed hold must still work. */
 static void test_pid_sat_antiwindup(void)
@@ -597,6 +645,7 @@ static void run_unit_tests(void)
     test_dewpoint();
     test_dehum_valve_fan();
     test_dehum_dht_fault();
+    test_heat_comfort_floor();
     test_pid_sat_antiwindup();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");

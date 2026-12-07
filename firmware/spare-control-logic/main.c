@@ -261,7 +261,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       472u   /* 4.72 — DHT PD1 internal PU, SWD delay, pin select */
+#define FW_VERSION       473u   /* 4.73 — heating comfort floor (param 07 / 28314) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -3410,6 +3410,7 @@ static void ctrl_fill_in(ctrl_in_t *in)
     in->coil_on_f = g_coil_on_f;
     in->coil_off_f = g_coil_off_f;
     in->fan_min_run_s = g_fan_min_run_s;
+    in->comfort_floor_f = g_set.comfort_floor;
     in->humid_x10 = g_dht_humid_x10;
     in->humid_tgt = g_set.humid_tgt;
     in->humid_band = g_humid_band;

@@ -62,6 +62,7 @@ void ctrl_in_defaults(ctrl_in_t *in)
     in->coil_on_f = 10u;
     in->coil_off_f = 5u;
     in->fan_min_run_s = 120u;
+    in->comfort_floor_f = 0u;   /* param 07 / 28314 off */
     in->humid_x10 = 500u;       /* 50.0 % RH */
     in->humid_tgt = 50u;
     in->humid_band = 3u;
@@ -466,6 +467,12 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         && (emode == CTRL_MODE_HEAT || emode == CTRL_MODE_COOL)) {
         blk = (unsigned char)(blk | CTRL_BLK_COIL);
     }
+    /* Heating comfort floor (param 07 / 28314): absolute coil °F gate.
+       0 = off. Blocks even when ΔT usefulness would allow the fan. */
+    if (emode == CTRL_MODE_HEAT && in->comfort_floor_f != 0u
+        && in->coil_tf < ((int)in->comfort_floor_f * 10)) {
+        blk = (unsigned char)(blk | CTRL_BLK_COMFORT);
+    }
     if (st->valve_on == 0u && emode == CTRL_MODE_HEAT) {
         /* Heating: fan stops when valve closed (once coil not useful). */
         if (st->fan_allowed == 0u) {
@@ -507,12 +514,14 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         run = 0u;
         target = 0u;
     } else if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_COIL | CTRL_BLK_VALVE
-                       | CTRL_BLK_FREEZE)) != 0u) {
+                       | CTRL_BLK_FREEZE | CTRL_BLK_COMFORT)) != 0u) {
         if (climate != 0u && (blk & CTRL_BLK_COIL) != 0u
             && st->fan_run_s > 0u
             && st->fan_run_s < in->fan_min_run_s
-            && (blk & (CTRL_BLK_FAULT | CTRL_BLK_FREEZE)) == 0u) {
-            /* Min-run hold while usefulness drops (still have SP demand). */
+            && (blk & (CTRL_BLK_FAULT | CTRL_BLK_FREEZE
+                       | CTRL_BLK_COMFORT)) == 0u) {
+            /* Min-run hold while usefulness drops (still have SP demand).
+               Comfort floor never holds — do not blow cold air. */
             run = 1u;
             target = in->fan_min_rpm;
             blk = (unsigned char)(blk | CTRL_BLK_MIN_RUN);
@@ -604,6 +613,8 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
             st->fan_why = CTRL_FW_OFF_FREEZE;
         } else if ((blk & CTRL_BLK_DEW) != 0u) {
             st->fan_why = CTRL_FW_OFF_DEW;
+        } else if ((blk & CTRL_BLK_COMFORT) != 0u) {
+            st->fan_why = CTRL_FW_OFF_COMFORT;
         } else if ((blk & CTRL_BLK_COIL) != 0u) {
             st->fan_why = CTRL_FW_OFF_COIL;
         } else if ((blk & CTRL_BLK_VALVE) != 0u) {
@@ -853,7 +864,7 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
         hold_i = 1u;
     }
     if ((st->blocked & (CTRL_BLK_COIL | CTRL_BLK_FAULT | CTRL_BLK_FREEZE
-                        | CTRL_BLK_VALVE)) != 0u) {
+                        | CTRL_BLK_VALVE | CTRL_BLK_COMFORT)) != 0u) {
         hold_i = 1u;
     }
     /* Saturation anti-windup: hold I when fan demand already at 100%
