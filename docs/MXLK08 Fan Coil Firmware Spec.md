@@ -165,7 +165,7 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 | --- | --- | --- | --- |
 | 28329 | Humidity target (parameter 22) | % RH | 50 |
 | 28401 | PID proportional gain (Kp) | × 0.01 | Tune on the unit |
-| 28402 | PID integral time | seconds | Tune on the unit |
+| 28402 | PID integral time | seconds | **5** (was 120; tune on the unit) |
 | 28403 | PID derivative time | seconds | 0 (start as PI) |
 | 28404 | PID update interval | seconds | 10 |
 | 28405 | Fan minimum speed | rpm | 500 |

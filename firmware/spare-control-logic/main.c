@@ -261,7 +261,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       473u   /* 4.73 — heating comfort floor (param 07 / 28314) */
+#define FW_VERSION       474u   /* 4.74 — PID Ti default 5 s (was 120) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */

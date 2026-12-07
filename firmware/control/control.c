@@ -56,7 +56,7 @@ void ctrl_in_defaults(ctrl_in_t *in)
     in->custom_rpm = 1000u;
     in->fan_meas_rpm = 0u;
     in->kp_x100 = 200u;         /* 2.00 % fan per °F — starting guess */
-    in->ti_s = 120u;
+    in->ti_s = 5u;            /* Nate default 2026-12-07; was 120 */
     in->td_s = 0u;
     in->pid_interval_s = 10u;
     in->coil_on_f = 10u;
