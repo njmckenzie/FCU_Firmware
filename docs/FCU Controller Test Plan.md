@@ -119,35 +119,35 @@ Leave a blank line between items when you take notes.
 
 ## Option C expected fan RPM and generator Hz
 
-These numbers come from `firmware/control/control.c` defaults: **Kp (28401) = 200** (2.00 % fan per °F), fan min/max **500 / 1600**, map `rpm = 500 + 1100 × pid_percent / 100`.
+These numbers come from `firmware/control/control.c` defaults: **Kp (28401) = 1000** (10.00 % fan per °F), fan min/max **500 / 1600**, map `rpm = 500 + 1100 × pid_percent / 100`.
 
-For predictable printed values, write **0** to **28402** (integral off). If you leave Ti at 120 seconds, the integral slowly raises percent while the error stays positive — then trust **46815** and set the generator from that reading.
+For predictable printed values, write **0** to **28402** (integral off). If you leave Ti at the default **5** seconds, the integral raises percent quickly while the error stays positive — then trust **46815** and set the generator from that reading.
 
-With Kp = 200 and Ti off, a **4 °F** error is only about **8 % → 588 rpm**, not 1600. Reaching 1600 with proportional only needs about **50 °F** of error, or leave the integral on (matrix **W06**) so it winds up. Rows that say “fan reaches 1600” on a few degrees of error assume a large error, a different Kp, or integral wind-up — check **46815** on the wire.
+With Kp = 1000 and Ti off, a **4 °F** error is about **40 % → 940 rpm**. Reaching 1600 with proportional only needs about **10 °F** of error, or leave the integral on so it winds up. Always check **46815** on the wire.
 
 ### Heating (setpoint 68 °F), auto fan, coil useful, valve open
 
 | Room °F | Error | PID % | Target rpm | Generator Hz |
 | --- | --- | --- | --- | --- |
 | 68.0 | 0.0 | 0 | 500 | 100.0 |
-| 67.5 | 0.5 | 1 | 511 | 102.2 |
-| 67.0 | 1.0 | 2 | 522 | 104.4 |
-| 66.0 | 2.0 | 4 | 544 | 108.8 |
-| 64.0 | 4.0 | 8 | 588 | 117.6 |
-| 63.0 | 5.0 | 10 | 610 | 122.0 |
-| 58.0 | 10.0 | 20 | 720 | 144.0 |
+| 67.5 | 0.5 | 5 | 555 | 111.0 |
+| 67.0 | 1.0 | 10 | 610 | 122.0 |
+| 66.0 | 2.0 | 20 | 720 | 144.0 |
+| 64.0 | 4.0 | 40 | 940 | 188.0 |
+| 63.0 | 5.0 | 50 | 1050 | 210.0 |
+| 58.0 | 10.0 | 100 | 1600 | 320.0 |
 
 ### Cooling (setpoint 78 °F), auto fan, coil useful, valve open
 
 | Room °F | Error | PID % | Target rpm | Generator Hz |
 | --- | --- | --- | --- | --- |
 | 78.0 | 0.0 | 0 | 500 | 100.0 |
-| 78.5 | 0.5 | 1 | 511 | 102.2 |
-| 79.0 | 1.0 | 2 | 522 | 104.4 |
-| 80.0 | 2.0 | 4 | 544 | 108.8 |
-| 82.0 | 4.0 | 8 | 588 | 117.6 |
-| 83.0 | 5.0 | 10 | 610 | 122.0 |
-| 88.0 | 10.0 | 20 | 720 | 144.0 |
+| 78.5 | 0.5 | 5 | 555 | 111.0 |
+| 79.0 | 1.0 | 10 | 610 | 122.0 |
+| 80.0 | 2.0 | 20 | 720 | 144.0 |
+| 82.0 | 4.0 | 40 | 940 | 188.0 |
+| 83.0 | 5.0 | 50 | 1050 | 210.0 |
+| 88.0 | 10.0 | 100 | 1600 | 320.0 |
 
 ### Cooling with setpoint achieved (valve closed)
 
