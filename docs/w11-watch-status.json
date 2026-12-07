@@ -1,0 +1,50 @@
+{
+  "phase": "done",
+  "step_a": {
+    "pass": true,
+    "t": "2026-12-07 18:08:53.393",
+    "fan_cmd": 3,
+    "room": 673,
+    "room_h": "67.3\u00b0F",
+    "coil": 1087,
+    "coil_h": "108.7\u00b0F",
+    "valve": 1,
+    "tgt": 1300,
+    "lock": 300,
+    "vwhy": 12,
+    "vwhy_n": "CLIMATE_OPEN",
+    "fwhy": 6,
+    "fwhy_n": "RUN_FIXED",
+    "delta_coil_room": 414
+  },
+  "step_b": {
+    "pass": true,
+    "t": "2026-12-07 18:11:23.088",
+    "room": 687,
+    "room_h": "68.7\u00b0F",
+    "coil": 1090,
+    "coil_h": "109.0\u00b0F",
+    "valve": 1,
+    "tgt": 0,
+    "fwhy": 8,
+    "fwhy_n": "OFF_SP",
+    "vwhy": 11,
+    "lock": 150,
+    "note": "Valve may stay open on MIN_ON; fan OFF_SP is the SP-side score."
+  },
+  "live": {
+    "t": "2026-12-07 18:10:53.213",
+    "fan_cmd": 3,
+    "room": 687,
+    "room_h": "68.7\u00b0F",
+    "coil": 1090,
+    "coil_h": "109.0\u00b0F",
+    "valve": 1,
+    "tgt": 0,
+    "lock": 180,
+    "vwhy": 11,
+    "vwhy_n": "MIN_ON",
+    "fwhy": 8,
+    "fwhy_n": "OFF_SP"
+  }
+}
