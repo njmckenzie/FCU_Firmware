@@ -520,6 +520,64 @@ static void test_dehum_dht_fault(void)
     expect_eq_c("dehum fault why", st.valve_why, CTRL_VW_DEHUM_FAULT);
 }
 
+/* W06: I grows until fan demand hits 100%/max rpm, then holds (anti-windup).
+   Valve-closed hold must still work. */
+static void test_pid_sat_antiwindup(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    int i_at_sat;
+    int integ_at_sat;
+    unsigned int n;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 72u;
+    in.room_tf = 670; /* 5.0 °F below SP — winds up with Ti=5 */
+    in.coil_tf = 1000; /* hot coil, useful for heat */
+    in.kp_x100 = 200u;
+    in.ti_s = 5u;
+    in.pid_interval_s = 10u;
+
+    /* Climb until demand pegged (or give up). */
+    for (n = 0u; n < 600u; n++) {
+        tick_n(&st, &in, 1u);
+        if (st.pid_out_pct >= 100u && st.fan_target_rpm >= in.fan_max_rpm) {
+            break;
+        }
+    }
+    expect_eq_u("sat reached out%", st.pid_out_pct >= 100u ? 1u : 0u, 1u);
+    expect_eq_u("sat reached rpm", st.fan_target_rpm, in.fan_max_rpm);
+    expect_eq_c("sat valve open", st.valve_on, 1u);
+
+    /* One more PID interval so hold sees prior 100% demand. */
+    tick_n(&st, &in, 10u);
+    expect_eq_c("sat hold_i", st.pid_hold_i, 1u);
+    i_at_sat = st.pid_i_tenth;
+    integ_at_sat = st.pid_integ_tenth;
+
+    tick_n(&st, &in, 50u); /* several more PID ticks while still saturated */
+    expect_eq_u("sat out stays 100", st.pid_out_pct, 100u);
+    expect_eq_c("sat hold stays", st.pid_hold_i, 1u);
+    expect_eq_u("sat I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
+    expect_eq_u("sat integ frozen",
+                (unsigned int)(st.pid_integ_tenth == integ_at_sat), 1u);
+
+    /* Valve closed must still hold I (existing path). */
+    in.room_tf = 730; /* above heat SP → close */
+    tick_n(&st, &in, 5u);
+    expect_eq_c("valve closed", st.valve_on, 0u);
+    expect_eq_c("valve hold_i", st.pid_hold_i, 1u);
+    i_at_sat = st.pid_i_tenth;
+    tick_n(&st, &in, 30u);
+    expect_eq_u("valve I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
+}
+
 static void run_unit_tests(void)
 {
     printf("Unit tests...\n");
@@ -539,6 +597,7 @@ static void run_unit_tests(void)
     test_dewpoint();
     test_dehum_valve_fan();
     test_dehum_dht_fault();
+    test_pid_sat_antiwindup();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");
     } else {
