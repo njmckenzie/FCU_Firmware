@@ -180,7 +180,7 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 | 28414 | Dehumidify temperature floor | whole °F | 68 |
 | 46814 | PID output | % | read only |
 | 46815 | Fan target speed | rpm | read only |
-| 28415 | Gain scheduling reference ΔT (0 = off) | whole °F | 0 until tuned |
+| 28415 | Gain scheduling reference ΔT (0 = off) | whole °F | **0**; while valve open, scale Kp by ref ÷ (coil − room), clamp 0.5×–2.0× |
 | 28416 | Coil-useful on difference (heating and cooling) | whole °F | 10 |
 | 28417 | Coil-useful off difference | whole °F | 5 |
 | 28418 | Dew-point margin (dehumidify) | tenths of °F | 20 |

@@ -59,6 +59,7 @@ void ctrl_in_defaults(ctrl_in_t *in)
     in->ti_s = 5u;              /* Nate default 2026-12-07; was 120 */
     in->td_s = 0u;
     in->pid_interval_s = 10u;
+    in->gain_ref_f = 0u;        /* 28415 off until tuned */
     in->coil_on_f = 10u;
     in->coil_off_f = 5u;
     in->fan_min_run_s = 120u;
@@ -854,33 +855,58 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
     }
     st->pid_err_tf = err_tf;
 
-    /* P: Kp is % fan per °F (register × 0.01). err in tenths °F.
-       tenth-% = kp_x100 * err_tf / 100 */
-    p_tenth = (int)(((long)in->kp_x100 * (long)err_tf) / 100L);
-    st->pid_p_tenth = p_tenth;
+    /* Optional gain scheduling (28415): while valve open, scale Kp by
+       ref_ΔT / (coil − room) in whole °F, clamped 0.5×..2.0×.
+       Off when gain_ref_f = 0 or coil not warmer than room. */
+    {
+        unsigned int kp_eff;
+        long scale_x1000;
+        int dt_f;
 
-    hold_i = 0u;
-    if (st->valve_on == 0u) {
-        hold_i = 1u;
-    }
-    if ((st->blocked & (CTRL_BLK_COIL | CTRL_BLK_FAULT | CTRL_BLK_FREEZE
-                        | CTRL_BLK_VALVE | CTRL_BLK_COMFORT)) != 0u) {
-        hold_i = 1u;
-    }
-    /* Saturation anti-windup: hold I when fan demand already at 100%
-       (maps to fan_max_rpm). Valve/blocked holds above still apply. */
-    if (st->pid_out_pct >= 100u) {
-        hold_i = 1u;
-    }
-    st->pid_hold_i = hold_i;
+        kp_eff = in->kp_x100;
+        if (st->valve_on != 0u && in->gain_ref_f != 0u) {
+            dt_f = (in->coil_tf - in->room_tf) / 10;
+            if (dt_f > 0) {
+                scale_x1000 = ((long)in->gain_ref_f * 1000L) / (long)dt_f;
+                if (scale_x1000 < 500L) {
+                    scale_x1000 = 500L;
+                }
+                if (scale_x1000 > 2000L) {
+                    scale_x1000 = 2000L;
+                }
+                kp_eff = (unsigned int)(((long)in->kp_x100 * scale_x1000)
+                                        / 1000L);
+            }
+        }
 
-    if (hold_i == 0u && in->ti_s > 0u) {
-        st->pid_integ_tenth += (int)(((long)err_tf * (long)interval)
-                                     / (long)in->ti_s);
-        st->pid_integ_tenth = iclamp(st->pid_integ_tenth, 0, 10000);
+        /* P: Kp is % fan per °F (register × 0.01). err in tenths °F.
+           tenth-% = kp_eff * err_tf / 100 */
+        p_tenth = (int)(((long)kp_eff * (long)err_tf) / 100L);
+        st->pid_p_tenth = p_tenth;
+
+        hold_i = 0u;
+        if (st->valve_on == 0u) {
+            hold_i = 1u;
+        }
+        if ((st->blocked & (CTRL_BLK_COIL | CTRL_BLK_FAULT | CTRL_BLK_FREEZE
+                            | CTRL_BLK_VALVE | CTRL_BLK_COMFORT)) != 0u) {
+            hold_i = 1u;
+        }
+        /* Saturation anti-windup: hold I when fan demand already at 100%
+           (maps to fan_max_rpm). Valve/blocked holds above still apply. */
+        if (st->pid_out_pct >= 100u) {
+            hold_i = 1u;
+        }
+        st->pid_hold_i = hold_i;
+
+        if (hold_i == 0u && in->ti_s > 0u) {
+            st->pid_integ_tenth += (int)(((long)err_tf * (long)interval)
+                                         / (long)in->ti_s);
+            st->pid_integ_tenth = iclamp(st->pid_integ_tenth, 0, 10000);
+        }
+        i_tenth = (int)(((long)st->pid_integ_tenth * (long)kp_eff) / 1000L);
+        st->pid_i_tenth = i_tenth;
     }
-    i_tenth = (int)(((long)st->pid_integ_tenth * (long)in->kp_x100) / 1000L);
-    st->pid_i_tenth = i_tenth;
 
     out_tenth = p_tenth + i_tenth;
     out_tenth = iclamp(out_tenth, 0, 1000); /* 0..100.0 % */

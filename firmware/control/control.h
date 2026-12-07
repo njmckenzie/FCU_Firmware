@@ -5,7 +5,7 @@
  *
  * Build step 6–7: climate valve open/close, min on/off, freeze guard,
  * sensor-fault safe, coil-usefulness, simple PI fan, dehumidify + dew gate.
- * Gain scheduling is a follow-up.
+ * Optional gain scheduling (28415): scale Kp by ref ΔT / (coil − room).
  */
 
 #ifndef FCU_CONTROL_H
@@ -121,6 +121,7 @@ typedef struct {
     unsigned int  ti_s;             /* 28402; integral time s; 0 = P only */
     unsigned int  td_s;             /* 28403; unused (0) */
     unsigned int  pid_interval_s;   /* 28404; default 10 */
+    unsigned char gain_ref_f;       /* 28415; ref ΔT °F; 0 = off */
     unsigned char coil_on_f;        /* 28416; default 10 */
     unsigned char coil_off_f;       /* 28417; default 5 */
     unsigned int  fan_min_run_s;    /* 28419; default 120 */

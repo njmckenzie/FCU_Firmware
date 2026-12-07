@@ -261,7 +261,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       474u   /* 4.74 — PID defaults: Ti 5 s, Kp 10 %/°F */
+#define FW_VERSION       475u   /* 4.75 — gain scheduling 28415 */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -387,6 +387,7 @@ static unsigned int  g_close_thresh_tf;   /* 28409 */
 static unsigned int  g_close_delay_s;     /* 28410 */
 static unsigned int  g_kp_x100;           /* 28401 */
 static unsigned int  g_ti_s;              /* 28402 */
+static unsigned char g_gain_ref_f;        /* 28415; 0 = off */
 static unsigned int  g_td_s;              /* 28403 */
 static unsigned int  g_pid_interval_s;    /* 28404 */
 static unsigned char g_coil_on_f;         /* 28416 */
@@ -1839,6 +1840,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28412u: return g_valve_min_off_s;
     case 28413u: return (unsigned int)g_humid_band;
     case 28414u: return (unsigned int)g_dehum_floor_f;
+    case 28415u: return (unsigned int)g_gain_ref_f;
     case 28416u: return (unsigned int)g_coil_on_f;
     case 28417u: return (unsigned int)g_coil_off_f;
     case 28418u: return g_dew_margin_tf;
@@ -2116,6 +2118,13 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             return 3u;
         }
         g_dehum_floor_f = (unsigned char)val;
+        break;
+    case 28415u:
+        /* Gain scheduling reference ΔT °F; 0 = off. */
+        if (val > 99u) {
+            return 3u;
+        }
+        g_gain_ref_f = (unsigned char)val;
         break;
     case 28416u:
         if (val > 99u) {
@@ -3407,6 +3416,7 @@ static void ctrl_fill_in(ctrl_in_t *in)
     in->ti_s = g_ti_s;
     in->td_s = g_td_s;
     in->pid_interval_s = g_pid_interval_s;
+    in->gain_ref_f = g_gain_ref_f;
     in->coil_on_f = g_coil_on_f;
     in->coil_off_f = g_coil_off_f;
     in->fan_min_run_s = g_fan_min_run_s;
@@ -3479,6 +3489,7 @@ static void valve_init(void)
     g_ti_s = def.ti_s;
     g_td_s = def.td_s;
     g_pid_interval_s = def.pid_interval_s;
+    g_gain_ref_f = def.gain_ref_f;
     g_coil_on_f = def.coil_on_f;
     g_coil_off_f = def.coil_off_f;
     g_fan_min_run_s = def.fan_min_run_s;
