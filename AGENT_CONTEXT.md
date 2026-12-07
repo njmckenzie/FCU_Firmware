@@ -62,7 +62,7 @@ Where the bench work stands. Details live under `firmware/` READMEs, `docs/user-
   - IR (FW467+): stateless Gree apply — absolute °F `(b4 & 0x3F) + 60` (bit7 set), sticky units from **b4 bit6** (1 = °C), **b1** °C parity check. NEC learn map still present for Power/Mode/Fan/Up/Down.
   - DHT22 (FW472): default **PROG1 SWIM → PD1 / pin 38**; optional **CN6 → PB0 / pin 21** via **28508**. Tests **STM8 internal pull-up** first (no external resistor on the SWIM harness). **CFG_GCR.SWD** is delayed ~2 s after reset, or skipped if front-panel **Power** is held at power-up, so stm8flash can still attach.
 
-**Still ahead:** EEPROM save of some 284xx tuning live edits, PID step test in the unit, **B20** DHT room-source campaign, **B21** reset-cause scoring (see **46903** note), optional IR features (F.Cool / timers / sleep), gain scheduling / param 07 enforcement.
+**Still ahead:** EEPROM save of some 284xx tuning live edits, PID step test in the unit, **B20** DHT room-source campaign, **B21** reset-cause scoring (see **46903** note), optional IR features (F.Cool / timers / sleep), gain scheduling. Param 07 comfort floor is enforced in shared control (**46911** bit 64 / Fan Why 14).
 
 **Safety (do not skip):**
 - Unlock and flash **only with Nate’s explicit OK**, and only on the named board (spare until he says otherwise). Unlock erases the chip.
@@ -495,7 +495,7 @@ Plain English for Nate:
 | 46908 | PID P part (tenths of %) |
 | 46909 | PID I part (tenths of %) |
 | 46910 | Valve timer remaining (s) |
-| 46911 | Fan-blocked flags: 1 coil not useful, 2 minimum-run hold, 4 above dew point, 8 freeze guard, 16 fault, 32 valve closed |
+| 46911 | Fan-blocked flags: 1 coil not useful, 2 minimum-run hold, 4 above dew point, 8 freeze guard, 16 fault, 32 valve closed, 64 heating comfort floor |
 | 46912 | Fan PWM duty (tenths of %) |
 | 46913 | Tach frequency (tenths of Hz) |
 | 46914 | DHT22 failed readings |

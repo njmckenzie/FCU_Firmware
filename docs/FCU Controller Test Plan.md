@@ -92,7 +92,7 @@ Mark these **Blocked** or leave unset, not Fail, until the feature lands or the 
 
 1. **28503 (forced fan rpm) is ignored.** Modbus accepts the write, but the fan target does not change. Affects **B22** and **U06** as written. Valve force via **28501** / **28502** still works. Freeze guard and sensor faults still win over override.
 2. **Gain scheduling (28415) is not in the control code yet.** Row **W14** has nowhere to act.
-3. **Heating comfort floor (parameter 07 / 28314)** is stored in settings, but the shared control logic does not enforce it yet. Row **W12** is likely blocked.
+3. **Heating comfort floor (parameter 07 / 28314)** is enforced in shared control: heating fan blocks when coil < floor (0 = off); **46911** bit **64** / Fan Why **14**. Retest **W12** after flash.
 4. **B20 (room source = DHT22 with fallback)** is **deferred** — leave unset until Nate runs it with a healthy DHT22 hookup.
 5. **B21 / 46903:** do not Pass against “reset cause” Expected values. On the spare image **46903** is the **HSE flag**. Power-up still leaves valve and fan off until control asks for them.
 6. **There is no Modbus register that forces a fake room temperature.** Use the room pot on TEMP1 pins 3–4 (or **28328 = 1** for DHT22 as room when that sensor is healthy and B20 is in play).

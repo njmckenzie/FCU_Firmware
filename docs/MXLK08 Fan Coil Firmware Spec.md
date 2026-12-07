@@ -278,7 +278,7 @@ Four tools, each for a different stage:
 | 46908 | PID proportional part | tenths of % |
 | 46909 | PID integral part | tenths of % |
 | 46910 | Valve timer remaining (minimum on or off time) | seconds |
-| 46911 | Fan blocked reason (bits: 1 coil not useful, 2 minimum-run hold, 4 above dew point, 8 freeze guard, 16 fault, 32 valve closed) | bit flags |
+| 46911 | Fan blocked reason (bits: 1 coil not useful, 2 minimum-run hold, 4 above dew point, 8 freeze guard, 16 fault, 32 valve closed, 64 heating comfort floor) | bit flags |
 | 46912 | Fan PWM duty | tenths of % |
 | 46913 | Measured tach frequency | tenths of Hz |
 | 46914 | DHT22 failed readings | count |

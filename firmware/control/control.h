@@ -37,6 +37,7 @@ extern "C" {
 #define CTRL_BLK_FREEZE   8u
 #define CTRL_BLK_FAULT   16u
 #define CTRL_BLK_VALVE   32u
+#define CTRL_BLK_COMFORT 64u  /* heat: coil below param 07 / 28314 floor */
 
 /* 46920 valve_why — why the valve is open or closed (Poll-stable codes) */
 #define CTRL_VW_OFF            0u  /* unit off */
@@ -74,6 +75,7 @@ extern "C" {
 #define CTRL_FW_OFF_DEW       11u  /* dehum: coil above dew-point gate */
 #define CTRL_FW_RUN_DEHUM_MIN 12u  /* dehum: min rpm while drying */
 #define CTRL_FW_RUN_OVRD      13u  /* 28501+28503 forced fan rpm */
+#define CTRL_FW_OFF_COMFORT   14u  /* heat: coil below comfort floor */
 
 /* 46922 status bit flags */
 #define CTRL_ST_VALVE_ON       1u
@@ -122,6 +124,7 @@ typedef struct {
     unsigned char coil_on_f;        /* 28416; default 10 */
     unsigned char coil_off_f;       /* 28417; default 5 */
     unsigned int  fan_min_run_s;    /* 28419; default 120 */
+    unsigned char comfort_floor_f;  /* 28314 / param 07; whole °F; 0 = off */
     /* Dehumidify / DHT22 (build step 7) */
     unsigned int  humid_x10;        /* tenths % RH from DHT22 */
     unsigned char humid_tgt;        /* 28329; % RH; default 50 */

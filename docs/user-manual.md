@@ -180,6 +180,7 @@ There is no longer a Cool path that keeps the fan at minimum after the valve clo
 Even when setpoint demand exists, the fan can stay off (or briefly hold at minimum) for safety and comfort:
 
 - The coil is not useful yet (for example, heating with a cold coil, so the unit does not blow cold air).
+- Heating comfort floor (**parameter 07** / **28314**) is set and the coil is still below that absolute temperature (0 = off).
 - Freeze protection has closed the valve in Cool or Dehumidify.
 - A room or coil sensor fault is active.
 - Fan tach fault **E0** forces the fan command off.
@@ -485,6 +486,7 @@ Read this when the fan is running, stopped, or stuck at an unexpected speed. The
 | 11 | Dehumidify dew-point gate: the coil is not cold enough relative to room dew point (**28418** margin). The fan stays off so a wet coil does not put moisture back into the room. |
 | 12 | Dehumidify is actively drying at minimum rpm: valve open, humidity above target, and dew-point gate OK. |
 | 13 | Bench override is forcing a fan rpm (**28501** + **28503**). Writing **0** to **28503** while override is on forces the fan off. |
+| 14 | Heating comfort floor: coil is below **parameter 07** / **28314** (absolute °F). The fan stays off so the unit does not blow cold air even when coil−room ΔT looks useful. |
 
 When **E0** is latched, the live **46921** read reports **5** even if the control path had another provisional reason.
 
@@ -513,6 +515,7 @@ These bits explain what is holding the fan off (or in a hold) even when climate 
 | 3 | 8 | Freeze guard |
 | 4 | 16 | Sensor fault |
 | 5 | 32 | Valve closed |
+| 6 | 64 | Heating comfort floor (param 07 / 28314) |
 
 ### Why-event ring (**46930–46939**)
 
