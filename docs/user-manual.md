@@ -313,6 +313,7 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28412 | Valve minimum off time | seconds (default 300) |
 | 28413 | Humidity band | % RH (default 3) |
 | 28414 | Dehumidify temperature floor | whole °F (default 68) |
+| 28415 | Gain scheduling reference ΔT | whole °F (default **0** = off) |
 | 28416 | Coil-useful on difference | whole °F (default 10) |
 | 28417 | Coil-useful off difference | whole °F (default 5) |
 | 28418 | Dew-point margin | tenths of °F (default 20 = 2.0 °F) |

@@ -626,6 +626,59 @@ static void test_pid_sat_antiwindup(void)
     expect_eq_u("valve I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
 }
 
+/* W14: gain scheduling (28415) scales Kp by ref/(coil−room), clamp 0.5..2.0.
+   Matrix: ref=20, room~67 / coil~115 → ×0.5 floor; coil~80 → ~×1.5. */
+static void test_gain_scheduling(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    int p_off;
+    int p_hot;
+    int p_mild;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    in.room_tf = 670;   /* 67.0 °F — 1.0 °F below SP */
+    in.coil_tf = 1150;  /* 115 °F — ΔT 48 */
+    in.kp_x100 = 1000u; /* 10 %/°F → unscaled P = 100 tenths */
+    in.ti_s = 0u;       /* P only for clean 46908 compare */
+    in.pid_interval_s = 10u;
+    in.gain_ref_f = 0u;
+
+    tick_n(&st, &in, 15u); /* open valve + one PID step */
+    expect_eq_c("gs valve open", st.valve_on, 1u);
+    p_off = st.pid_p_tenth;
+    expect_eq_u("gs off P", (unsigned int)p_off, 100u);
+
+    /* Hot coil: 20/48 → 0.417 → floor 0.5 → P = 50 */
+    in.gain_ref_f = 20u;
+    tick_n(&st, &in, 10u);
+    p_hot = st.pid_p_tenth;
+    expect_eq_u("gs hot P half", (unsigned int)p_hot, 50u);
+    expect_eq_u("gs hot smaller", (unsigned int)(p_hot < p_off), 1u);
+
+    /* Mild coil: 20/13 → ~1.538 → P ≈ 153 */
+    in.coil_tf = 800; /* 80 °F — ΔT 13 */
+    tick_n(&st, &in, 10u);
+    p_mild = st.pid_p_tenth;
+    expect_near_i("gs mild P", p_mild, 153, 2);
+    expect_eq_u("gs mild larger than hot", (unsigned int)(p_mild > p_hot), 1u);
+    expect_eq_u("gs mild larger than off", (unsigned int)(p_mild > p_off), 1u);
+
+    /* Off again restores unscaled P at same coil/room */
+    in.gain_ref_f = 0u;
+    in.coil_tf = 1150;
+    tick_n(&st, &in, 10u);
+    expect_eq_u("gs restore P", (unsigned int)st.pid_p_tenth, 100u);
+}
+
 static void run_unit_tests(void)
 {
     printf("Unit tests...\n");
@@ -647,6 +700,7 @@ static void run_unit_tests(void)
     test_dehum_dht_fault();
     test_heat_comfort_floor();
     test_pid_sat_antiwindup();
+    test_gain_scheduling();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");
     } else {

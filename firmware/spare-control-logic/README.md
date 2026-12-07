@@ -11,7 +11,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - If internal pull-up proves unreliable over many reads, add **4.7–10 kΩ** data→+5 V  
   - **Unplug DHT from SWIM before flashing**; connect **RST** for stm8flash recovery  
   - SWD disable delayed ~2 s after reset; hold **Power** at boot to keep SWIM for flash/debug  
-- FW **46901 = 474** (PID defaults Ti 5 s / Kp 10 %/°F; comfort floor from 473; DHT PD1 from 472)
+- FW **46901 = 475** (gain scheduling **28415**; PID defaults Ti 5 s / Kp 10 %/°F from 474)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only when programming.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -194,6 +194,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28329** | R/W | Humidity target % RH (default 50) |
 | **28413** | R/W | Humidity band % RH (default 3) |
 | **28414** | R/W | Dehumidify temp floor, whole °F (default 68) |
+| **28415** | R/W | Gain scheduling reference ΔT °F (0 = off; scale Kp by ref÷(coil−room), clamp 0.5×–2.0× while valve open) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
 | **46901** | R | Firmware version (**473**) |
