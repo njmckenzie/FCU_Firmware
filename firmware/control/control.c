@@ -326,6 +326,15 @@ static void update_coil_useful(ctrl_state_t *st, const ctrl_in_t *in,
     useful_on = 0u;
     useful_off = 0u;
 
+    /* Heat and cool invert ΔT. Drop a latched allow from the other mode
+       so a hot coil that was useful for heat cannot enable cool fan. */
+    if ((emode == CTRL_MODE_HEAT || emode == CTRL_MODE_COOL)
+        && (st->eff_mode == CTRL_MODE_HEAT || st->eff_mode == CTRL_MODE_COOL)
+        && emode != st->eff_mode) {
+        st->fan_allowed = 0u;
+        st->fan_run_s = 0u;
+    }
+
     if (emode == CTRL_MODE_HEAT) {
         dtf = in->coil_tf - in->room_tf;
         if (dtf >= (int)in->coil_on_f * 10) {
@@ -360,7 +369,12 @@ static void update_coil_useful(ctrl_state_t *st, const ctrl_in_t *in,
     } else {
         want = 1u;
         if (useful_off != 0u) {
-            if (st->fan_run_s >= in->fan_min_run_s) {
+            /* Min-run hold only while the fan is actually running.
+               If the fan is already off, clear immediately — otherwise a
+               latched allow (e.g. heat useful, no SP demand) keeps the fan
+               unblocked when cool demand arrives with a hot coil. */
+            if (st->fan_run == 0u
+                || st->fan_run_s >= in->fan_min_run_s) {
                 want = 0u;
             }
         }

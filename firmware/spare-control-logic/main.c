@@ -261,7 +261,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       475u   /* 4.75 — gain scheduling 28415 */
+#define FW_VERSION       476u   /* 4.76 — cool/Auto: hot coil blocks fan (SA04) */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
