@@ -520,6 +520,67 @@ static void test_dehum_dht_fault(void)
     expect_eq_c("dehum fault why", st.valve_why, CTRL_VW_DEHUM_FAULT);
 }
 
+/* SA04: cool / Auto cool with hot coil must block fan (46911 bit1).
+   Also covers heat→cool latch: hot coil useful for heat with no fan run
+   must not leave fan_allowed set when Auto flips to cool. */
+static void test_cool_hot_coil_blocks_fan(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    /* Direct Cool + hot coil from init. */
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 120u;
+    in.mode = CTRL_MODE_COOL;
+    in.fan = CTRL_FAN_AUTO;
+    in.cool_sp_f = 78u;
+    in.room_tf = 802; /* 80.2 °F — cool demand */
+    in.coil_tf = 952; /* 95.2 °F — hot / wrong water */
+    tick_n(&st, &in, 5u);
+    expect_eq_c("cool hot coil fan off", st.fan_run, 0u);
+    expect_eq_u("cool hot coil rpm", st.fan_target_rpm, 0u);
+    expect_eq_u("cool hot coil blk1",
+                (unsigned int)(st.blocked & CTRL_BLK_COIL),
+                (unsigned int)CTRL_BLK_COIL);
+    expect_eq_c("cool hot coil why", st.fan_why, CTRL_FW_OFF_COIL);
+
+    /* Auto path matching bench SA04 after shoulder heat latch. */
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 120u;
+    in.mode = CTRL_MODE_AUTO;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    in.cool_sp_f = 78u;
+    in.room_tf = 720; /* eff heat, no demand */
+    in.coil_tf = 720;
+    tick_n(&st, &in, 3u);
+    expect_eq_c("sa04 stepA emode heat", st.eff_mode, CTRL_MODE_HEAT);
+
+    in.coil_tf = 952; /* hot coil latches useful for heat; fan still off */
+    tick_n(&st, &in, 3u);
+    expect_eq_c("sa04 stepB fan off", st.fan_run, 0u);
+    expect_eq_c("sa04 stepB allowed", st.fan_allowed, 1u);
+
+    in.room_tf = 802; /* Auto → cool; coil still hot */
+    tick_n(&st, &in, 5u);
+    expect_eq_c("sa04 emode cool", st.eff_mode, CTRL_MODE_COOL);
+    expect_eq_c("sa04 fan off", st.fan_run, 0u);
+    expect_eq_u("sa04 rpm", st.fan_target_rpm, 0u);
+    expect_eq_u("sa04 blk1",
+                (unsigned int)(st.blocked & CTRL_BLK_COIL),
+                (unsigned int)CTRL_BLK_COIL);
+    expect_eq_c("sa04 why", st.fan_why, CTRL_FW_OFF_COIL);
+    expect_eq_c("sa04 allowed cleared", st.fan_allowed, 0u);
+}
+
 /* W12: heating comfort floor (param 07 / 28314) blocks fan below absolute
    coil °F even when ΔT usefulness would allow it; clears above the floor. */
 static void test_heat_comfort_floor(void)
@@ -698,6 +759,7 @@ static void run_unit_tests(void)
     test_dewpoint();
     test_dehum_valve_fan();
     test_dehum_dht_fault();
+    test_cool_hot_coil_blocks_fan();
     test_heat_comfort_floor();
     test_pid_sat_antiwindup();
     test_gain_scheduling();
