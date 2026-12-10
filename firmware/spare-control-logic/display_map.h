@@ -5,7 +5,8 @@
    LEDs: Q0=LED4 Q1=LED5 Q2=LED6 Q3=LED9(heat) Q4=LED7(cool)
          Q5=LED1+2+3  Q6/Q7 unused
    Fan speed silk (OEM Auto chase LED4→5→6 = High→Med→Low):
-         LED4=High  LED5=Med  LED6=Low  (ultra-low: no lamp)
+         LED4=High  LED5=Med  LED6=Low
+         Ultra-low (FW477+): all three at ~1/4 luminance (mux duty)
 
    Physical: PC7 “digit 2” = LEFT (tens), PG0 “digit 1” = RIGHT (ones).
 
