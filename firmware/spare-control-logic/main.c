@@ -27,6 +27,9 @@
    FW 413: main-screen fan speed LEDs LED4/5/6 follow 28303 (CXI table);
    Low/Med/High steady, Auto chase High→Med→Low; ultra-low has no LED.
 
+   FW 477: Ultra-low lights all three fan LEDs at ~1/4 luminance (mux
+   duty). Fan-only mode lights Cool+Heat mode LEDs at ~1/4 luminance.
+
    FW 414: DHT22 host start pulse shortened from 18 ms to 8 ms.
 
    FW 415: main-screen Up/Down show then adjust cool/heat setpoint
@@ -261,7 +264,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       476u   /* 4.76 — cool/Auto: hot coil blocks fan (SA04) */
+#define FW_VERSION       477u   /* 4.77 — Ultra-low / Fan-only LED ~1/4 luminance */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -319,6 +322,10 @@
 static unsigned char g_pat_d1;
 static unsigned char g_pat_d2;
 static unsigned char g_pat_led;
+/* Bits OR'd into the LED slot at ~1/4 duty (Ultra-low fan / Fan-only mode). */
+static unsigned char g_pat_led_dim;
+/* 0..3 phase for mux_poll LED visits while DE/TX/EEPROM is busy. */
+static unsigned char g_mux_led_dim_phase;
 static unsigned char g_fault_room;
 static unsigned char g_fault_coil;
 static int           g_room_tf;
@@ -578,6 +585,9 @@ static void mux_poll(void);
 static void selects_off(void);
 static void shift_msb_first(unsigned char pattern);
 static void select_slot(unsigned char slot);
+static void wait_half_ms(void);
+static void refresh_led_slot(void);
+static unsigned char mux_led_pattern(void);
 static void fan_apply_mode(void);
 static void fan_set_duty(unsigned int duty_t);
 static unsigned int fan_seed_duty(unsigned int rpm);
@@ -705,6 +715,21 @@ static void wait_1ms(void)
     }
 }
 
+/* LED-group pattern for mux_poll: full bits always; dim bits 1 of 4 visits. */
+static unsigned char mux_led_pattern(void)
+{
+    unsigned char pat;
+
+    pat = g_pat_led;
+    if (g_pat_led_dim != 0u) {
+        if ((g_mux_led_dim_phase & 3u) == 0u) {
+            pat = (unsigned char)(pat | g_pat_led_dim);
+        }
+        g_mux_led_dim_phase = (unsigned char)(g_mux_led_dim_phase + 1u);
+    }
+    return pat;
+}
+
 /* Advance one display slot without blocking the caller long-term.
    Idle path: 2 ms/slot. During DE/TX or EEPROM: 1 ms/slot + fast PE1. */
 static void mux_poll(void)
@@ -724,7 +749,7 @@ static void mux_poll(void)
     if (g_mux_slot == 0u) {
         pat = g_pat_d1;
     } else if (g_mux_slot == 1u) {
-        pat = g_pat_led;
+        pat = mux_led_pattern();
     } else {
         pat = g_pat_d2;
     }
@@ -807,6 +832,71 @@ static void hold_select_low_2ms(void)
     wait_1ms();
 }
 
+/* ~0.5 ms via TIM4 CNTR (ARR counts one millisecond). */
+static void wait_half_ms(void)
+{
+    unsigned char start;
+    unsigned char half;
+    unsigned char wrapped;
+    unsigned int delta;
+
+    tick_service();
+    half = (unsigned char)((unsigned int)(TIM4_ARR + 1u) >> 1);
+    if (half == 0u) {
+        half = 1u;
+    }
+    start = TIM4_CNTR;
+    wrapped = 0u;
+    for (;;) {
+        unsigned char now;
+
+        tick_service();
+        tach_poll();
+        now = TIM4_CNTR;
+        if (now < start) {
+            wrapped = 1u;
+        }
+        if (wrapped != 0u) {
+            delta = (unsigned int)((unsigned int)(TIM4_ARR - start) + 1u)
+                + (unsigned int)now;
+        } else {
+            delta = (unsigned int)(now - start);
+        }
+        if (delta >= (unsigned int)half) {
+            break;
+        }
+    }
+}
+
+/* LED slot: full-brightness bits for the whole 2 ms; dim bits ~0.5 ms
+   (~1/4 luminance) then drop them for the remaining ~1.5 ms. */
+static void refresh_led_slot(void)
+{
+    unsigned char full;
+    unsigned char with_dim;
+
+    full = g_pat_led;
+    with_dim = (unsigned char)(g_pat_led | g_pat_led_dim);
+
+    selects_off();
+    if (g_pat_led_dim == 0u) {
+        shift_msb_first(full);
+        select_slot(SLOT_LED_GROUP);
+        hold_select_low_2ms();
+        return;
+    }
+
+    shift_msb_first(with_dim);
+    select_slot(SLOT_LED_GROUP);
+    wait_half_ms();
+
+    selects_off();
+    shift_msb_first(full);
+    select_slot(SLOT_LED_GROUP);
+    wait_1ms();
+    wait_half_ms();
+}
+
 static void refresh_display(void)
 {
     /* Three 2 ms slots. Leave the last select on until the next frame's
@@ -817,10 +907,7 @@ static void refresh_display(void)
     select_slot(SLOT_DIGIT_1);
     hold_select_low_2ms();
 
-    selects_off();
-    shift_msb_first(g_pat_led);
-    select_slot(SLOT_LED_GROUP);
-    hold_select_low_2ms();
+    refresh_led_slot();
 
     selects_off();
     shift_msb_first(g_pat_d2);
@@ -2866,7 +2953,8 @@ static unsigned char disp_whole_tf(int tf)
 }
 
 /* Cool LED7 / Heat LED9 per mode table (main screen only).
-   Auto: alternate every 500 ms. Dehum: Cool on 2 s / off 1 s. */
+   Auto: alternate every 500 ms. Dehum: Cool on 2 s / off 1 s.
+   Fan-only: both lamps at ~1/4 luminance via mode_led_dim_mask(). */
 static unsigned char mode_led_mask(void)
 {
     unsigned int phase;
@@ -2889,10 +2977,18 @@ static unsigned char mode_led_mask(void)
     }
 }
 
+static unsigned char mode_led_dim_mask(void)
+{
+    if (g_set.mode == CTRL_MODE_FAN) {
+        return (unsigned char)(LED7_BLUE | LED9_RED_HEAT);
+    }
+    return 0u;
+}
+
 /* Fan speed LEDs per CXI / MXLK08 table (main screen; follows 28303 /
    46803 while on). OEM Auto chase was LED4→LED5→LED6, matching
    High→Med→Low (silk opposite an early LED4=Low guess). Ultra-low
-   has no dedicated lamp. */
+   lights all three at ~1/4 luminance via fan_led_dim_mask(). */
 static unsigned char fan_led_mask(void)
 {
     unsigned int phase;
@@ -2914,9 +3010,17 @@ static unsigned char fan_led_mask(void)
         }
         return LED6_WHITE; /* Low */
     default:
-        /* ultra-low / top / custom / unknown: no speed LED */
+        /* ultra-low / top / custom / unknown: full-bright speed LED off */
         return 0u;
     }
+}
+
+static unsigned char fan_led_dim_mask(void)
+{
+    if (g_set.fan == CTRL_FAN_ULTRA) {
+        return (unsigned char)(LED4_WHITE | LED5_WHITE | LED6_WHITE);
+    }
+    return 0u;
 }
 
 static void refresh_patterns(void)
@@ -2927,12 +3031,14 @@ static void refresh_patterns(void)
     if (g_ui == UI_MENU_PARAM) {
         /* Index page: LED4 only. */
         g_pat_led = LED4_WHITE;
+        g_pat_led_dim = 0u;
         show_two_digits(g_menu_param);
         return;
     }
     if (g_ui == UI_MENU_VALUE) {
         /* Value page: LED4 + LED5. */
         g_pat_led = (unsigned char)(LED4_WHITE | LED5_WHITE);
+        g_pat_led_dim = 0u;
         show_two_digits(g_menu_value);
         return;
     }
@@ -2941,13 +3047,16 @@ static void refresh_patterns(void)
        still works so settings can be edited while the unit is stopped. */
     if (g_set.on_off == 0u) {
         g_pat_led = 0u;
+        g_pat_led_dim = 0u;
         g_pat_d2 = FONT_BLANK;
         g_pat_d1 = FONT_BLANK;
         return;
     }
 
-    /* Room marker + Cool/Heat mode LEDs + fan speed LEDs. */
+    /* Room marker + Cool/Heat mode LEDs + fan speed LEDs.
+       Dim mask: Ultra-low fan LEDs and/or Fan-only Cool+Heat. */
     g_pat_led = (unsigned char)(LED123_BLUE | mode_led_mask() | fan_led_mask());
+    g_pat_led_dim = (unsigned char)(mode_led_dim_mask() | fan_led_dim_mask());
 
     if (g_fan_e0 != 0u) {
         g_pat_d2 = FONT_E;
@@ -5683,6 +5792,8 @@ void main(void)
     g_pat_d2 = FONT_DASH;
     g_pat_d1 = FONT_DASH;
     g_pat_led = LED123_BLUE;
+    g_pat_led_dim = 0u;
+    g_mux_led_dim_phase = 0u;
     g_rx_len = 0u;
     g_gap_ms = 0u;
     g_txing = 0u;
