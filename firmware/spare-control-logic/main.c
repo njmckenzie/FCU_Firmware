@@ -27,6 +27,11 @@
    FW 413: main-screen fan speed LEDs LED4/5/6 follow 28303 (CXI table);
    Low/Med/High steady, Auto chase High→Med→Low; ultra-low has no LED.
 
+   FW 479: Idle mux was ~100 Hz (2 ms on, shift blank stretched the frame
+   to ~10 ms). PE1 rise is the short settle on every shift, and each
+   slot hold is 1 ms, so a frame is about 4 ms. Dim lamps stay 1/4 of
+   the LED slot. Save-scan poll from 478 is unchanged.
+
    FW 478: Mode / Fan settings save keeps the display on the busy mux
    rate. mux_poll after each SCL-low in the EEPROM byte routines while
    g_busy_mux is set. Bit delay stays mux-free. No trailing blank.
@@ -268,7 +273,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       478u   /* 4.78 — display scan stays at busy-mux rate through settings save */
+#define FW_VERSION       479u   /* 4.79 — idle mux ~4 ms/frame; dim still 1/4 of the LED slot */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -295,8 +300,10 @@
 #define SLOT_LED_GROUP 1
 #define SLOT_DIGIT_2   2
 
-#define PE1_RISE_SPINS      200u
-#define PE1_RISE_SPINS_FAST  40u  /* during DE/TX or EEPROM bit-bang */
+/* Open-drain rise before the '164 clocks a 1. 200 spins was ~0.2 ms per
+   high bit and stretched the 3-slot frame to ~10 ms (~100 Hz shimmer).
+   40 is the same settle Modbus TX and EEPROM already used. */
+#define PE1_RISE_SPINS      40u
 
 #define UI_MAIN        0u
 #define UI_MENU_PARAM  1u
@@ -735,7 +742,8 @@ static unsigned char mux_led_pattern(void)
 }
 
 /* Advance one display slot without blocking the caller long-term.
-   Idle path: 2 ms/slot. During DE/TX or EEPROM: 1 ms/slot + fast PE1. */
+   Idle poll: 2 ms budget. During DE/TX or EEPROM: 1 ms budget.
+   PE1 rise is PE1_RISE_SPINS either way. */
 static void mux_poll(void)
 {
     unsigned char pat;
@@ -774,7 +782,7 @@ static void pe1_write(unsigned char one)
 
     if (one != 0u) {
         BIT_SET(PE_ODR, 1u << 1);
-        spins = (g_busy_mux != 0u) ? PE1_RISE_SPINS_FAST : PE1_RISE_SPINS;
+        spins = PE1_RISE_SPINS;
         while (spins != 0u) {
             spins--;
             if ((spins & 0x3Fu) == 0u) {
@@ -830,25 +838,22 @@ static void select_slot(unsigned char slot)
 
 /* (mux_poll is above wait_1ms; uses selects_off / shift / select_slot.) */
 
-static void hold_select_low_2ms(void)
+static void hold_select_low_1ms(void)
 {
-    wait_1ms();
     wait_1ms();
 }
 
-/* ~0.5 ms via TIM4 CNTR (ARR counts one millisecond). */
-static void wait_half_ms(void)
+/* Wait `counts` of TIM4 (ARR counts one millisecond). */
+static void wait_tim4_counts(unsigned char counts)
 {
     unsigned char start;
-    unsigned char half;
     unsigned char wrapped;
     unsigned int delta;
 
-    tick_service();
-    half = (unsigned char)((unsigned int)(TIM4_ARR + 1u) >> 1);
-    if (half == 0u) {
-        half = 1u;
+    if (counts == 0u) {
+        counts = 1u;
     }
+    tick_service();
     start = TIM4_CNTR;
     wrapped = 0u;
     for (;;) {
@@ -866,14 +871,24 @@ static void wait_half_ms(void)
         } else {
             delta = (unsigned int)(now - start);
         }
-        if (delta >= (unsigned int)half) {
+        if (delta >= (unsigned int)counts) {
             break;
         }
     }
 }
 
-/* LED slot: full-brightness bits for the whole 2 ms; dim bits ~0.5 ms
-   (~1/4 luminance) then drop them for the remaining ~1.5 ms. */
+static void wait_half_ms(void)
+{
+    wait_tim4_counts((unsigned char)((unsigned int)(TIM4_ARR + 1u) >> 1));
+}
+
+static void wait_quarter_ms(void)
+{
+    wait_tim4_counts((unsigned char)((unsigned int)(TIM4_ARR + 1u) >> 2));
+}
+
+/* LED slot: full-brightness bits for the 1 ms hold. Dim bits for the
+   first ~0.25 ms (~1/4 of that hold), then full bits only. */
 static void refresh_led_slot(void)
 {
     unsigned char full;
@@ -886,37 +901,37 @@ static void refresh_led_slot(void)
     if (g_pat_led_dim == 0u) {
         shift_msb_first(full);
         select_slot(SLOT_LED_GROUP);
-        hold_select_low_2ms();
+        hold_select_low_1ms();
         return;
     }
 
     shift_msb_first(with_dim);
     select_slot(SLOT_LED_GROUP);
-    wait_half_ms();
+    wait_quarter_ms();
 
     selects_off();
     shift_msb_first(full);
     select_slot(SLOT_LED_GROUP);
-    wait_1ms();
     wait_half_ms();
+    wait_quarter_ms();
 }
 
 static void refresh_display(void)
 {
-    /* Three 2 ms slots. Leave the last select on until the next frame's
+    /* Three 1 ms slots. Leave the last select on until the next frame's
        first selects_off — a trailing blank made button/EEPROM work look
        like a full-panel flicker. */
     selects_off();
     shift_msb_first(g_pat_d1);
     select_slot(SLOT_DIGIT_1);
-    hold_select_low_2ms();
+    hold_select_low_1ms();
 
     refresh_led_slot();
 
     selects_off();
     shift_msb_first(g_pat_d2);
     select_slot(SLOT_DIGIT_2);
-    hold_select_low_2ms();
+    hold_select_low_1ms();
 }
 
 /* ---- GPIO / clock ---- */
@@ -5865,8 +5880,9 @@ void main(void)
         /* Reply between mux frames; mux_poll keeps slots alive during DE/TX. */
         mb_service();
 
-        g_ms_accum = (unsigned int)(g_ms_accum + 6u);
-        since_sample = (unsigned int)(since_sample + 6u);
+        /* One pass is about 4 ms after the FW479 mux (was ~10 ms, counted as 6). */
+        g_ms_accum = (unsigned int)(g_ms_accum + 4u);
+        since_sample = (unsigned int)(since_sample + 4u);
         buttons_task();
         ir_poll();
         tach_poll();

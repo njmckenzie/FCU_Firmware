@@ -11,7 +11,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - If internal pull-up proves unreliable over many reads, add **4.7–10 kΩ** data→+5 V  
   - **Unplug DHT from SWIM before flashing**; connect **RST** for stm8flash recovery  
   - SWD disable delayed ~2 s after reset; hold **Power** at boot to keep SWIM for flash/debug  
-- FW **46901 = 478** (Mode/Fan settings save keeps the display on the busy-mux rate; Ultra-low / Fan-only LED ~¼ luminance from 477; gain scheduling **28415**; PID defaults Ti 5 s / Kp 10 %/°F from 474)
+- FW **46901 = 479** (Idle display frame ~4 ms so the steady shimmer is faster; dim lamps still ¼ of the LED slot. FW478 save-scan poll kept. Ultra-low / Fan-only LED ~¼ luminance from 477; gain scheduling **28415**; PID defaults Ti 5 s / Kp 10 %/°F from 474)
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only when programming.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
