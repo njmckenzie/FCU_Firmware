@@ -13,7 +13,9 @@
    Working polarity: SEGMENT_ACTIVE_LOW — OR SEG_* “on” bits, invert
    before '164 shift.
 
-   Mux: TIM4 2 ms select hold (OEM slot); short OD settle in blanking.
+   Mux: TIM4 1 ms select hold (FW479). PE1 open-drain rise is 40 spins
+   so a 3-slot frame is about 4 ms. Quarter luminance stays 1/4 of
+   the LED slot.
 */
 
 #ifndef DISPLAY_MAP_H
