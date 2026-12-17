@@ -1,7 +1,8 @@
 # MXLK08 Fan Coil Firmware Spec
 
 Nov 23, 2026 · @Nate  
-Updated Dec 1, 2026 — align control / IR / Modbus / faults with spare image through **FW469** (see `firmware/spare-control-logic`).
+Updated Dec 1, 2026 — align control / IR / Modbus / faults with spare image through **FW469** (see `firmware/spare-control-logic`).  
+Updated Dec 17, 2026 — spare image **FW479**. Each digit and the lamp group stay on for about 1 ms, and one scan takes about 4 ms. A settings save keeps that scan running (since FW478). Fan-only mode lights the Cool and Heat lamps at about one quarter brightness, and ultra-low fan speed lights all three speed lamps at about one quarter brightness (since FW477).
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -18,18 +19,19 @@ Five buttons drive everything: Power, M (mode), Fan, Up and Down. Mode and fan s
 
 | Mode | Indicators | Notes |
 | --- | --- | --- |
-| Cooling | Cool LED steady | Setpoint adjustable |
-| Heating | Heat LED steady | Setpoint adjustable |
-| Automatic | Cool and Heat LEDs flash in turn | Setpoint not adjustable from the panel; uses parameters 05/06 |
-| Ventilating (fan only) | Cool and Heat LEDs off | Auto fan not available; setpoint not adjustable |
-| Dehumidifying | Cool LED on 2 s, off 1 s | Fan fixed at Low; setpoint not adjustable |
+| Cooling | The Cool lamp stays on at full brightness. | You can change the setpoint. |
+| Heating | The Heat lamp stays on at full brightness. | You can change the setpoint. |
+| Automatic | The Cool lamp and the Heat lamp take turns. | You cannot change the setpoint from the panel. The spare image uses the Cool and Heat setpoints. |
+| Ventilating (fan only) | The Cool lamp and the Heat lamp both glow at about one quarter of full brightness. | The water valve stays closed. You cannot change the setpoint from the panel. |
+| Dehumidifying | The Cool lamp is on for about 2 seconds and off for about 1 second. | The fan follows the dehumidify rules later in this spec. You cannot change the setpoint from the panel. |
 
 | Fan speed | Indicator |
 | --- | --- |
-| High | High LED steady |
-| Medium | Medium LED steady |
-| Low | Low LED steady |
-| Automatic | High, Medium and Low LEDs flash in turn |
+| High | The High lamp stays on at full brightness. |
+| Medium | The Medium lamp stays on at full brightness. |
+| Low | The Low lamp stays on at full brightness. |
+| Ultra-low | The High, Medium, and Low lamps all glow at about one quarter of full brightness. |
+| Automatic | The High, Medium, and Low lamps take turns. |
 
 **Setpoint editing:** settings are saved, and the display returns to the main screen, when M, Fan or Power is pressed or after a timeout with no button presses (the manual's figure says 5 s, its text says 5 minutes).
 
@@ -268,7 +270,7 @@ Four tools, each for a different stage:
 
 | Address | Content | Units |
 | --- | --- | --- |
-| 46901 | Firmware version | e.g. 102 = 1.02 |
+| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 479, which means 4.79. |
 | 46902 | Time since start | minutes (wraps at 65535) |
 | 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |

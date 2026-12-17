@@ -51,11 +51,11 @@ Where the bench work stands. Details live under `firmware/` READMEs, `docs/user-
 
 **Proven on the spare:**
 - STM8S105 + **SDCC** + **stm8flash** (ST-LINK V2) on KubClaude.
-- Display path: 74HC164 with PE1 true open-drain settle; mux **digit 1 → LED → digit 2** with **TIM4 2 ms** slot holds (UG only at timer init — no per-slot UG).
+- Display path: 74HC164 with PE1 true open-drain settle (**40** spins on every shift, FW479). Mux order is **digit 1 → LED → digit 2**. Each slot is held for **1 ms** (FW479). One idle frame is about **4 ms**. The update-generation bit is written only at timer init, not on every slot. Quarter-brightness lamps (FW477) stay one quarter of the lamp-slot time. A settings save keeps calling the display scan (FW478).
 - **Digit 2 (PC7) = left**; **Digit 1 (PG0) = right**.
 - Segment / LED map from segment-finder walk (after one M = active-low): digits share Q0=g … Q5=dp … Q7=c; **LED9 heat = Q3**, **LED7 cool = Q4**; LED1+2+3 share Q5. (No LED8.)
 - Build-step images on **main**: display-walk, count-test, sensor-display, modbus-reads, settings-writes (FW 205), fan-loop (FW 310), valve-relay (FW 401).
-- `firmware/spare-control-logic` — spare image **FW472** (`46901 = 472`): DHT22 default on **PROG1 SWIM → PD1 / package pin 38** (GND / +5 V on PROG1), selectable back to **CN6/PB0** via **28508**; **28503** forced fan under override (FW470+). Climate valve + PI fan + Gree IR; matrix **B01–B19 / B21–B22 Passed** (B20 pending DHT on SWIM).
+- `firmware/spare-control-logic` — spare image **FW479** (`46901 = 479`): DHT22 default on **PROG1 SWIM → PD1 / package pin 38** (GND / +5 V on PROG1), selectable back to **CN6/PB0** via **28508**; **28503** forced fan under override (FW470+). Climate valve + PI fan + Gree IR. Matrix **B01–B19 / B21–B22 Passed** was scored through FW469 (B20 pending DHT on SWIM). FW477 dims the ultra-low fan lamps and the fan-only Cool and Heat lamps to about one quarter brightness. FW478 keeps the display scan running during a settings save. FW479 shortens the idle scan to about 4 ms per frame.
   - Climate **SP gate** (FW416+): Cool/Heat/Auto fan target **0** when setpoint achieved (fixed speeds included). Fan-only unchanged; dehum uses RH/dew gates.
   - Modbus: **28420** wire °F/°C vs **28319** panel units; gap/stub reads return **0** (B17); settings menu / EEPROM / **28321** address (B14–B16).
   - Faults: **P4** room, **P5** coil (FW469 digit display), **E0** tach; room fault closes valve and stops fan; coil fault closes valve in cool and stops fan (B18/B19).

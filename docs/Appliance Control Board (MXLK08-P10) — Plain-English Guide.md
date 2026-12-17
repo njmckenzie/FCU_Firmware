@@ -156,11 +156,11 @@ The display board is a separate panel (PCB MXLK04-D10, label 82300061, 2020-08-0
 | --- | --- | --- |
 | IC6, 74HC164 (back) | 8-bit shift register, no output latch | Takes segment data one bit at a time from the STM8 and drives 8 lines at once |
 | R30–R37 (back) | Eight resistors in a row | Likely one current-limit resistor per segment line |
-| 2-digit 7-segment display | Two digits with decimal points | Lit one digit at a time, fast enough to look steady |
+| 2-digit 7-segment display | Two digits with decimal points | The spare firmware lights one digit, then the lamp group, then the other digit. Each stays on for about 1 ms, and the scan repeats about every 4 ms, so the display is meant to look steady. |
 | Q3, Q6 (back) | Small transistors | Likely the two digit-select switches |
 | Q5 (back) | Small transistor | Likely switches the group of indicator LEDs |
 | Q7 with R44, R45, R47 (back, beside the buzzer) | Small transistor | Buzzer driver |
-| LED4–LED7, LED9; LED1–LED3 (SMD) | Indicator LEDs | Mode and status lights |
+| LED4–LED7, LED9; LED1–LED3 (SMD) | Indicator LEDs | These are the mode and fan lamps. On the current spare firmware, fan-only mode lights the Cool and Heat lamps at about one quarter brightness. Ultra-low fan speed lights all three fan lamps at about one quarter brightness. On the main screen, the three small room lamps stay at full brightness while the unit is on. |
 | SW1–SW5 | Push buttons | User controls |
 | BUZ1 | Buzzer | Beeps on key presses and alerts |
 | REC1 | Infrared remote receiver | Turns remote-control signals into pulses the STM8 decodes |
