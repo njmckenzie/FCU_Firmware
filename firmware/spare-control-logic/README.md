@@ -11,7 +11,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - If internal pull-up proves unreliable over many reads, add **4.7–10 kΩ** data→+5 V  
   - **Unplug DHT from SWIM before flashing**; connect **RST** for stm8flash recovery  
   - SWD disable delayed ~2 s after reset; hold **Power** at boot to keep SWIM for flash/debug  
-- FW **46901 = 479** (Idle display frame ~4 ms so the steady shimmer is faster; dim lamps still ¼ of the LED slot. FW478 save-scan poll kept. Ultra-low / Fan-only LED ~¼ luminance from 477; gain scheduling **28415**; PID defaults Ti 5 s / Kp 10 %/°F from 474)
+- Current image: register **46901 = 479**. Each digit and the lamp group stay on for about 1 ms, and one full scan takes about 4 ms, so the panel is meant to look steady. A mode or fan change still scans the display while the setting is saved, so the panel should not strobe. That save scan has been in the image since FW478. Ultra-low speed lights all three fan lamps at about one quarter brightness. Fan-only mode lights the Cool and Heat lamps at about one quarter brightness. Both of those dim lamps have been in the image since FW477. Gain scheduling is **28415**. The PID defaults are an integral time of 5 seconds and a gain of 10 percent per degree Fahrenheit, from FW474.
 
 **Do not flash without Nate’s OK.** Korad **12 V on EC6+**; ST-LINK **SWIM / GND / RST** only when programming.  
 When PROG1 +5 V feeds the DHT22, do not also run Korad + ST-LINK PROG1 +5 V together for programming — power/program as Nate directs.
@@ -197,7 +197,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28415** | R/W | Gain scheduling reference ΔT °F (0 = off; scale Kp by ref÷(coil−room), clamp 0.5×–2.0× while valve open) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**473**) |
+| **46901** | R | Firmware version (**479**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |
@@ -245,7 +245,7 @@ Freeze/faults still win.
 **Primary (no new clip):** use the USB–RS-485 adapter you already have.
 
 1. Confirm spare board and DHT22 on **PROG1** (SWIM → **PD1 / pin 38**, GND, +5 V). ST-LINK unplugged while running.
-2. After Nate OK to flash the tip image, expect **46901 = 469**. With **28301=0**, digits and LEDs should be dark. Mode LEDs must match **28302**; speed LEDs must match **28303**.
+2. After Nate OK to flash the tip image, expect **46901 = 479**. With **28301=0**, the digits and lamps should be dark. Mode lamps must match **28302**. Speed lamps must match **28303**. Ultra-low lights all three speed lamps at about one quarter brightness. Fan-only lights the Cool and Heat lamps at about one quarter brightness.
 3. Watch live why-codes:
    `mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 2 /dev/ttyUSB0`
 4. Watch the event ring (poll when **46930** changes):
@@ -274,18 +274,18 @@ cd tools/control-harness && make run
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
 3. ST-LINK: **SWIM / GND / RST** only when flashing (sensor disconnected from SWIM).
 4. `cd firmware/spare-control-logic && make && make flash`
-5. Expect **46901 = 469** (current tip). Older flash notes below may say 414; trust the header version.
+5. Expect **46901 = 479** (current tip). Older flash notes below may say 414. Trust the version in the header of this file.
 
 ### Retest after flash
 
 ```
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 469
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 479
 mbpoll -a 15 -b 9600 -t 3 -r 46811 -c 6 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46914 -c 1 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0   # hi byte → bits (want 40 = 0x28xx)
 mbpoll -a 15 -b 9600 -t 3 -r 46930 -c 10 /dev/ttyUSB0  # why-event ring
 mbpoll -a 15 -b 9600 -t 3 -r 28302 -c 1 /dev/ttyUSB0   # mode; Cool/Heat LEDs must match
-mbpoll -a 15 -b 9600 -t 3 -r 28303 -c 1 /dev/ttyUSB0   # fan; LED6/5/4 = Low/Med/High; Auto chase
+mbpoll -a 15 -b 9600 -t 3 -r 28303 -c 1 /dev/ttyUSB0   # fan; LED6/5/4 = Low/Med/High; Auto chase; ultra-low = all three dim
 ```
 
 Expect: **46919 hi = 40**, **46813=0**, plausible **46811/46812**.  

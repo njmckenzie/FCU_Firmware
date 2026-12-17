@@ -2,7 +2,7 @@
 
 This guide is for installers, building operators, and Home Assistant integrators.
 
-The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. Read register **46901** on the live unit for the current version number.
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **479**. On a live unit, read register **46901** to see which version is actually running.
 
 This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#further-reading).
 
@@ -36,11 +36,11 @@ The display board has a 2-digit readout, mode and fan LEDs, five buttons, a buzz
 
 | Button | Silkscreen / role | What it does on the main screen |
 | --- | --- | --- |
-| Power | SW5 | Starts or stops the unit. Also saves and exits the settings menu. |
-| M | SW3 | Steps through modes. Hold about **10 s** to enter settings. |
-| Fan | SW4 | Steps through fan speeds when the mode allows it. |
-| Up | SW1 | First press shows the setpoint. Further presses raise it. |
-| Down | SW2 | First press shows the setpoint. Further presses lower it. |
+| Power | SW5 | Press it to start or stop the unit. It also saves the settings menu and leaves that menu. |
+| M | SW3 | Press it to step through the modes. Hold it for about 10 seconds to open the settings menu. |
+| Fan | SW4 | Press it to step through the fan speeds when the mode allows a speed change. |
+| Up | SW1 | The first press shows the setpoint. Further presses raise it. |
+| Down | SW2 | The first press shows the setpoint. Further presses lower it. |
 
 You can edit the setpoint in **Cool** and **Heat** only. The panel ignores setpoint edits in Auto, Fan-only, and Dehumidify, and while Power is off.
 
@@ -52,11 +52,11 @@ When Power is off, the digits and panel LEDs stay blank. Settings menu screens s
 
 | Mode | Panel cues | Notes |
 | --- | --- | --- |
-| Cooling | Cool LED steady | Setpoint is adjustable |
-| Heating | Heat LED steady | Setpoint is adjustable |
-| Automatic | Cool and Heat LEDs flash in turn | Uses the Cool and Heat setpoints. Panel setpoint edit is disabled. See [Automatic mode](#3-how-automatic-mode-works) |
-| Ventilating (fan only) | Cool and Heat LEDs off | No climate valve. Setpoint is not adjustable |
-| Dehumidifying | Cool LED on ~2 s, off ~1 s | Needs a healthy DHT22. Fan follows humidity and dew-point rules |
+| Cooling | The Cool lamp stays on at full brightness. | You can change the setpoint. |
+| Heating | The Heat lamp stays on at full brightness. | You can change the setpoint. |
+| Automatic | The Cool lamp and the Heat lamp take turns, about twice a second. | The unit uses the Cool and Heat setpoints. You cannot change the setpoint from the panel. See [Automatic mode](#3-how-automatic-mode-works). |
+| Ventilating (fan only) | The Cool lamp and the Heat lamp both glow at about one quarter of full brightness. | The water valve stays closed. You cannot change the setpoint. |
+| Dehumidifying | The Cool lamp is on for about 2 seconds, then off for about 1 second. | This mode needs a healthy DHT22. The fan follows the humidity and dew-point rules in [section 4](#4-how-fan-speed-is-selected-in-automatic-fan). |
 
 **Automatic mode** picks Cool or Heat from the Cool setpoint (parameter **03**) and the Heat setpoint (parameter **04**). Separate Auto-mode targets (old parameters **05** / **06**) are unused.
 
@@ -64,11 +64,21 @@ When Power is off, the digits and panel LEDs stay blank. Settings menu screens s
 
 | Setting | Indicator |
 | --- | --- |
-| High | High LED steady |
-| Medium | Medium LED steady |
-| Low | Low LED steady |
-| Automatic | High / Medium / Low LEDs chase in turn |
-| Ultra-low | No dedicated LED (used inside Auto fan and dehumidify) |
+| High | The High lamp stays on at full brightness. |
+| Medium | The Medium lamp stays on at full brightness. |
+| Low | The Low lamp stays on at full brightness. |
+| Automatic | The High, Medium, and Low lamps take turns. That pattern means Automatic fan. It is not a stepped speed. |
+| Ultra-low | The High, Medium, and Low lamps all glow together at about one quarter of full brightness. |
+
+Ultra-low is a step on the Fan button. Its Modbus code is **28303 = 1**, and the fan runs at 500 rpm unless the minimum speed setting is higher. A custom speed set only from Modbus (**28303 = 7**) does not light a speed lamp.
+
+### How the digits and lamps are scanned
+
+The panel lights one digit, then the lamp group, then the other digit. Each of those stays on for about 1 millisecond, and the whole scan repeats about every 4 milliseconds. The scan is meant to look steady.
+
+On the main screen, the three small room lamps stay at full brightness while the unit is on. The dim lamps above are about one quarter as bright as a lamp at full brightness. That quarter brightness has been in the spare image since version 477.
+
+When you change the mode or the fan speed, the controller saves the new setting. The digits and lamps keep scanning during that save, so the panel should not strobe or go dark. That save behavior has been in the spare image since version 478. The faster scan has been in the spare image since version 479.
 
 ### Display units (°C / °F)
 
@@ -138,7 +148,7 @@ When the fan setting is **Automatic**, the controller runs a PI (proportional–
 
 The loop’s output is a demand from **0 % to 100 %**. That demand maps in a straight line to fan speed between the configured minimum and maximum rpm (defaults **500** and **1600**).
 
-So:
+In practice, three things follow:
 
 - A larger temperature error (room farther from the active setpoint) raises fan speed.
 - As the room approaches the setpoint, fan speed falls toward the minimum.
@@ -152,9 +162,9 @@ You will see the High / Medium / Low LEDs chase while Automatic fan is selected.
 
 | Fan setting | What the controller does |
 | --- | --- |
-| Ultra-low / Low / Medium / High | Runs that fixed rpm while climate demand allows it |
-| Automatic | Continuously adjusts rpm from the PI loop between min and max |
-| Custom (Modbus **28303 = 7**) | Runs the rpm in holding **28407** while climate demand allows it |
+| Ultra-low, Low, Medium, or High | The fan runs at that fixed speed while climate demand allows it. |
+| Automatic | The fan speed moves continuously between the minimum and the maximum, following the PI loop. |
+| Custom (Modbus **28303 = 7**) | The fan runs at the speed in holding **28407** while climate demand allows it. |
 
 Fixed speeds still obey the climate **setpoint gate** described next. Automatic fan does too.
 
@@ -261,27 +271,27 @@ Register numbers on the wire are the addresses in the tables below (not offset b
 
 | Topic | Behavior |
 | --- | --- |
-| Holding **28420** | `1` (default) = Modbus temperatures in **tenths of °F** (724 = 72.4 °F). `0` = tenths of °C like the original Chiltrix map |
-| Holding **28319** | Panel display units only. Does **not** change Modbus scaling |
-| Faulty sensor | Temperature registers report **32767** |
-| Setpoints **28310** / **28311** | Stored as whole °F. Over Modbus they appear as tenths (720 = 72 °F). Writes round to whole °F |
+| Holding **28420** | The default is 1. Temperatures are then in tenths of a degree Fahrenheit, so 724 means 72.4 °F. A value of 0 means tenths of a degree Celsius, which matches the original Chiltrix map. |
+| Holding **28319** | This chooses what the panel shows. It does not change how temperatures are scaled on Modbus. |
+| Faulty sensor | A faulty sensor makes the temperature registers read 32767. |
+| Setpoints **28310** / **28311** | These setpoints are stored as whole degrees Fahrenheit. On Modbus they appear as tenths, so 720 means 72 °F. A write is rounded to a whole degree Fahrenheit. |
 
 ### Key holding registers (FC 03 / 06 / 16)
 
 | Addr | Content | Values / units |
 | --- | --- | --- |
-| 28301 | On / off | 0 off, 1 on |
-| 28302 | Mode | 0 auto, 1 cool, 2 dehumidify, 3 fan, 4 heat |
-| 28303 | Fan speed | 2 low, 3 medium, 4 high, 6 auto (7 = custom rpm via **28407** when supported) |
-| 28308 / 28309 | Max / min setpoint limits | Whole °F (or °C if **28420** = 0) |
-| 28310 | Cooling setpoint | TEMP1 (tenths) |
-| 28311 | Heating setpoint | TEMP1 (tenths) |
-| 28319 | Display units | 0 °C, 1 °F |
-| 28321 | Slave address | 1–99; takes effect after the reply |
-| 28322 | IR remote lockout | 0 allow IR, 1 ignore IR apply |
-| 28328 | Room temp source | 0 thermistor, 1 DHT22 |
-| 28329 | Humidity target | % RH |
-| 28420 | Modbus temp units | 0 tenths °C, 1 tenths °F |
+| 28301 | On / off | 0 means off. 1 means on. |
+| 28302 | Mode | 0 is automatic, 1 is cool, 2 is dehumidify, 3 is fan only, and 4 is heat. |
+| 28303 | Fan speed | 1 is ultra-low, 2 is low, 3 is medium, 4 is high, 6 is automatic, and 7 is a custom speed from **28407**. |
+| 28308 / 28309 | Max / min setpoint limits | The limits are whole degrees Fahrenheit, or Celsius when **28420** is 0. |
+| 28310 | Cooling setpoint | The value is in tenths. 720 means 72 °F when **28420** is 1. |
+| 28311 | Heating setpoint | The value is in tenths. 680 means 68 °F when **28420** is 1. |
+| 28319 | Display units | 0 means Celsius on the panel. 1 means Fahrenheit on the panel. |
+| 28321 | Slave address | The address can be 1 through 99. The new address is used after this reply. |
+| 28322 | IR remote lockout | 0 allows infrared commands. 1 ignores them. The panel buttons still work. |
+| 28328 | Room temp source | 0 uses the room thermistor. 1 uses the DHT22. |
+| 28329 | Humidity target | The target is a percent relative humidity. |
+| 28420 | Modbus temp units | 0 means tenths of a degree Celsius. 1 means tenths of a degree Fahrenheit. |
 
 ### Other holding registers (not listed above)
 
@@ -289,44 +299,44 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 
 | Addr | Content | Values / units / notes |
 | --- | --- | --- |
-| 28306 / 28307 | Timers (original) | Dropped: read **0**; writes accepted and ignored |
-| 28312 | Auto cool setpoint (param 05) | Reads mirror of **28310**; writes ignored |
-| 28313 | Auto heat setpoint (param 06) | Reads mirror of **28311**; writes ignored |
-| 28314 | Heating comfort floor (param 07) | Whole °F (0 = off) |
-| 28315 | Cooling hot-coil fan stop (param 08) | 0 / 1 |
-| 28316 | Ultra-low fan allowed (param 09) | 0 / 1 |
-| 28317 | Water valve fitted (param 10) | 0 / 1 |
-| 28318 | Floor heating (param 11) | Dropped: read **0** |
-| 28320 | Main controller (param 13) | Dropped: read **1** (standalone) |
-| 28323 | IR remote inferred °F | Whole °F shadow used by the IR path; 0 = unknown |
-| 28401 | PID Kp | × 0.01 (default **1000** = 10.00 %/°F) |
-| 28402 | PID integral time | seconds (default **5**) |
-| 28403 | PID derivative time | seconds (default 0 = PI) |
-| 28404 | PID update interval | seconds (default 10) |
-| 28405 | Fan minimum speed | rpm (default 500) |
-| 28406 | Fan maximum speed | rpm (default 1600) |
-| 28407 | Custom fixed fan speed | rpm (used when **28303 = 7**) |
-| 28408 | Valve open threshold | tenths of °F (default 5 = 0.5 °F) |
-| 28409 | Valve close threshold | tenths of °F (default 3 = 0.3 °F) |
-| 28410 | Valve close delay at min fan | seconds (default 300) |
-| 28411 | Valve minimum on time | seconds (default 300) |
-| 28412 | Valve minimum off time | seconds (default 300) |
-| 28413 | Humidity band | % RH (default 3) |
-| 28414 | Dehumidify temperature floor | whole °F (default 68) |
-| 28415 | Gain scheduling reference ΔT | whole °F (default **0** = off) |
-| 28416 | Coil-useful on difference | whole °F (default 10) |
-| 28417 | Coil-useful off difference | whole °F (default 5) |
-| 28418 | Dew-point margin | tenths of °F (default 20 = 2.0 °F) |
-| 28419 | Fan minimum run time | seconds (default 120) |
-| 28501 | Bench override enable | 0 / 1; auto-clears after 30 min or on restart; not saved |
-| 28502 | Forced valve while override on | 0 closed, 1 open (min on/off still apply) |
-| 28503 | Forced fan rpm while override on | 0 = force fan off (FW470+); clamped to **28406** |
-| 28504 | Status verbosity | 0 compact; 1 fill **46924–46929**; 2 also soft-UART on PB7 |
-| 28505 | IR learn next key | 0 off; 1 Power; 2 Mode; 3 Fan; 4 Up; 5 Down |
-| 28506 | IR pulse dump start index | 0…139 |
-| 28507 | IR raw dump arm | 1 = raw tick dump mode |
-| 28508 | DHT data pin select | 0 = CN6/PB0; 1 = PROG1 SWIM/PD1 (default on current images) |
-| 28510–28514 | Mapped NEC cmds | Power / Mode / Fan / Up / Down |
+| 28306 / 28307 | Timers (original) | These registers are not used. A read returns 0. A write is accepted and then ignored. |
+| 28312 | Auto cool setpoint (param 05) | A read returns the same value as **28310**. A write is ignored. |
+| 28313 | Auto heat setpoint (param 06) | A read returns the same value as **28311**. A write is ignored. |
+| 28314 | Heating comfort floor (param 07) | The value is a whole number of degrees Fahrenheit. 0 turns this limit off. |
+| 28315 | Cooling hot-coil fan stop (param 08) | The menu stores 0 or 1. The spare image does not use this value to stop the fan. |
+| 28316 | Ultra-low fan allowed (param 09) | The menu stores 0 or 1. The Fan button can still select ultra-low either way. |
+| 28317 | Water valve fitted (param 10) | 0 means no valve is fitted. 1 means a valve is fitted. |
+| 28318 | Floor heating (param 11) | This register is not used. A read returns 0. |
+| 28320 | Main controller (param 13) | This register is not used. A read returns 1, which means standalone. |
+| 28323 | IR remote inferred °F | This is the whole-degree Fahrenheit value the infrared path is using. 0 means it is unknown. |
+| 28401 | PID Kp | Divide the register by 100. The default is 1000, which means 10.00 percent per degree Fahrenheit. |
+| 28402 | PID integral time | The time is in seconds. The default is 5 seconds. |
+| 28403 | PID derivative time | The time is in seconds. The default is 0, which means the loop is proportional and integral only. |
+| 28404 | PID update interval | The interval is in seconds. The default is 10 seconds. |
+| 28405 | Fan minimum speed | The speed is in revolutions per minute. The default is 500. |
+| 28406 | Fan maximum speed | The speed is in revolutions per minute. The default is 1600. |
+| 28407 | Custom fixed fan speed | The speed is in revolutions per minute. It is used when **28303** is 7. |
+| 28408 | Valve open threshold | The threshold is in tenths of a degree Fahrenheit. The default is 5, which means 0.5 °F. |
+| 28409 | Valve close threshold | The threshold is in tenths of a degree Fahrenheit. The default is 3, which means 0.3 °F. |
+| 28410 | Valve close delay at minimum fan | The delay is in seconds. The default is 300 seconds. |
+| 28411 | Valve minimum on time | The time is in seconds. The default is 300 seconds. |
+| 28412 | Valve minimum off time | The time is in seconds. The default is 300 seconds. |
+| 28413 | Humidity band | The band is in percent relative humidity. The default is 3. |
+| 28414 | Dehumidify temperature floor | The floor is a whole number of degrees Fahrenheit. The default is 68. |
+| 28415 | Gain scheduling reference | The reference is a whole number of degrees Fahrenheit. The default is 0, which turns gain scheduling off. |
+| 28416 | Coil-useful on difference | The difference is a whole number of degrees Fahrenheit. The default is 10. |
+| 28417 | Coil-useful off difference | The difference is a whole number of degrees Fahrenheit. The default is 5. |
+| 28418 | Dew-point margin | The margin is in tenths of a degree Fahrenheit. The default is 20, which means 2.0 °F. |
+| 28419 | Fan minimum run time | The time is in seconds. The default is 120 seconds. |
+| 28501 | Bench override enable | 0 turns the override off. 1 turns it on. It clears itself after 30 minutes or when the board restarts. It is not saved. |
+| 28502 | Forced valve while override is on | 0 forces the valve closed. 1 forces it open. The minimum on and off times still apply. |
+| 28503 | Forced fan speed while override is on | The value is in revolutions per minute. 0 forces the fan off. The speed is limited to **28406**. This has worked since version 470. |
+| 28504 | Status verbosity | 0 is the compact report. 1 also fills **46924** through **46929**. 2 does that and also sends text on PB7. |
+| 28505 | IR learn next key | 0 is off. 1 is Power, 2 is Mode, 3 is Fan, 4 is Up, and 5 is Down. |
+| 28506 | IR pulse dump start index | The index can be 0 through 139. |
+| 28507 | IR raw dump arm | Write 1 to capture a raw timing dump. |
+| 28508 | DHT data pin select | 0 uses CN6 / PB0. 1 uses PROG1 SWIM / PD1. Current images default to 1. |
+| 28510–28514 | Mapped NEC commands | These five registers store the learned codes for Power, Mode, Fan, Up, and Down. |
 
 Freeze protection and sensor faults still win while bench override is on.
 
@@ -334,78 +344,78 @@ Freeze protection and sensor faults still win while bench override is on.
 
 | Addr | Content | Notes |
 | --- | --- | --- |
-| 46801 | Room temperature | Source follows **28328** |
-| 46802 | Coil temperature | TEMP1 |
-| 46803 | Current fan speed code | 0 off … 6 auto |
-| 46804 | Fan rpm | Measured |
-| 46805 | Valve relay | 0 closed, 1 open |
-| 46808 | Fan feedback fault (E0) | 0 / 1 |
-| 46809 | Room sensor fault | 0 / 1 |
-| 46810 | Coil sensor fault | 0 / 1 |
-| 46811 | Humidity | Tenths % RH (552 = 55.2 %) |
-| 46812 | DHT22 temperature | Always the external sensor; **32767** if invalid |
-| 46813 | DHT22 fault | 1 = unhealthy; dehumidify locked out |
-| 46901 | Firmware version | e.g. 472 |
+| 46801 | Room temperature | The source is the one selected by **28328**. |
+| 46802 | Coil temperature | This is the coil thermistor on connector TEMP1, in the same units as the room temperature. |
+| 46803 | Current fan speed code | 0 when the unit is off. Otherwise the same codes as **28303**. |
+| 46804 | Fan rpm | This is the measured fan speed in revolutions per minute. |
+| 46805 | Valve relay | 0 means the valve is closed. 1 means it is open. |
+| 46808 | Fan feedback fault (E0) | 0 means no fault. 1 means the fan feedback fault is active. |
+| 46809 | Room sensor fault | 0 means no fault. 1 means the room sensor is faulted. |
+| 46810 | Coil sensor fault | 0 means no fault. 1 means the coil sensor is faulted. |
+| 46811 | Humidity | The value is in tenths of a percent relative humidity. 552 means 55.2 percent. |
+| 46812 | DHT22 temperature | This is always the external sensor. It reads 32767 when the reading is not valid. |
+| 46813 | DHT22 fault | 1 means the sensor is unhealthy and dehumidify is locked out. |
+| 46901 | Firmware version | The current spare image returns 479. |
 
 ### Other input registers (not listed above)
 
 | Addr | Content | Notes |
 | --- | --- | --- |
-| 46806 | CN5 on/off relay stub | Dropped: read **0** |
-| 46807 | CN3 heat-request relay stub | Dropped: read **0** |
-| 46814 | PID output | % |
-| 46815 | Fan target speed | rpm |
-| 46816 | Room dew point | TEMP1 (tenths) |
-| 46902 | Minutes since start | Wraps at 65535 |
-| 46903 | Clock / HSE flag | **1** = HSE running on spare image (not reset-cause) |
-| 46904 | PE2 tach pin live shadow | Live PE2 level used by tach path |
-| 46905 | Room thermistor raw ADC | Averaged counts × 16 |
-| 46906 | Coil thermistor raw ADC | Averaged counts × 16 |
-| 46907 | PID error | Tenths of °F (sign per mode) |
-| 46908 | PID proportional part | Tenths of % |
-| 46909 | PID integral part | Tenths of % |
-| 46910 | Valve lock / override timer | Seconds remaining (min on/off preferred; else override) |
-| 46911 | Fan-blocked flags | Bit mask — see [Diagnostics](#7-diagnostics-fan-why-valve-why-and-status) |
-| 46912 | Fan PWM duty | Tenths of % |
-| 46913 | Tach frequency | Tenths of Hz |
-| 46914 | DHT22 failed-reading count | All fail reasons |
-| 46915 | Modbus OK message count | For this slave address |
-| 46916 | Modbus CRC error count | |
-| 46917 | EEPROM writes since start | |
-| 46918 | EEPROM error flag | |
-| 46919 | EEPROM load + DHT bits | Lo = EEPROM load flag; hi = bits captured last DHT try (40 = full frame) |
-| 46920 | Valve Why code | See diagnostics |
-| 46921 | Fan Why code | See diagnostics |
-| 46922 | Status bits | See diagnostics |
-| 46923 | Effective mode | Same codes as **28302** (0 auto…4 heat), after Automatic-mode selection |
-| 46924 | Climate demand | Tenths of °F; **0** unless **28504 ≥ 1** |
-| 46925 | Climate want | 0 / 1; verbosity-gated |
-| 46926 | Valve want | 0 / 1; verbosity-gated |
-| 46927 | Seconds at fan minimum | Verbosity-gated |
-| 46928 | Fan run seconds | Verbosity-gated |
-| 46929 | PID age seconds | Verbosity-gated |
-| 46930 | Why-event sequence | Increments on each valve/fan why change |
-| 46931 | Why-ring next write index | 0–7 |
-| 46932–46939 | Why-event ring | Lo byte = Valve Why; hi byte = Fan Why |
-| 46940 | Last IR address | Lo = addr; hi = inv |
-| 46941 | Last IR command / status | Lo = cmd; hi = status (0 idle, 1 ok, 2 bad, 3 repeat, 4 learn-armed) |
-| 46942 | IR frame / burst count | |
-| 46943 | Live PE0 IR pin level | Idle should read **1** |
-| 46944 | IR map saved / learn slot | Lo = map OK; hi = learn slot |
-| 46945 | Last matched IR key | 0 Power … 4 Down, or 255 |
-| 46946 | IR pulse count / fail | Lo = pulses; hi = fail reason |
-| 46947 | IR leader-low ticks | |
-| 46948 | IR leader-high ticks | |
-| 46949–46972 | IR pulse dump window | Paged from **28506** |
-| 46973 | IR bit / gap prove | Lo = bit count; hi = max half-period |
-| 46974–46977 | Gree state bytes | Paired bytes 0–1 … 6–7 |
-| 46978 | DHT good-read count | |
-| 46979 | DHT fail: no response | |
-| 46980 | DHT fail: bad checksum / range | |
-| 46981 | DHT fail: incomplete bits | |
-| 46982 | DHT EXTI edge count | Debug |
-| 46983 | DHT pin mirror | Same meaning as **28508** |
-| 46984 | SWIM / SWD state | Bit0 = SWD applied; bit1 = Power-hold skip |
+| 46806 | CN5 on/off relay stub | This relay is not driven. A read returns 0. |
+| 46807 | CN3 heat-request relay stub | This relay is not driven. A read returns 0. |
+| 46814 | PID output | The output is a percent. |
+| 46815 | Fan target speed | The target is in revolutions per minute. |
+| 46816 | Room dew point | The value is in tenths of a degree, in the same units as **28420**. |
+| 46902 | Minutes since start | The count returns to 0 after 65535. |
+| 46903 | Clock flag | 1 means the high-speed crystal is running. This is not a reset-cause code. |
+| 46904 | Tach pin level | This is the live level of tach pin PE2. |
+| 46905 | Room thermistor raw reading | This is the averaged analog reading, in counts times 16. |
+| 46906 | Coil thermistor raw reading | This is the averaged analog reading, in counts times 16. |
+| 46907 | PID error | The error is in tenths of a degree Fahrenheit. The sign depends on the mode. |
+| 46908 | PID proportional part | The value is in tenths of a percent. |
+| 46909 | PID integral part | The value is in tenths of a percent. |
+| 46910 | Valve lock or override timer | The value is the number of seconds still left. A minimum on or off timer is shown when one of those is running. Otherwise the override timer is shown. |
+| 46911 | Fan-blocked flags | This is a bit mask. See [Diagnostics](#7-diagnostics-fan-why-valve-why-and-status). |
+| 46912 | Fan PWM duty | The duty is in tenths of a percent. |
+| 46913 | Tach frequency | The frequency is in tenths of a hertz. |
+| 46914 | DHT22 failed-reading count | This counts every reason a DHT22 read failed. |
+| 46915 | Modbus OK message count | This counts good messages for this slave address. |
+| 46916 | Modbus CRC error count | How many frames failed the CRC check. |
+| 46917 | EEPROM writes since start | How many times settings have been written since power-up. |
+| 46918 | EEPROM result code | 0 means no error. Other values are bench error codes from the last EEPROM operation. |
+| 46919 | EEPROM load + DHT bits | The low byte is the EEPROM load flag. The high byte is how many DHT bits were captured on the last try. 40 means a full frame. |
+| 46920 | Valve Why code | See the diagnostics section for the meaning of each code. |
+| 46921 | Fan Why code | See the diagnostics section for the meaning of each code. |
+| 46922 | Status bits | See the diagnostics section for the bit meanings. |
+| 46923 | Effective mode | Uses the same codes as **28302** (0 automatic through 4 heat), after Automatic mode has chosen an action. |
+| 46924 | Climate demand | Tenths of a degree Fahrenheit. The value stays 0 unless **28504** is 1 or higher. |
+| 46925 | Climate want | 0 or 1. This register is filled only when **28504** is 1 or higher. |
+| 46926 | Valve want | 0 or 1. This register is filled only when **28504** is 1 or higher. |
+| 46927 | Seconds at fan minimum | This register is filled only when **28504** is 1 or higher. |
+| 46928 | Fan run seconds | This register is filled only when **28504** is 1 or higher. |
+| 46929 | PID age seconds | This register is filled only when **28504** is 1 or higher. |
+| 46930 | Why-event sequence | This number increases each time the valve reason or the fan reason changes. |
+| 46931 | Why-ring next write index | The next slot to write, from 0 through 7. |
+| 46932–46939 | Why-event ring | The low byte is the Valve Why code. The high byte is the Fan Why code. |
+| 46940 | Last IR address | The low byte is the address. The high byte is the inverted address. |
+| 46941 | Last IR command / status | The low byte is the command. The high byte is the status: 0 idle, 1 ok, 2 bad, 3 repeat, 4 learn-armed. |
+| 46942 | IR frame / burst count | How many infrared bursts have been counted since power-up. |
+| 46943 | Live PE0 IR pin level | The pin should read 1 while the receiver is idle. |
+| 46944 | IR map saved / learn slot | The low byte says whether the learned map was saved. The high byte is the learn slot. |
+| 46945 | Last matched IR key | 0 is Power, then Mode, Fan, Up, and Down. 255 means no key matched. |
+| 46946 | IR pulse count / fail | The low byte is the pulse count. The high byte is the fail reason. |
+| 46947 | IR leader-low ticks | Timer counts for the low half of the infrared leader. This is a bench register. |
+| 46948 | IR leader-high ticks | Timer counts for the high half of the infrared leader. This is a bench register. |
+| 46949–46972 | IR pulse dump window | These registers show one page of the infrared pulse dump. Holding **28506** chooses the page. |
+| 46973 | IR bit / gap prove | The low byte is the bit count. The high byte is the longest half-period seen. |
+| 46974–46977 | Gree state bytes | These four registers hold Gree state bytes 0 through 7, two bytes in each register. |
+| 46978 | DHT good-read count | How many DHT22 readings have succeeded. |
+| 46979 | DHT fail: no response | How many DHT22 reads failed because the sensor did not answer. |
+| 46980 | DHT fail: bad checksum / range | How many DHT22 reads failed the checksum or were out of range. |
+| 46981 | DHT fail: incomplete bits | How many DHT22 reads did not collect a full set of bits. |
+| 46982 | DHT edge count | This is a bench count of DHT pin-change edges. |
+| 46983 | DHT pin mirror | This shows the same pin choice as holding **28508**. |
+| 46984 | SWIM / SWD state | Bit 0 means the SWIM pin has been handed to normal use. Bit 1 means Power was held at startup so that handoff was skipped. |
 
 ### Gap reads return 0
 
@@ -495,14 +505,14 @@ When **E0** is latched, the live **46921** read reports **5** even if the contro
 
 | Bit | Mask | Meaning |
 | --- | --- | --- |
-| 0 | 1 | Valve on |
-| 1 | 2 | Bench override active |
-| 2 | 4 | Freeze latched |
-| 3 | 8 | Climate want |
-| 4 | 16 | Fan run |
-| 5 | 32 | PID integral held |
-| 6 | 64 | PID hunting |
-| 7 | 128 | Safety forcing valve closed (freeze or fault) |
+| 0 | 1 | The water valve is on. |
+| 1 | 2 | Bench override is active. |
+| 2 | 4 | Freeze protection is latched. |
+| 3 | 8 | Climate control wants the valve. |
+| 4 | 16 | The fan is running. |
+| 5 | 32 | The PID integral is being held. |
+| 6 | 64 | The PID loop is hunting. |
+| 7 | 128 | Safety is forcing the valve closed because of freeze protection or a sensor fault. |
 
 ### Fan-blocked flags (**46911**)
 
@@ -510,21 +520,21 @@ These bits explain what is holding the fan off (or in a hold) even when climate 
 
 | Bit | Mask | Meaning |
 | --- | --- | --- |
-| 0 | 1 | Coil not useful |
-| 1 | 2 | Minimum-run hold |
-| 2 | 4 | Above dew-point gate (dehumidify) |
-| 3 | 8 | Freeze guard |
-| 4 | 16 | Sensor fault |
-| 5 | 32 | Valve closed |
-| 6 | 64 | Heating comfort floor (param 07 / 28314) |
+| 0 | 1 | The coil is not useful yet. |
+| 1 | 2 | The fan is in its minimum-run hold. |
+| 2 | 4 | In dehumidify, the coil is above the dew-point gate. |
+| 3 | 8 | Freeze protection is holding the fan. |
+| 4 | 16 | A sensor fault is holding the fan. |
+| 5 | 32 | The valve is closed. |
+| 6 | 64 | The coil is below the heating comfort floor (parameter 07 / **28314**). |
 
 ### Why-event ring (**46930–46939**)
 
 Every time Valve Why or Fan Why changes, the firmware:
 
-1. Increments sequence **46930**.
-2. Writes a ring slot at index **46931** (then advances 0…7).
-3. Stores **lo byte = Valve Why**, **hi byte = Fan Why** in **46932–46939**.
+1. It increases the sequence number in **46930**.
+2. It writes a ring slot at the index in **46931**, then moves that index on through 0 to 7.
+3. It stores the Valve Why code in the low byte and the Fan Why code in the high byte of **46932** through **46939**.
 
 Poll the ring when **46930** changes. Compact verbosity (**28504 = 0**) still fills the ring; only **46924–46929** are gated by verbosity.
 
@@ -548,9 +558,9 @@ Optional text console (bench clip, not required): write **28504 = 2**, clip USB�
 
 | Code | Meaning | Typical cause |
 | --- | --- | --- |
-| **P4** | Room sensor fault | Open or shorted room thermistor on **TEMP1** pins **3–4** |
-| **P5** | Coil sensor fault | Open or shorted coil thermistor on **TEMP1** pins **1–2** |
-| **E0** | Fan feedback fault | No valid tach on the fan path for about **3 s** (grill open or motor/tach problem) |
+| **P4** | The room sensor has failed. | The room thermistor on **TEMP1** pins 3 and 4 is open or shorted. |
+| **P5** | The coil sensor has failed. | The coil thermistor on **TEMP1** pins 1 and 2 is open or shorted. |
+| **E0** | The fan feedback has failed. | The fan path has had no valid tach signal for about 3 seconds. The grille may be open, or the motor or tach wiring may be at fault. |
 
 Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, then setpoint preview, then room temperature.
 
@@ -558,12 +568,14 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 | Register | Flag |
 | --- | --- |
-| 46808 | E0 fan feedback |
-| 46809 | Room sensor |
-| 46810 | Coil sensor |
-| 46813 | External DHT22 |
+| 46808 | This flag is the E0 fan-feedback fault. |
+| 46809 | This flag is the room-sensor fault. |
+| 46810 | This flag is the coil-sensor fault. |
+| 46813 | This flag is the external DHT22 fault. |
 
-### Safe behavior (replacement firmware, through FW469+)
+### Safe behavior (replacement firmware)
+
+These rules apply on the current spare image (version 479) and on images from version 469 onward.
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
@@ -585,12 +597,12 @@ This section is for updating the replacement image on a board that already runs 
 
 | Item | Role |
 | --- | --- |
-| Host PC with **SDCC** and **stm8flash** | Build `firmware/spare-control-logic` and talk to the chip |
-| **ST-LINK V2** | SWIM programmer |
-| Access to board header **PROG1** | Pin order **RST / GND / SWIM / +5V** |
-| Safe low-voltage power | Bench: Korad **12 V / ~0.3 A** on **EC6+**. In a unit: **mains unplugged** before opening and before attaching ST-LINK |
-| USB–RS485 adapter (recommended) | Confirm version on **46901** after the flash |
-| Optional DHT22 harness | Unplug from **PROG1** before every flash if it shares the SWIM pin |
+| Host PC with **SDCC** and **stm8flash** | Use this computer to build `firmware/spare-control-logic` and to talk to the chip. |
+| **ST-LINK V2** | This is the SWIM programmer. |
+| Access to board header **PROG1** | The pin order is RST, GND, SWIM, and +5 V. |
+| Safe low-voltage power | On the bench, use a Korad supply at 12 V and about 0.3 A on **EC6+**. In a unit, unplug the mains before you open the unit and before you attach the ST-LINK. |
+| USB–RS485 adapter (recommended) | Use this to confirm the version on **46901** after the flash. |
+| Optional DHT22 harness | Unplug it from **PROG1** before every flash if it shares the SWIM pin. |
 
 ### Power and wiring rules
 
@@ -647,7 +659,7 @@ Confirm **RST**, **GND**, and **SWIM** are on **PROG1**, the DHT is unplugged fr
 
 1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
 2. Restore any DHT22 wiring only after programming is finished.
-3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load (for example **472** on the tip described by this manual).
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **479**.
 4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
 5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
 
