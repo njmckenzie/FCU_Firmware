@@ -27,6 +27,10 @@
    FW 413: main-screen fan speed LEDs LED4/5/6 follow 28303 (CXI table);
    Low/Med/High steady, Auto chase High→Med→Low; ultra-low has no LED.
 
+   FW 478: Mode / Fan settings save keeps the display on the busy mux
+   rate. mux_poll after each SCL-low in the EEPROM byte routines while
+   g_busy_mux is set. Bit delay stays mux-free. No trailing blank.
+
    FW 477: Ultra-low lights all three fan LEDs at ~1/4 luminance (mux
    duty). Fan-only mode lights Cool+Heat mode LEDs at ~1/4 luminance.
 
@@ -264,7 +268,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       477u   /* 4.77 — Ultra-low / Fan-only LED ~1/4 luminance */
+#define FW_VERSION       478u   /* 4.78 — display scan stays at busy-mux rate through settings save */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -1209,6 +1213,15 @@ static void ee_stop(void)
     ee_bit_delay();
 }
 
+/* SCL is already low. Advance the display only while a save or TX
+   owns the mux. Do not call from ee_bit_delay — a shift there stretches SCL. */
+static void ee_mux_if_busy(void)
+{
+    if (g_busy_mux != 0u) {
+        mux_poll();
+    }
+}
+
 static unsigned char ee_write_byte(unsigned char b)
 {
     unsigned char i;
@@ -1224,6 +1237,7 @@ static unsigned char ee_write_byte(unsigned char b)
         ee_scl_hi();
         ee_bit_delay();
         ee_scl_lo();
+        ee_mux_if_busy();
         b = (unsigned char)(b << 1);
     }
     ee_sda_hi();
@@ -1232,6 +1246,7 @@ static unsigned char ee_write_byte(unsigned char b)
     ee_bit_delay();
     ack = ee_sda_read() ? 0u : 1u;
     ee_scl_lo();
+    ee_mux_if_busy();
     return ack;
 }
 
@@ -1251,6 +1266,7 @@ static unsigned char ee_read_byte(unsigned char do_ack)
             b = (unsigned char)(b | 1u);
         }
         ee_scl_lo();
+        ee_mux_if_busy();
     }
     if (do_ack != 0u) {
         ee_sda_lo();
@@ -1261,6 +1277,7 @@ static unsigned char ee_read_byte(unsigned char do_ack)
     ee_scl_hi();
     ee_bit_delay();
     ee_scl_lo();
+    ee_mux_if_busy();
     ee_sda_hi();
     return b;
 }
