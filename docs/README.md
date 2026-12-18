@@ -7,6 +7,7 @@ Start here if you are choosing which document to open.
 | Document | What it is |
 | --- | --- |
 | [user-manual.md](user-manual.md) | Front panel, Automatic mode, Automatic fan, diagnostics (Fan/Valve Why), full Modbus extras, flashing, faults, IR notes |
+| [home-assistant/README.md](home-assistant/README.md) | Home Assistant Modbus starter YAML: `/config` layout, packages hub, copy-rename for more FCUs |
 | [../reference/Chiltrix-Modbus-protocol.md](../reference/Chiltrix-Modbus-protocol.md) | Original Chiltrix Modbus register table |
 | [../reference/Chiltrix-CXI-manual.pdf](../reference/Chiltrix-CXI-manual.pdf) | OEM CXI install / operation manual |
 

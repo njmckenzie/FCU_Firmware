@@ -430,6 +430,7 @@ Dropped original features (timers, floor heating, remote dry-contact status, and
 - Dehumidify mode (**28302 = 2**) is rejected with exception **03** if the DHT22 is unhealthy.
 - Confirm **28420** matches how your Home Assistant templates interpret temperature registers.
 - For “why is the fan / valve doing that?” poll **46920** / **46921** (and optionally the **46930–46939** ring).
+- Ready-to-copy YAML (config directory layout, one Modbus hub, packages): see [home-assistant/README.md](home-assistant/README.md).
 
 ---
 
