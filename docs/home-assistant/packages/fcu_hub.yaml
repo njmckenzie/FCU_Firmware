@@ -1,10 +1,20 @@
-# FCU RS-485 Modbus hub + example unit (slave address 15).
-# Link settings from user-manual §6: RTU, 9600 8N1, registers as listed (no −1 offset).
-# Change `port` to your USB–RS485 adapter. Change device_address when the board’s
-# param 14 / holding 28321 is not 15.
+# Shared RS-485 Modbus hub for every FCU on this adapter.
+# This file owns the only serial connection. The hub name stays fcu_rs485.
+# Change `port` to your USB–RS485 adapter.
 #
+# Home Assistant package merge concatenates Modbus hub lists. It does not add a
+# second package's sensors onto this hub. A second hub with this name, or a
+# second hub on this serial port, is not loaded. Keep every FCU's sensors,
+# binary sensors, and switch under this one hub.
+#
+# Link settings from user-manual §6: RTU, 9600 8N1, registers as listed (no −1 offset).
 # Scaling assumes holding 28420 = 1 (tenths °F), the firmware default.
 # If you set 28420 = 0 (tenths °C), change unit_of_measurement on temps to °C.
+#
+# The example unit below is slave address 15. Each additional FCU needs its own
+# sensors, binary sensors, and switch pasted under this hub, with a unique
+# slave address, unique entity names, and unique unique_id values.
+# The matching template helpers for each unit live in that unit's own package.
 
 modbus:
   - name: fcu_rs485
@@ -184,100 +194,3 @@ modbus:
           state_on: 1
           state_off: 0
         scan_interval: 10
-
-# Writable mode / fan / setpoints: Modbus has no native number/select entity,
-# so template helpers read the holding sensors above and write with modbus.write_register.
-# Setpoint UI is °F (or °C if 28420=0); the wire value is tenths (72.0 → 720).
-
-template:
-  - select:
-      - name: "FCU Example mode"
-        unique_id: fcu_example_mode
-        state: >-
-          {% set m = {
-            0: 'Automatic',
-            1: 'Cool',
-            2: 'Dehumidify',
-            3: 'Fan only',
-            4: 'Heat'
-          } %}
-          {{ m.get(states('sensor.fcu_example_mode_raw') | int(-1), 'Unknown') }}
-        options: "{{ ['Automatic', 'Cool', 'Dehumidify', 'Fan only', 'Heat'] }}"
-        select_option:
-          - action: modbus.write_register
-            data:
-              hub: fcu_rs485
-              slave: 15
-              address: 28302
-              value: >-
-                {% set m = {
-                  'Automatic': 0,
-                  'Cool': 1,
-                  'Dehumidify': 2,
-                  'Fan only': 3,
-                  'Heat': 4
-                } %}
-                {{ m[option] }}
-
-      - name: "FCU Example fan speed"
-        unique_id: fcu_example_fan_speed
-        state: >-
-          {% set m = {
-            1: 'Ultra-low',
-            2: 'Low',
-            3: 'Medium',
-            4: 'High',
-            6: 'Automatic',
-            7: 'Custom'
-          } %}
-          {{ m.get(states('sensor.fcu_example_fan_speed_raw') | int(-1), 'Unknown') }}
-        options: "{{ ['Ultra-low', 'Low', 'Medium', 'High', 'Automatic', 'Custom'] }}"
-        select_option:
-          - action: modbus.write_register
-            data:
-              hub: fcu_rs485
-              slave: 15
-              address: 28303
-              value: >-
-                {% set m = {
-                  'Ultra-low': 1,
-                  'Low': 2,
-                  'Medium': 3,
-                  'High': 4,
-                  'Automatic': 6,
-                  'Custom': 7
-                } %}
-                {{ m[option] }}
-
-  - number:
-      - name: "FCU Example cool setpoint control"
-        unique_id: fcu_example_cool_setpoint_control
-        state: "{{ states('sensor.fcu_example_cool_setpoint') }}"
-        unit_of_measurement: "°F"
-        device_class: temperature
-        min: 50
-        max: 90
-        step: 1
-        set_value:
-          - action: modbus.write_register
-            data:
-              hub: fcu_rs485
-              slave: 15
-              address: 28310
-              value: "{{ (value | float * 10) | round(0) | int }}"
-
-      - name: "FCU Example heat setpoint control"
-        unique_id: fcu_example_heat_setpoint_control
-        state: "{{ states('sensor.fcu_example_heat_setpoint') }}"
-        unit_of_measurement: "°F"
-        device_class: temperature
-        min: 50
-        max: 90
-        step: 1
-        set_value:
-          - action: modbus.write_register
-            data:
-              hub: fcu_rs485
-              slave: 15
-              address: 28311
-              value: "{{ (value | float * 10) | round(0) | int }}"
