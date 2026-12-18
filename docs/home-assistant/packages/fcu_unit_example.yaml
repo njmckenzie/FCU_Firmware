@@ -1,0 +1,288 @@
+# Per-FCU cookie cutter — slave address 15 (“FCU Example”).
+#
+# The starter configuration.yaml loads packages/fcu_hub.yaml only. That hub file
+# already contains this same entity set so one FCU works after you set `port`.
+#
+# To add another FCU on the same RS-485 adapter:
+#   1. Copy this file (keep it as a checklist) or edit a duplicate beside it.
+#   2. Search-replace:
+#        FCU Example  →  FCU Bedroom     (friendly names)
+#        fcu_example  →  fcu_bedroom     (unique_id + entity_id prefixes)
+#        device_address: 15  →  your board address (param 14 / holding 28321)
+#        slave: 15           →  same address in template write actions
+#   3. Paste the new sensors, binary_sensors, and switches entries into
+#      packages/fcu_hub.yaml under the existing hub named fcu_rs485.
+#      Do not add a second type: serial hub for the same USB port.
+#   4. Paste the template: block into fcu_hub.yaml as well, or !include the
+#      new unit file from configuration.yaml for templates only.
+#
+# Registers: user-manual §6 recommended polls/writes (+ 28420, 46920, 46921).
+# Assumes 28420 = 1 (tenths °F). Faulty temps read 32767.
+
+modbus:
+  - name: fcu_rs485
+    # Paste only the entity lists below into fcu_hub.yaml — not a second serial port.
+    type: serial
+    method: rtu
+    port: /dev/ttyUSB0
+    baudrate: 9600
+    bytesize: 8
+    parity: N
+    stopbits: 1
+    timeout: 3
+    message_wait_milliseconds: 50
+
+    sensors:
+      - name: "FCU Example room temperature"
+        unique_id: fcu_example_room_temperature
+        device_address: 15
+        address: 46801
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°F"
+        device_class: temperature
+        state_class: measurement
+        nan_value: 32767
+        scan_interval: 10
+
+      - name: "FCU Example humidity"
+        unique_id: fcu_example_humidity
+        device_address: 15
+        address: 46811
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "%"
+        device_class: humidity
+        state_class: measurement
+        scan_interval: 10
+
+      - name: "FCU Example DHT temperature"
+        unique_id: fcu_example_dht_temperature
+        device_address: 15
+        address: 46812
+        input_type: input
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°F"
+        device_class: temperature
+        state_class: measurement
+        nan_value: 32767
+        scan_interval: 10
+
+      - name: "FCU Example mode raw"
+        unique_id: fcu_example_mode_raw
+        device_address: 15
+        address: 28302
+        input_type: holding
+        data_type: uint16
+        scan_interval: 10
+
+      - name: "FCU Example fan speed raw"
+        unique_id: fcu_example_fan_speed_raw
+        device_address: 15
+        address: 28303
+        input_type: holding
+        data_type: uint16
+        scan_interval: 10
+
+      - name: "FCU Example cool setpoint"
+        unique_id: fcu_example_cool_setpoint
+        device_address: 15
+        address: 28310
+        input_type: holding
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°F"
+        device_class: temperature
+        scan_interval: 10
+
+      - name: "FCU Example heat setpoint"
+        unique_id: fcu_example_heat_setpoint
+        device_address: 15
+        address: 28311
+        input_type: holding
+        data_type: int16
+        scale: 0.1
+        precision: 1
+        unit_of_measurement: "°F"
+        device_class: temperature
+        scan_interval: 10
+
+      - name: "FCU Example Modbus temp units"
+        unique_id: fcu_example_mb_temp_units
+        device_address: 15
+        address: 28420
+        input_type: holding
+        data_type: uint16
+        scan_interval: 60
+
+      - name: "FCU Example valve why"
+        unique_id: fcu_example_valve_why
+        device_address: 15
+        address: 46920
+        input_type: input
+        data_type: uint16
+        scan_interval: 15
+
+      - name: "FCU Example fan why"
+        unique_id: fcu_example_fan_why
+        device_address: 15
+        address: 46921
+        input_type: input
+        data_type: uint16
+        scan_interval: 15
+
+    binary_sensors:
+      - name: "FCU Example valve open"
+        unique_id: fcu_example_valve_open
+        device_address: 15
+        address: 46805
+        input_type: input
+        device_class: opening
+        scan_interval: 10
+
+      - name: "FCU Example fan feedback fault"
+        unique_id: fcu_example_fan_feedback_fault
+        device_address: 15
+        address: 46808
+        input_type: input
+        device_class: problem
+        scan_interval: 10
+
+      - name: "FCU Example room sensor fault"
+        unique_id: fcu_example_room_sensor_fault
+        device_address: 15
+        address: 46809
+        input_type: input
+        device_class: problem
+        scan_interval: 10
+
+      - name: "FCU Example coil sensor fault"
+        unique_id: fcu_example_coil_sensor_fault
+        device_address: 15
+        address: 46810
+        input_type: input
+        device_class: problem
+        scan_interval: 10
+
+      - name: "FCU Example DHT fault"
+        unique_id: fcu_example_dht_fault
+        device_address: 15
+        address: 46813
+        input_type: input
+        device_class: problem
+        scan_interval: 10
+
+    switches:
+      - name: "FCU Example power"
+        unique_id: fcu_example_power
+        device_address: 15
+        address: 28301
+        write_type: holding
+        command_on: 1
+        command_off: 0
+        verify:
+          input_type: holding
+          address: 28301
+          state_on: 1
+          state_off: 0
+        scan_interval: 10
+
+template:
+  - select:
+      - name: "FCU Example mode"
+        unique_id: fcu_example_mode
+        state: >-
+          {% set m = {
+            0: 'Automatic',
+            1: 'Cool',
+            2: 'Dehumidify',
+            3: 'Fan only',
+            4: 'Heat'
+          } %}
+          {{ m.get(states('sensor.fcu_example_mode_raw') | int(-1), 'Unknown') }}
+        options: "{{ ['Automatic', 'Cool', 'Dehumidify', 'Fan only', 'Heat'] }}"
+        select_option:
+          - action: modbus.write_register
+            data:
+              hub: fcu_rs485
+              slave: 15
+              address: 28302
+              value: >-
+                {% set m = {
+                  'Automatic': 0,
+                  'Cool': 1,
+                  'Dehumidify': 2,
+                  'Fan only': 3,
+                  'Heat': 4
+                } %}
+                {{ m[option] }}
+
+      - name: "FCU Example fan speed"
+        unique_id: fcu_example_fan_speed
+        state: >-
+          {% set m = {
+            1: 'Ultra-low',
+            2: 'Low',
+            3: 'Medium',
+            4: 'High',
+            6: 'Automatic',
+            7: 'Custom'
+          } %}
+          {{ m.get(states('sensor.fcu_example_fan_speed_raw') | int(-1), 'Unknown') }}
+        options: "{{ ['Ultra-low', 'Low', 'Medium', 'High', 'Automatic', 'Custom'] }}"
+        select_option:
+          - action: modbus.write_register
+            data:
+              hub: fcu_rs485
+              slave: 15
+              address: 28303
+              value: >-
+                {% set m = {
+                  'Ultra-low': 1,
+                  'Low': 2,
+                  'Medium': 3,
+                  'High': 4,
+                  'Automatic': 6,
+                  'Custom': 7
+                } %}
+                {{ m[option] }}
+
+  - number:
+      - name: "FCU Example cool setpoint control"
+        unique_id: fcu_example_cool_setpoint_control
+        state: "{{ states('sensor.fcu_example_cool_setpoint') }}"
+        unit_of_measurement: "°F"
+        device_class: temperature
+        min: 50
+        max: 90
+        step: 1
+        set_value:
+          - action: modbus.write_register
+            data:
+              hub: fcu_rs485
+              slave: 15
+              address: 28310
+              value: "{{ (value | float * 10) | round(0) | int }}"
+
+      - name: "FCU Example heat setpoint control"
+        unique_id: fcu_example_heat_setpoint_control
+        state: "{{ states('sensor.fcu_example_heat_setpoint') }}"
+        unit_of_measurement: "°F"
+        device_class: temperature
+        min: 50
+        max: 90
+        step: 1
+        set_value:
+          - action: modbus.write_register
+            data:
+              hub: fcu_rs485
+              slave: 15
+              address: 28311
+              value: "{{ (value | float * 10) | round(0) | int }}"

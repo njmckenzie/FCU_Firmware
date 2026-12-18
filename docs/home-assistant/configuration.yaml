@@ -1,0 +1,24 @@
+# FCU Modbus starter — merge these keys into Home Assistant's /config/configuration.yaml
+# (or replace a throwaway config with this if you are redoing YAML from scratch).
+#
+# On the HA machine the live layout is:
+#   /config/configuration.yaml              ← this snippet belongs here
+#   /config/packages/fcu_hub.yaml           ← copy from packages/ in this folder
+#   /config/packages/fcu_unit_example.yaml  ← cookie cutter (usually not loaded)
+#
+# Registers and link settings come from FCU user-manual §6 (FW map / HA tips).
+# Edit /config/packages/fcu_hub.yaml: set `port` to your USB–RS485 device.
+
+default_config:
+
+homeassistant:
+  packages:
+    # One serial Modbus hub + the example FCU (slave 15) entities and helpers.
+    fcu_hub: !include packages/fcu_hub.yaml
+    # Optional: load the copy-rename unit file only while you use it as the live
+    # example unit. Prefer keeping entities inside fcu_hub.yaml (one hub).
+    # For a second FCU, do NOT add another Modbus hub on the same /dev/ttyUSB*.
+    # Copy entities from fcu_unit_example.yaml into fcu_hub.yaml instead.
+    # fcu_unit_example: !include packages/fcu_unit_example.yaml
+
+# After edits: check config, then restart Home Assistant.
