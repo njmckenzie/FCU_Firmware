@@ -679,11 +679,39 @@ This section is for updating the replacement image on a board that already runs 
 1. **Identify the board** (spare vs installed FCU) before any unlock or write.
 2. **Mains unplugged** for any installed unit. Do not attach ST-LINK while the FCU is on building power.
 3. Bench power: Korad **12.0 V** on **EC6+**, return on **PROG1 GND**, current limit about **0.3 A**.
-4. ST-LINK wires: **SWIM / GND / RST only**.
+4. ST-LINK wires: **SWIM / GND / RST only**. See [Connecting the ST-LINK](#connecting-the-st-link).
 5. **Do not** feed **PROG1 +5 V** from the ST-LINK at the same time as Korad (or unit) **12 V** on the relay / 7805 rail.
 6. If a DHT22 is wired to **PROG1 SWIM** (current default pin select **28508 = 1**), **unplug the sensor from PROG1 before flashing**. A connected DHT (or a stuck-low data line) can confuse stm8flash and leave the MCU hard to recover.
-7. Keep **RST** connected for recovery. SWIM + GND alone is not enough when the core is wedged.
+7. Keep **RST** connected for recovery. SWIM + GND alone is not enough when the core is wedged. If clipping **RST** turns the display off, stop and use the RST checks below.
 8. After flashing, unplug ST-LINK before putting a DHT22 back on SWIM.
+
+### Connecting the ST-LINK
+
+The board header is **PROG1**. Its four pins are **RST**, **GND**, **SWIM**, and **+5 V**.
+
+Connect only these three wires:
+
+| ST-LINK signal | Board pin | Chip pin |
+| --- | --- | --- |
+| **GND** | **PROG1 GND** | Ground |
+| **SWIM** | **PROG1 SWIM** | **PD1 / package pin 38** |
+| **RST** | **PROG1 RST** | **NRST / package pin 1** |
+
+Leave the ST-LINK **5 V** and **3.3 V** pins disconnected. The board already has its own supply. Also unplug any DHT22 from **PROG1** before you connect the programmer. The sensor and **SWIM** share **PD1 / package pin 38**.
+
+Use the pins labeled **SWIM**, **RST**, and **GND**. A genuine ST-LINK/V2 has a small 4-pin SWIM connector for this chip. Do not use its 20-pin ARM connector. Many USB-stick programmers have two rows. The other row is for STM32 boards, usually labeled **SWDIO** and **SWCLK**. Those pins will not program this board. Follow the print on your programmer. Do not count pin numbers, because the labels differ from one stick to another.
+
+Before a flash, the display should be on with **RST**, **SWIM**, and **GND** connected. If the display is dark as soon as **RST** is clipped, the programmer is holding the chip in reset.
+
+### If the display stays dark or the programmer will not attach
+
+**RST turns the display off.** Unplug the **RST** wire. If the display comes back, the programmer is holding reset low. Unplug the ST-LINK from USB and plug it back in. With **RST** still off the board, meter the programmer’s **RST** pin against its **GND**. It should not sit near 0 V. If it does, use a different ST-LINK. Do not flash while **RST** is holding the chip in reset. SWIM and GND alone can sometimes attach after a power cycle, but a stuck chip still needs **RST** for recovery.
+
+**Power was held at power-up, and the display stayed dark.** Release **Power**. Holding **Power** at startup keeps the programming pin open, and after a moment that same hold counts as a Power press. If the unit was on, that press turns it off and blanks the display. Press **Power** once to turn the unit back on. Prefer a normal power-up, then attach within about 2 seconds. Use the Power hold only if that first window is missed, and release **Power** once the programmer is talking.
+
+**The flash finished, but the display stays dark.** The programmer can leave the chip halted even when **RST** is not held low. Reset the chip, or power-cycle the board, then unplug the ST-LINK. Leave **RST** disconnected for that power cycle if clipping **RST** had turned the display off.
+
+**The programmer still cannot see the chip.** Confirm the three wires are on the **SWIM** labels, the DHT22 is unplugged, and the board is powered. Reseat the clips. If the USB device itself is missing, unplug and reseat the ST-LINK, then try again.
 
 ### First flash of an OEM (read-protected) chip
 
@@ -721,9 +749,9 @@ stm8flash -c stlinkv2 -p 'stm8s105?6' -R
 
 ### If stm8flash will not attach
 
-Current images delay disabling SWIM for about **2 s** after reset. Hold the front-panel **Power** button at power-up to **skip** that SWIM→GPIO handoff so the programmer can still attach. A normal reset clears that skip again.
+Current images delay disabling SWIM for about **2 s** after reset. Power-cycle and attach in that window first. If that misses, hold the front-panel **Power** button at power-up to keep the programming pin open, then release **Power** once the programmer is talking. A held **Power** button can also turn the unit off and blank the display. A normal reset clears the skip again.
 
-Confirm **RST**, **GND**, and **SWIM** are on **PROG1**, the DHT is unplugged from SWIM, and only one 5 V / 12 V feed is active per the rules above.
+Confirm **RST**, **GND**, and **SWIM** are on the pins labeled for this chip, the DHT is unplugged from SWIM, the display stays on with **RST** connected, and only one 5 V / 12 V feed is active per the rules above. The symptom checks are in [Connecting the ST-LINK](#connecting-the-st-link).
 
 ### After the flash
 
