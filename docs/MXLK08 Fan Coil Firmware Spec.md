@@ -3,6 +3,7 @@
 Nov 23, 2026 · @Nate  
 Updated Dec 1, 2026 — align control / IR / Modbus / faults with spare image through **FW469** (see `firmware/spare-control-logic`).  
 Updated Dec 17, 2026 — spare image **FW479**. Each digit and the lamp group stay on for about 1 ms, and one scan takes about 4 ms. A settings save keeps that scan running (since FW478). Fan-only mode lights the Cool and Heat lamps at about one quarter brightness, and ultra-low fan speed lights all three speed lamps at about one quarter brightness (since FW477).
+Updated Dec 19, 2026 — spare image **FW482**. The inner fan loop averages tach periods, and holdings **28421–28432** tune that loop and its duty seeds. Those values save to EEPROM.
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -189,8 +190,20 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 | 28419 | Fan minimum run time | seconds | 120 |
 | 46816 | Room dew point | TEMP1 | read only |
 | 28420 | Modbus temperature units (0 = tenths of °C as original, 1 = tenths of °F) | — | 1 |
+| 28421 | Inner fan Kp × 100 | tenth-% duty per rpm | 100 (1.00) |
+| 28422 | Inner fan Ki divisor (0 = integral off) | — | 64 |
+| 28423 | Inner fan deadband | rpm | 25 |
+| 28424 | Inner fan loop period | ms | 100 |
+| 28425 | Inner fan duty floor | tenths of % | 100 |
+| 28426 | Tach periods averaged | count | 8 |
+| 28427 | Inner fan duty slew (0 = unlimited) | tenths of % per loop | 0 |
+| 28428 | Restore inner-fan defaults | write 1 | read returns 0 |
+| 28429 | Duty seed at 500 rpm | tenths of % | 256 |
+| 28430 | Duty seed at 1000 rpm | tenths of % | 378 |
+| 28431 | Duty seed at 1300 rpm | tenths of % | 448 |
+| 28432 | Duty seed at 1600 rpm | tenths of % | 543 |
 
-Writing 7 to register 28303 (fan speed) selects the custom fixed speed in 28407. Settings 28401–28414 are Modbus-only.
+Writing 7 to register 28303 (fan speed) selects the custom fixed speed in 28407. Settings 28401–28432 are Modbus-only. Auto targets between the four seed points use a straight line between the neighboring seeds.
 
 ## Firmware structure
 
@@ -270,7 +283,7 @@ Four tools, each for a different stage:
 
 | Address | Content | Units |
 | --- | --- | --- |
-| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 479, which means 4.79. |
+| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 482, which means 4.82. |
 | 46902 | Time since start | minutes (wraps at 65535) |
 | 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |

@@ -2,7 +2,7 @@
 
 This guide is for installers, building operators, and Home Assistant integrators.
 
-The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **479**. On a live unit, read register **46901** to see which version is actually running.
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **482**. On a live unit, read register **46901** to see which version is actually running.
 
 This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#further-reading).
 
@@ -328,6 +328,19 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28417 | Coil-useful off difference | The difference is a whole number of degrees Fahrenheit. The default is 5. |
 | 28418 | Dew-point margin | The margin is in tenths of a degree Fahrenheit. The default is 20, which means 2.0 °F. |
 | 28419 | Fan minimum run time | The time is in seconds. The default is 120 seconds. |
+| 28420 | Modbus temperature units | 0 sends tenths of a degree Celsius. 1 sends tenths of a degree Fahrenheit. The default is 1. |
+| 28421 | Inner fan Kp | Divide the register by 100. The default is 100, which means 1.00 tenth of a percent of duty per rpm of error. |
+| 28422 | Inner fan Ki divisor | The integral term is divided by this number. A larger number is a weaker integral. 0 turns the integral off. The default is 64. |
+| 28423 | Inner fan deadband | The deadband is in revolutions per minute. Inside this band the integral bleeds toward zero. Proportional still uses the full error. The default is 25. |
+| 28424 | Inner fan loop time | The time is in milliseconds. The default is 100. |
+| 28425 | Inner fan duty floor | The floor is in tenths of a percent. The default is 100, which means 10.0 percent. |
+| 28426 | Tach average count | This is how many tach periods are averaged before rpm is published. The default is 8. |
+| 28427 | Inner fan duty slew | This is the largest duty step per loop, in tenths of a percent. 0 means no slew limit. The default is 0. |
+| 28428 | Restore inner fan defaults | Write 1 to restore the firmware defaults for **28421–28427** and **28429–28432** and save them. A read returns 0. |
+| 28429 | Duty seed at 500 rpm | The seed is in tenths of a percent. The default is 256, which means 25.6 percent. |
+| 28430 | Duty seed at 1000 rpm | The seed is in tenths of a percent. The default is 378, which means 37.8 percent. |
+| 28431 | Duty seed at 1300 rpm | The seed is in tenths of a percent. The default is 448, which means 44.8 percent. |
+| 28432 | Duty seed at 1600 rpm | The seed is in tenths of a percent. The default is 543, which means 54.3 percent. Intermediate target speeds interpolate between these four seeds. |
 | 28501 | Bench override enable | 0 turns the override off. 1 turns it on. It clears itself after 30 minutes or when the board restarts. It is not saved. |
 | 28502 | Forced valve while override is on | 0 forces the valve closed. 1 forces it open. The minimum on and off times still apply. |
 | 28503 | Forced fan speed while override is on | The value is in revolutions per minute. 0 forces the fan off. The speed is limited to **28406**. This has worked since version 470. |
@@ -355,7 +368,7 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46811 | Humidity | The value is in tenths of a percent relative humidity. 552 means 55.2 percent. |
 | 46812 | DHT22 temperature | This is always the external sensor. It reads 32767 when the reading is not valid. |
 | 46813 | DHT22 fault | 1 means the sensor is unhealthy and dehumidify is locked out. |
-| 46901 | Firmware version | The current spare image returns 479. |
+| 46901 | Firmware version | The current spare image returns 482. |
 
 ### Other input registers (not listed above)
 
@@ -660,7 +673,7 @@ Confirm **RST**, **GND**, and **SWIM** are on **PROG1**, the DHT is unplugged fr
 
 1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
 2. Restore any DHT22 wiring only after programming is finished.
-3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **479**.
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **482**.
 4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
 5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
 

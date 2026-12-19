@@ -27,6 +27,24 @@
    FW 413: main-screen fan speed LEDs LED4/5/6 follow 28303 (CXI table);
    Low/Med/High steady, Auto chase High→Med→Low; ultra-low has no LED.
 
+   FW 480: Inner fan tach publishes an 8-period average,
+   rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
+   jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
+
+   FW 482: Fan feedforward seeds are Modbus holdings 28429–28432, in
+   tenths of percent: ultra-low 256, Low 378, Med 448, High 543.
+   Intermediate rpm interpolates between those four points. Writes
+   apply at once and save with the inner-loop blob. 28428=1 restores
+   PI defaults and these seeds. A FW481 EEPROM blob still loads the
+   PI values and keeps the new seeds.
+
+   FW 481: Inner fan PI parameters are live Modbus holdings 28421–28427.
+   Defaults match FW480 (Kp 1.00, Ki/64, 25 rpm deadband, 100 ms, 10%
+   floor, 8-period tach). Writes apply at once and save to EEPROM after
+   the Modbus reply, so a proven tune survives power cycle. 28428=1
+   restores those defaults and saves them. 28427 duty slew is 0 by
+   default (unlimited, same as FW480).
+
    FW 479: Idle mux was ~100 Hz (2 ms on, shift blank stretched the frame
    to ~10 ms). PE1 rise is the short settle on every shift, and each
    slot hold is 1 ms, so a frame is about 4 ms. Dim lamps stay 1/4 of
@@ -273,7 +291,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       479u   /* 4.79 — idle mux ~4 ms/frame; dim still 1/4 of the LED slot */
+#define FW_VERSION       482u   /* 4.82 — fan seeds on 28429–28432, saved in EEPROM */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -367,12 +385,27 @@ static unsigned int  g_sp_idle_ms;
 
 /* ---- fan / tach ---- */
 #define FAN_PWM_ARR      552u    /* ~2.5 kHz @ HSE/8 */
-#define FAN_LOOP_MS      100u
 #define FAN_E0_MS        3000u
-#define FAN_KP           1       /* tenths-% duty per rpm error */
-#define FAN_KI_DIV       64      /* integral contribution /= this */
-#define FAN_ERR_DEAD     25      /* rpm; bleed integral near setpoint */
-#define FAN_DUTY_MIN     100u    /* 10% active-low floor while running */
+/* Inner-loop defaults. Runtime values live in g_fan_* and Modbus 28421–28427. */
+#define FAN_KP_X100_DEF  100u    /* 1.00 tenth-% duty per rpm; 28421 */
+#define FAN_KI_DIV_DEF   64u     /* integral contribution /= this; 28422 */
+#define FAN_ERR_DEAD_DEF 25u     /* rpm; bleed integral near setpoint; 28423 */
+#define FAN_LOOP_MS_DEF  100u    /* PI update period; 28424 */
+#define FAN_DUTY_MIN_DEF 100u    /* 10% active-low floor while running; 28425 */
+#define TACH_AVG_N_DEF   8u      /* periods per published rpm; 28426 */
+#define FAN_SLEW_T_DEF   0u      /* tenths-% duty step per loop; 0 = unlimited; 28427 */
+#define FAN_TUNE_EE_ADDR 0x40u   /* separate from the 40-byte settings blob at 0x00 */
+#define FAN_TUNE_MAGIC   0xF1u
+#define FAN_TUNE_VER     2u
+#define FAN_TUNE_VER_V1  1u
+#define FAN_TUNE_LEN     24u
+#define FAN_TUNE_LEN_V1  16u
+#define FAN_SEED_ULTRA_DEF 256u  /* 25.6% at 500 rpm; 28429. Board sat near 467 rpm */
+#define FAN_SEED_LOW_DEF   378u  /* 37.8% at 1000 rpm; 28430 */
+#define FAN_SEED_MED_DEF   448u  /* 44.8% at 1300 rpm; 28431 */
+#define FAN_SEED_HIGH_DEF  543u  /* 54.3% at 1600 rpm; 28432 */
+#define TACH_PER_MIN_MS  2u      /* ~2500 rpm; reject sub-ms-looking glitches */
+#define TACH_PER_MAX_MS  40u     /* ~125 rpm; slower than ultra-low */
 
 static unsigned int  g_fan_target_rpm;
 static unsigned int  g_fan_meas_rpm;
@@ -381,7 +414,11 @@ static unsigned int  g_tach_hz_x10;    /* tenths of Hz */
 static unsigned char g_fan_e0;
 static unsigned char g_fan_run;        /* 1 = closed-loop enabled */
 static unsigned int  g_fan_arm_ms;     /* g_ms when fan_run last went 0→1 */
-static volatile unsigned int  g_tach_period_ms; /* full period in ms */
+static volatile unsigned int  g_tach_period_ms; /* last full period in ms */
+static volatile unsigned int  g_tach_avg_sum;   /* collecting window, ms */
+static volatile unsigned char g_tach_avg_n;
+static volatile unsigned int  g_tach_pub_sum;   /* last completed window, ms */
+static volatile unsigned char g_tach_pub_n;
 static volatile unsigned int  g_tach_half_ms;
 static volatile unsigned char g_tach_have_half;
 static volatile unsigned int  g_tach_last_ms;
@@ -392,6 +429,17 @@ static volatile unsigned char g_pe2_live;      /* last sampled PE2 → 46911 */
 static unsigned char g_tach_ready;             /* 1 after fan_init */
 static int           g_fan_integ;
 static unsigned int  g_fan_last_ms;
+static unsigned int  g_fan_kp_x100;      /* 28421; Kp × 100, tenth-% / rpm */
+static unsigned int  g_fan_ki_div;       /* 28422; 0 = I term off */
+static unsigned int  g_fan_err_dead;     /* 28423 rpm */
+static unsigned int  g_fan_loop_ms;      /* 28424 */
+static unsigned int  g_fan_duty_min;     /* 28425 tenths-% */
+static unsigned char g_fan_tach_avg_n;   /* 28426 */
+static unsigned int  g_fan_slew_t;       /* 28427; 0 = no slew limit */
+static unsigned int  g_fan_seed_ultra;   /* 28429; tenths-% at 500 rpm */
+static unsigned int  g_fan_seed_low;     /* 28430; tenths-% at 1000 rpm */
+static unsigned int  g_fan_seed_med;     /* 28431; tenths-% at 1300 rpm */
+static unsigned int  g_fan_seed_high;    /* 28432; tenths-% at 1600 rpm */
 
 /* ---- valve / RLY1 (PB4 / package pin 17) + control ---- */
 static ctrl_state_t  g_ctrl;
@@ -582,6 +630,7 @@ static unsigned char g_mux_slot;
 static unsigned int  g_mux_last_ms;
 static unsigned char g_busy_mux;     /* 1 = fast settle + 1 ms slots */
 static unsigned char g_set_dirty;    /* defer EEPROM write past Modbus TX */
+static unsigned char g_fan_tune_dirty; /* defer 28421–28432 EEPROM save */
 
 /* Free-running ms from TIM4 UIF (not "6 ms per frame" guesses). */
 static volatile unsigned int g_ms;
@@ -590,6 +639,10 @@ static void mb_tick_1ms(void);
 static void tick_service(void);
 static void settings_save(void);
 static void settings_mark_dirty(void);
+static void fan_tune_defaults(void);
+static void fan_tune_load(void);
+static void fan_tune_save(void);
+static void fan_tune_mark_dirty(void);
 static void ir_seed_baseline_from_unit(void);
 static void refresh_patterns(void);
 static void mux_poll(void);
@@ -1629,6 +1682,217 @@ static void settings_mark_dirty(void)
     g_set_dirty = 1u;
 }
 
+static void fan_seed_defaults(void)
+{
+    g_fan_seed_ultra = FAN_SEED_ULTRA_DEF;
+    g_fan_seed_low = FAN_SEED_LOW_DEF;
+    g_fan_seed_med = FAN_SEED_MED_DEF;
+    g_fan_seed_high = FAN_SEED_HIGH_DEF;
+}
+
+static void fan_tune_defaults(void)
+{
+    g_fan_kp_x100 = FAN_KP_X100_DEF;
+    g_fan_ki_div = FAN_KI_DIV_DEF;
+    g_fan_err_dead = FAN_ERR_DEAD_DEF;
+    g_fan_loop_ms = FAN_LOOP_MS_DEF;
+    g_fan_duty_min = FAN_DUTY_MIN_DEF;
+    g_fan_tach_avg_n = TACH_AVG_N_DEF;
+    g_fan_slew_t = FAN_SLEW_T_DEF;
+    fan_seed_defaults();
+}
+
+static unsigned char fan_seed_in_range(unsigned int ultra, unsigned int low,
+                                      unsigned int med, unsigned int high)
+{
+    if (ultra > 1000u || low > 1000u || med > 1000u || high > 1000u) {
+        return 0u;
+    }
+    return 1u;
+}
+
+static unsigned char fan_tune_in_range(unsigned int kp, unsigned int ki,
+                                      unsigned int dead, unsigned int loop_ms,
+                                      unsigned int duty_min, unsigned int avg_n,
+                                      unsigned int slew)
+{
+    if (kp > 2000u) {
+        return 0u;
+    }
+    if (ki > 4096u) {
+        return 0u;
+    }
+    if (dead > 500u) {
+        return 0u;
+    }
+    if (loop_ms < 20u || loop_ms > 2000u) {
+        return 0u;
+    }
+    if (duty_min > 500u) {
+        return 0u;
+    }
+    if (avg_n < 1u || avg_n > 16u) {
+        return 0u;
+    }
+    if (slew > 500u) {
+        return 0u;
+    }
+    return 1u;
+}
+
+static void fan_tune_pack(unsigned char *b)
+{
+    unsigned char i;
+    unsigned int sum;
+
+    for (i = 0u; i < FAN_TUNE_LEN; i++) {
+        b[i] = 0u;
+    }
+    b[0] = FAN_TUNE_MAGIC;
+    b[1] = FAN_TUNE_VER;
+    b[2] = (unsigned char)(g_fan_kp_x100 & 0xFFu);
+    b[3] = (unsigned char)(g_fan_kp_x100 >> 8);
+    b[4] = (unsigned char)(g_fan_ki_div & 0xFFu);
+    b[5] = (unsigned char)(g_fan_ki_div >> 8);
+    b[6] = (unsigned char)(g_fan_err_dead & 0xFFu);
+    b[7] = (unsigned char)(g_fan_err_dead >> 8);
+    b[8] = (unsigned char)(g_fan_loop_ms & 0xFFu);
+    b[9] = (unsigned char)(g_fan_loop_ms >> 8);
+    b[10] = (unsigned char)(g_fan_duty_min & 0xFFu);
+    b[11] = (unsigned char)(g_fan_duty_min >> 8);
+    b[12] = g_fan_tach_avg_n;
+    b[13] = (unsigned char)(g_fan_slew_t & 0xFFu);
+    b[14] = (unsigned char)(g_fan_slew_t >> 8);
+    b[15] = (unsigned char)(g_fan_seed_ultra & 0xFFu);
+    b[16] = (unsigned char)(g_fan_seed_ultra >> 8);
+    b[17] = (unsigned char)(g_fan_seed_low & 0xFFu);
+    b[18] = (unsigned char)(g_fan_seed_low >> 8);
+    b[19] = (unsigned char)(g_fan_seed_med & 0xFFu);
+    b[20] = (unsigned char)(g_fan_seed_med >> 8);
+    b[21] = (unsigned char)(g_fan_seed_high & 0xFFu);
+    b[22] = (unsigned char)(g_fan_seed_high >> 8);
+    sum = blob_checksum_n(b, 23u);
+    b[23] = (unsigned char)(sum & 0xFFu);
+}
+
+static unsigned char fan_tune_unpack(const unsigned char *b)
+{
+    unsigned int kp;
+    unsigned int ki;
+    unsigned int dead;
+    unsigned int loop_ms;
+    unsigned int duty_min;
+    unsigned int avg_n;
+    unsigned int slew;
+    unsigned int ultra;
+    unsigned int low;
+    unsigned int med;
+    unsigned int high;
+    unsigned int sum;
+    unsigned char ver;
+
+    if (b[0] != FAN_TUNE_MAGIC) {
+        return 0u;
+    }
+    ver = b[1];
+    if (ver == FAN_TUNE_VER_V1) {
+        sum = blob_checksum_n(b, 15u);
+        if (b[15] != (unsigned char)(sum & 0xFFu)) {
+            return 0u;
+        }
+    } else if (ver == FAN_TUNE_VER) {
+        sum = blob_checksum_n(b, 23u);
+        if (b[23] != (unsigned char)(sum & 0xFFu)) {
+            return 0u;
+        }
+    } else {
+        return 0u;
+    }
+    kp = (unsigned int)b[2] | ((unsigned int)b[3] << 8);
+    ki = (unsigned int)b[4] | ((unsigned int)b[5] << 8);
+    dead = (unsigned int)b[6] | ((unsigned int)b[7] << 8);
+    loop_ms = (unsigned int)b[8] | ((unsigned int)b[9] << 8);
+    duty_min = (unsigned int)b[10] | ((unsigned int)b[11] << 8);
+    avg_n = (unsigned int)b[12];
+    slew = (unsigned int)b[13] | ((unsigned int)b[14] << 8);
+    if (fan_tune_in_range(kp, ki, dead, loop_ms, duty_min, avg_n, slew) == 0u) {
+        return 0u;
+    }
+    g_fan_kp_x100 = kp;
+    g_fan_ki_div = ki;
+    g_fan_err_dead = dead;
+    g_fan_loop_ms = loop_ms;
+    g_fan_duty_min = duty_min;
+    g_fan_tach_avg_n = (unsigned char)avg_n;
+    g_fan_slew_t = slew;
+    if (ver == FAN_TUNE_VER) {
+        ultra = (unsigned int)b[15] | ((unsigned int)b[16] << 8);
+        low = (unsigned int)b[17] | ((unsigned int)b[18] << 8);
+        med = (unsigned int)b[19] | ((unsigned int)b[20] << 8);
+        high = (unsigned int)b[21] | ((unsigned int)b[22] << 8);
+        if (fan_seed_in_range(ultra, low, med, high) == 0u) {
+            return 0u;
+        }
+        g_fan_seed_ultra = ultra;
+        g_fan_seed_low = low;
+        g_fan_seed_med = med;
+        g_fan_seed_high = high;
+    } else {
+        /* FW481 blob has no seeds. Keep the measured defaults and rewrite. */
+        fan_tune_mark_dirty();
+    }
+    return 1u;
+}
+
+static void fan_tune_load(void)
+{
+    unsigned char blob[FAN_TUNE_LEN];
+
+    fan_tune_defaults();
+    if (ee_read(FAN_TUNE_EE_ADDR, blob, FAN_TUNE_LEN) != 0u) {
+        (void)fan_tune_unpack(blob);
+    }
+}
+
+static void fan_tune_save(void)
+{
+    unsigned char blob[FAN_TUNE_LEN];
+    unsigned char verify[FAN_TUNE_LEN];
+    unsigned char i;
+    unsigned char ok;
+
+    fan_tune_pack(blob);
+    g_busy_mux = 1u;
+    g_ee_err = EE_ERR_NONE;
+    if (ee_write(FAN_TUNE_EE_ADDR, blob, FAN_TUNE_LEN) == 0u) {
+        g_busy_mux = 0u;
+        return;
+    }
+    if (ee_read(FAN_TUNE_EE_ADDR, verify, FAN_TUNE_LEN) == 0u) {
+        g_ee_err = EE_ERR_READ;
+        g_busy_mux = 0u;
+        return;
+    }
+    ok = 1u;
+    for (i = 0u; i < FAN_TUNE_LEN; i++) {
+        if (verify[i] != blob[i]) {
+            ok = 0u;
+            break;
+        }
+    }
+    if (ok == 0u) {
+        g_ee_err = EE_ERR_VERIFY;
+    } else {
+        g_fan_tune_dirty = 0u;
+    }
+    g_busy_mux = 0u;
+}
+
+static void fan_tune_mark_dirty(void)
+{
+    g_fan_tune_dirty = 1u;
+}
+
 static unsigned char menu_value_for_param(unsigned char p)
 {
     switch (p) {
@@ -1965,6 +2229,18 @@ static unsigned int holding_get(unsigned int addr)
     case 28418u: return g_dew_margin_tf;
     case 28419u: return g_fan_min_run_s;
     case 28420u: return (unsigned int)g_set.mb_temp_f;
+    case 28421u: return g_fan_kp_x100;
+    case 28422u: return g_fan_ki_div;
+    case 28423u: return g_fan_err_dead;
+    case 28424u: return g_fan_loop_ms;
+    case 28425u: return g_fan_duty_min;
+    case 28426u: return (unsigned int)g_fan_tach_avg_n;
+    case 28427u: return g_fan_slew_t;
+    case 28428u: return 0u; /* write 1 to restore inner-fan defaults */
+    case 28429u: return g_fan_seed_ultra;
+    case 28430u: return g_fan_seed_low;
+    case 28431u: return g_fan_seed_med;
+    case 28432u: return g_fan_seed_high;
     case 28501u: return (unsigned int)g_ovrd_en;
     case 28502u: return (unsigned int)g_ovrd_valve;
     case 28503u: return reg_u16(g_ovrd_fan_rpm);
@@ -2273,6 +2549,115 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         if (g_set.mb_temp_f != (unsigned char)val) {
             g_set.mb_temp_f = (unsigned char)val;
             changed = 1u;
+        }
+        break;
+    /* Inner fan PI. Apply now; EEPROM save after the Modbus reply. */
+    case 28421u:
+        if (val > 2000u) {
+            return 3u;
+        }
+        if (g_fan_kp_x100 != val) {
+            g_fan_kp_x100 = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28422u:
+        if (val > 4096u) {
+            return 3u;
+        }
+        if (g_fan_ki_div != val) {
+            g_fan_ki_div = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28423u:
+        if (val > 500u) {
+            return 3u;
+        }
+        if (g_fan_err_dead != val) {
+            g_fan_err_dead = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28424u:
+        if (val < 20u || val > 2000u) {
+            return 3u;
+        }
+        if (g_fan_loop_ms != val) {
+            g_fan_loop_ms = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28425u:
+        if (val > 500u) {
+            return 3u;
+        }
+        if (g_fan_duty_min != val) {
+            g_fan_duty_min = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28426u:
+        if (val < 1u || val > 16u) {
+            return 3u;
+        }
+        if (g_fan_tach_avg_n != (unsigned char)val) {
+            g_fan_tach_avg_n = (unsigned char)val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28427u:
+        if (val > 500u) {
+            return 3u;
+        }
+        if (g_fan_slew_t != val) {
+            g_fan_slew_t = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28428u:
+        if (val > 1u) {
+            return 3u;
+        }
+        if (val == 1u) {
+            fan_tune_defaults();
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28429u:
+        if (val > 1000u) {
+            return 3u;
+        }
+        if (g_fan_seed_ultra != val) {
+            g_fan_seed_ultra = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28430u:
+        if (val > 1000u) {
+            return 3u;
+        }
+        if (g_fan_seed_low != val) {
+            g_fan_seed_low = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28431u:
+        if (val > 1000u) {
+            return 3u;
+        }
+        if (g_fan_seed_med != val) {
+            g_fan_seed_med = val;
+            fan_tune_mark_dirty();
+        }
+        break;
+    case 28432u:
+        if (val > 1000u) {
+            return 3u;
+        }
+        if (g_fan_seed_high != val) {
+            g_fan_seed_high = val;
+            fan_tune_mark_dirty();
         }
         break;
     case 28501u:
@@ -2824,6 +3209,9 @@ static void mb_service(void)
        because those paths keep g_sp_show clear. */
     if (g_set_dirty != 0u && g_sp_show == 0u) {
         settings_save();
+    }
+    if (g_fan_tune_dirty != 0u) {
+        fan_tune_save();
     }
 }
 
@@ -3714,24 +4102,43 @@ static void fan_set_duty(unsigned int duty_t)
     TIM3_EGR = TIM3_EGR_UG; /* load preloaded CCR now */
 }
 
-static unsigned int fan_seed_duty(unsigned int rpm)
+static unsigned int fan_seed_lerp(unsigned int rpm, unsigned int r0, unsigned int r1,
+                                unsigned int d0, unsigned int d1)
 {
     unsigned int span;
-    unsigned int seed;
 
-    span = (unsigned int)(g_set.fan_max_rpm - g_set.fan_min_rpm);
-    if (span == 0u) {
-        return 500u;
+    if (r1 <= r0) {
+        return d0;
     }
+    span = (unsigned int)(r1 - r0);
+    if (d1 >= d0) {
+        return (unsigned int)(d0 + (((unsigned long)(rpm - r0) * (unsigned long)(d1 - d0)) / span));
+    }
+    return (unsigned int)(d0 - (((unsigned long)(rpm - r0) * (unsigned long)(d0 - d1)) / span));
+}
+
+static unsigned int fan_seed_duty(unsigned int rpm)
+{
     if (rpm < g_set.fan_min_rpm) {
         rpm = g_set.fan_min_rpm;
     }
     if (rpm > g_set.fan_max_rpm) {
         rpm = g_set.fan_max_rpm;
     }
-    /* ~20% at min rpm … ~80% at max */
-    seed = (unsigned int)(200u + ((unsigned long)(rpm - g_set.fan_min_rpm) * 600u) / span);
-    return seed;
+    /* Measured seeds: 500 / 1000 / 1300 / 1600. Auto targets interpolate. */
+    if (rpm <= 500u) {
+        return g_fan_seed_ultra;
+    }
+    if (rpm <= 1000u) {
+        return fan_seed_lerp(rpm, 500u, 1000u, g_fan_seed_ultra, g_fan_seed_low);
+    }
+    if (rpm <= 1300u) {
+        return fan_seed_lerp(rpm, 1000u, 1300u, g_fan_seed_low, g_fan_seed_med);
+    }
+    if (rpm >= 1600u) {
+        return g_fan_seed_high;
+    }
+    return fan_seed_lerp(rpm, 1300u, 1600u, g_fan_seed_med, g_fan_seed_high);
 }
 
 static void fan_apply_mode(void)
@@ -3800,6 +4207,10 @@ static void fan_init(void)
     EXTI_CR2 = (unsigned char)(EXTI_CR2 & 0xFCu);
 
     g_tach_period_ms = 0u;
+    g_tach_avg_sum = 0u;
+    g_tach_avg_n = 0u;
+    g_tach_pub_sum = 0u;
+    g_tach_pub_n = 0u;
     g_tach_half_ms = 0u;
     g_tach_have_half = 0u;
     g_tach_last_ms = g_ms;
@@ -3816,6 +4227,7 @@ static void fan_init(void)
     g_fan_arm_ms = g_ms;
     g_fan_integ = 0;
     g_fan_last_ms = g_ms;
+    fan_tune_load();
     fan_apply_mode();
 }
 
@@ -3841,8 +4253,25 @@ static void tach_on_pe2_level(unsigned char lvl)
         return; /* sub-ms bounce */
     }
     if (g_tach_have_half != 0u) {
-        g_tach_period_ms = (unsigned int)(g_tach_half_ms + dt_ms);
+        unsigned int per;
+
+        per = (unsigned int)(g_tach_half_ms + dt_ms);
+        g_tach_period_ms = per;
         g_tach_have_half = 0u;
+        /* Average several whole-ms periods. A single 5 ms Low period
+           jumps 833/1000/1250 rpm when the 1 ms tick slips by one. */
+        if (per >= TACH_PER_MIN_MS && per <= TACH_PER_MAX_MS) {
+            g_tach_avg_sum = (unsigned int)(g_tach_avg_sum + per);
+            if (g_tach_avg_n < 0xFFu) {
+                g_tach_avg_n++;
+            }
+            if (g_tach_avg_n >= g_fan_tach_avg_n) {
+                g_tach_pub_sum = g_tach_avg_sum;
+                g_tach_pub_n = g_tach_avg_n;
+                g_tach_avg_sum = 0u;
+                g_tach_avg_n = 0u;
+            }
+        }
     } else {
         g_tach_half_ms = dt_ms;
         g_tach_have_half = 1u;
@@ -3855,23 +4284,37 @@ static void fan_loop(void)
     unsigned int age;
     unsigned int armed_age;
     unsigned int per;
+    unsigned int avg_sum;
+    unsigned char avg_n;
     unsigned int hz_x10;
     unsigned int rpm;
     int err;
     int duty;
+    long duty_l;
 
     now = g_ms;
-    if ((unsigned int)(now - g_fan_last_ms) < FAN_LOOP_MS) {
+    if ((unsigned int)(now - g_fan_last_ms) < g_fan_loop_ms) {
         return;
     }
     g_fan_last_ms = now;
 
     per = g_tach_period_ms;
+    avg_sum = g_tach_pub_sum;
+    avg_n = g_tach_pub_n;
     age = (unsigned int)(now - g_tach_edge_ms);
     armed_age = (unsigned int)(now - g_fan_arm_ms);
     if (age < FAN_E0_MS) {
-        if (per != 0u) {
-            /* period_ms → Hz×10 = 10000 / period_ms (5 ms → 2000) */
+        if (avg_n != 0u && avg_sum != 0u) {
+            /* rpm = 5000 * n / sum_ms. Eight 5 ms periods → 1000 rpm. */
+            hz_x10 = (unsigned int)((10000ul * (unsigned long)avg_n) / (unsigned long)avg_sum);
+            if (hz_x10 > 20000u) {
+                hz_x10 = 20000u;
+            }
+            g_tach_hz_x10 = hz_x10;
+            rpm = (unsigned int)((5000ul * (unsigned long)avg_n) / (unsigned long)avg_sum);
+            g_fan_meas_rpm = rpm;
+        } else if (per != 0u) {
+            /* Spin-up: publish the first periods until the window fills. */
             hz_x10 = (unsigned int)(10000u / per);
             if (hz_x10 > 20000u) {
                 hz_x10 = 20000u;
@@ -3879,6 +4322,8 @@ static void fan_loop(void)
             g_tach_hz_x10 = hz_x10;
             rpm = (unsigned int)((hz_x10 * 5u) / 10u); /* Hz×5 */
             g_fan_meas_rpm = rpm;
+        }
+        if (g_fan_meas_rpm != 0u) {
             /* Clear E0 whenever tach proves itself — even if climate
                has since dropped fan_run (old code required fan_run and
                left E0 stuck until reboot / Power). */
@@ -3896,6 +4341,10 @@ static void fan_loop(void)
     } else {
         g_tach_hz_x10 = 0u;
         g_fan_meas_rpm = 0u;
+        g_tach_avg_sum = 0u;
+        g_tach_avg_n = 0u;
+        g_tach_pub_sum = 0u;
+        g_tach_pub_n = 0u;
         /* Arm grace: after Power / fan start, wait FAN_E0_MS before
            latching E0 so a stale silent window (or spin-up) does not
            false-trip when tach is already present or about to be. */
@@ -3915,7 +4364,7 @@ static void fan_loop(void)
     err = (int)g_fan_target_rpm - (int)g_fan_meas_rpm;
     /* Near setpoint: bleed integral so a wound-down I-term cannot pin
        duty at the floor forever while rpm still matches (bench case). */
-    if (err > -FAN_ERR_DEAD && err < FAN_ERR_DEAD) {
+    if (err > -(int)g_fan_err_dead && err < (int)g_fan_err_dead) {
         if (g_fan_integ > 200) {
             g_fan_integ -= 200;
         } else if (g_fan_integ < -200) {
@@ -3932,15 +4381,38 @@ static void fan_loop(void)
             g_fan_integ = -20000;
         }
     }
-    /* Absolute PI: feedforward from target + P + I (not incremental). */
-    duty = (int)fan_seed_duty(g_fan_target_rpm)
-         + (FAN_KP * err)
-         + (g_fan_integ / FAN_KI_DIV);
-    if (duty < (int)FAN_DUTY_MIN) {
-        duty = (int)FAN_DUTY_MIN;
+    /* Absolute PI: feedforward from target + P + I (not incremental).
+       P uses Kp×100 so 28421=25 means 0.25 tenth-% per rpm.
+       STM8 int is 16-bit, so the sum is formed in long. */
+    duty_l = (long)fan_seed_duty(g_fan_target_rpm)
+           + (((long)g_fan_kp_x100 * (long)err) / 100L);
+    if (g_fan_ki_div != 0u) {
+        duty_l += (long)(g_fan_integ / (int)g_fan_ki_div);
     }
-    if (duty > 1000) {
-        duty = 1000;
+    if (duty_l < (long)g_fan_duty_min) {
+        duty_l = (long)g_fan_duty_min;
+    }
+    if (duty_l > 1000L) {
+        duty_l = 1000L;
+    }
+    duty = (int)duty_l;
+    if (g_fan_slew_t != 0u) {
+        int prev;
+        int step;
+
+        prev = (int)g_fan_duty_t;
+        step = duty - prev;
+        if (step > (int)g_fan_slew_t) {
+            duty = prev + (int)g_fan_slew_t;
+        } else if (step < -(int)g_fan_slew_t) {
+            duty = prev - (int)g_fan_slew_t;
+        }
+        if (duty < (int)g_fan_duty_min) {
+            duty = (int)g_fan_duty_min;
+        }
+        if (duty > 1000) {
+            duty = 1000;
+        }
     }
     fan_set_duty((unsigned int)duty);
 }
@@ -5836,6 +6308,7 @@ void main(void)
     g_ms = 0u;
     g_busy_mux = 0u;
     g_set_dirty = 0u;
+    g_fan_tune_dirty = 0u;
     g_minutes = 0u;
     g_ms_accum = 0u;
     g_mb_ok = 0u;
