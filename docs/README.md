@@ -38,7 +38,7 @@ Early board inspection, first-power notes, and calibration source data. Not the 
 
 ## IR capture evidence (developers)
 
-One folder: [`ir/`](ir/). Start at [`ir/README.md`](ir/README.md) for upload packs, the unique FW467 campaign, and the archive checklist.
+One folder: [`ir/`](ir/). Start at [`ir/README.md`](ir/README.md) for the written IR reports. The raw pulse dumps were removed.
 
 ## Documentation hygiene
 

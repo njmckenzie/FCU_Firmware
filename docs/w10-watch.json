@@ -1,8 +1,0 @@
-{
-  "test": "W10",
-  "armed": true,
-  "phase": "hold_5min",
-  "baseline_I": 12,
-  "hold_start": "2026-12-07 18:01:12.612",
-  "closed_at": "2026-12-07 18:01:12.612"
-}

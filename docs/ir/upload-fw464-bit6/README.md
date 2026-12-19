@@ -1,9 +1,7 @@
-# IR upload pack (FW464 C/F bit6)
+# IR notes (FW464 C/F bit6)
 
-Upload these **3 files** (or `.md` + `.csv` if size-limited; archive has full dumps).
+The raw pulse dumps and frame CSV for this pack were removed on 2026-12-19.
 
 | File | What |
 |------|------|
-| `00_IR_REPORT.md` | Bit6 redo conclusions + pass1 audit table |
-| `01_frames.csv` | One row per capture |
-| `ir-captures-raw.tar.gz` | Full JSON/TXT dumps (no data loss) |
+| `00_IR_REPORT.md` | Bit6 redo conclusions and the pass-1 audit table |

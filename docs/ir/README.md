@@ -1,63 +1,31 @@
-# IR capture evidence (developers)
+# IR capture notes (developers)
 
-Spare-board IR archaeology for the Gree-style remote on PE0. Operators only need the short IR notes in the [user manual](../user-manual.md); this tree is for decode history and bench dumps.
+Spare-board IR archaeology for the Gree-style remote on PE0. Operators only need the short IR notes in the [user manual](../user-manual.md).
 
-All IR docs live under **`docs/ir/`** (one top-level folder on GitHub).
+The raw pulse dumps, frame CSV files, and capture tarballs were removed on 2026-12-19. What remains is the written decode history.
 
-## Canonical evidence (start here)
+All IR docs live under **`docs/ir/`**.
 
-Prefer the upload packs. Each pack has a curated report, a one-row-per-capture CSV, and a tarball of the full JSON/TXT dumps. Do not dig in the archive unless you need a working-tree path that already matches the tarball.
+## Written reports
 
-| Pack | Firmware / topic | Report | CSV | Full dumps |
-| --- | --- | --- | --- | --- |
-| [upload-fw463/](upload-fw463/) | FW463 °F map + C/F raw/redo | [00_IR_REPORT.md](upload-fw463/00_IR_REPORT.md) | [01_frames.csv](upload-fw463/01_frames.csv) | [ir-captures-raw.tar.gz](upload-fw463/ir-captures-raw.tar.gz) (~104 KB) |
-| [upload-fw464-bit6/](upload-fw464-bit6/) | FW464 C/F bit6 (pass1 + redo) | [00_IR_REPORT.md](upload-fw464-bit6/00_IR_REPORT.md) | [01_frames.csv](upload-fw464-bit6/01_frames.csv) | [ir-captures-raw.tar.gz](upload-fw464-bit6/ir-captures-raw.tar.gz) (~36 KB) |
-
-Pack folders also have a short [fw463 README](upload-fw463/README.md) and [fw464 README](upload-fw464-bit6/README.md).
-
-Former top-level paths (`docs/ir-upload-fw463/`, `docs/ir-upload-fw464-bit6/`, `docs/IR-UPLOAD-PACK*.md`, `docs/ir-captures/`) were folded into this tree.
-
-## Unique campaigns (not in a pack)
-
-These are still live working trees. They are **not** duplicated inside either upload-pack tarball.
-
-| Path | What | Covered by pack? |
-| --- | --- | --- |
-| [campaigns/ir-cf-up-fw467/](campaigns/ir-cf-up-fw467/) | FW467 C/F + Up bench vs Nate LCD (PR #47) | **No** — keep here |
-
-## Campaign checklist (folder-by-folder audit)
-
-Audit date: 2026-12-01. “Byte-identical” means every file under the former `docs/ir-captures/<name>/` matched the same relative path inside the named pack’s `ir-captures-raw.tar.gz` (`cmp` clean).
-
-| Former / current path | Role | Pack coverage | Disposition |
-| --- | --- | --- | --- |
-| `ir-f-map-fw463/` | FW463 full °F up/down map (51 dumps) | **Yes** — `upload-fw463` tarball + CSV | Archived → [archive/ir-f-map-fw463/](archive/ir-f-map-fw463/) |
-| `ir-cf-raw-fw463/` | FW463 C/F raw sequence | **Yes** — `upload-fw463` | Archived → [archive/ir-cf-raw-fw463/](archive/ir-cf-raw-fw463/) |
-| `ir-cf-redo-fw463/` | FW463 C/F redo sequence | **Yes** — `upload-fw463` | Archived → [archive/ir-cf-redo-fw463/](archive/ir-cf-redo-fw463/) |
-| `ir-raw-74/` | FW460–461 Fan@74 → Up → C/F reports | **Yes** — `upload-fw463` | Archived → [archive/ir-raw-74/](archive/ir-raw-74/) |
-| `ir-raw-74-fw462/` | FW462 Fan@74 sequence reports | **Yes** — `upload-fw463` | Archived → [archive/ir-raw-74-fw462/](archive/ir-raw-74-fw462/) |
-| `ir-raw-cf/` | Early raw C/F vs Up/Fan diff report | **Yes** — `upload-fw463` | Archived → [archive/ir-raw-cf/](archive/ir-raw-cf/) |
-| `fw461-both-half-armed.md` | FW461 both-half decode fix note | **Yes** — `upload-fw463` | Archived → [archive/fw461-both-half-armed.md](archive/fw461-both-half-armed.md) |
-| `ir-cf-bit6-fw464/` | FW464 C/F bit6 pass 1 | **Yes** — `upload-fw464-bit6` | Archived → [archive/ir-cf-bit6-fw464/](archive/ir-cf-bit6-fw464/) |
-| `ir-cf-bit6-fw464-redo/` | FW464 C/F bit6 redo (authoritative) | **Yes** — `upload-fw464-bit6` | Archived → [archive/ir-cf-bit6-fw464-redo/](archive/ir-cf-bit6-fw464-redo/) |
-| `ir-cf-up-fw467/` | FW467 C/F + Up vs LCD | **No** | Kept → [campaigns/ir-cf-up-fw467/](campaigns/ir-cf-up-fw467/) |
-
-Nothing unique was deleted. Archived trees are git moves for navigation only; the pack tarballs remain the shareable copies.
+| Path | What it records |
+| --- | --- |
+| [upload-fw463/00_IR_REPORT.md](upload-fw463/00_IR_REPORT.md) | FW463 °F map and C/F findings |
+| [upload-fw464-bit6/00_IR_REPORT.md](upload-fw464-bit6/00_IR_REPORT.md) | FW464 C/F bit6 findings |
+| [campaigns/ir-cf-up-fw467/99_REPORT.md](campaigns/ir-cf-up-fw467/99_REPORT.md) | FW467 C/F and Up bench vs the LCD |
+| [archive/](archive/) | Earlier sequence notes and diff reports |
 
 ## Layout
 
 ```text
-docs/ir/                        # sole top-level IR folder
-  README.md                     # this index
-  upload-fw463/                 # canonical FW463 pack
-  upload-fw464-bit6/            # canonical FW464 bit6 pack
-  campaigns/                    # unique / still-active capture trees
-    ir-cf-up-fw467/
-  archive/                      # superseded working trees (byte-identical to a pack tarball)
-    README.md
-    …
+docs/ir/
+  README.md
+  upload-fw463/
+  upload-fw464-bit6/
+  campaigns/ir-cf-up-fw467/
+  archive/
 ```
 
 ## Related firmware notes
 
-Decode narrative and changelog live in [`firmware/spare-control-logic/README.md`](../../firmware/spare-control-logic/README.md) (IR b4 absolute °F, sticky bit6 units, b1 parity).
+Decode narrative and changelog live in [`firmware/spare-control-logic/README.md`](../../firmware/spare-control-logic/README.md).
