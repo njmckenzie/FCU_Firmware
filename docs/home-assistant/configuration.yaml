@@ -8,7 +8,7 @@
 #
 # The hub package owns the only RS-485 serial connection.
 # Each FCU has its own package. This starter loads the example unit at slave 15.
-# Registers and link settings come from the FCU user manual, section 6.
+# Registers and link settings come from the FCU user manual, section 7.
 # Edit /config/packages/fcu_hub.yaml and set port to your USB–RS485 device.
 
 default_config:

@@ -1,6 +1,6 @@
 # Home Assistant starter package for Chiltrix / MXLK08 FCU Modbus
 
-This folder holds ready-to-copy YAML for fan coils on one RS-485 adapter. It uses the registers recommended in the firmware user manual, section 6. No firmware flash is required.
+This folder holds ready-to-copy YAML for fan coils on one RS-485 adapter. It uses the registers recommended in the firmware user manual, section 7. No firmware flash is required.
 
 ## Where these files live on the Home Assistant machine
 
@@ -118,6 +118,6 @@ Dehumidify, which is holding 28302 value 2, is rejected with Modbus exception 03
 
 Faulty temperature registers read 32767. The temperature sensors use `nan_value: 32767`.
 
-This starter does not list every register in the full map. It covers the section 6 Home Assistant tip set, plus the units and why helpers. Expand from the user manual if you need coil temperature, rpm, PID, and similar values.
+This starter does not list every register in the full map. It covers the section 7 Home Assistant tip set, plus the units and why helpers. Expand from the user manual if you need coil temperature, rpm, PID, and similar values.
 
-Register meanings are in [user-manual.md](../user-manual.md), section 6.
+Register meanings are in [user-manual.md](../user-manual.md), section 7.
