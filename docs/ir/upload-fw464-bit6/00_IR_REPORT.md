@@ -1,6 +1,6 @@
 # IR / C/F bit6 upload pack (FW464)
 
-Companion archive: `ir-captures-raw.tar.gz` (full JSON/TXT; no data loss).
+The raw JSON/TXT pulse dumps for this report were removed on 2026-12-19.
 
 ## Decode (shipped in FW464)
 
@@ -48,7 +48,7 @@ Do **not** conclude bit6↔C/F from pass 1 (remote drifted; short-waits).
 | File | What |
 |------|------|
 | `00_IR_REPORT.md` | This report |
-| `01_frames.csv` | One row per capture (pass1 + redo) |
-| `ir-captures-raw.tar.gz` | Full dumps for both runs |
 | `README.md` | Index |
+
+The frame CSV and raw pulse dumps were removed on 2026-12-19.
 

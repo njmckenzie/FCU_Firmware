@@ -1,6 +1,6 @@
 # FCU IR captures — FW463 upload pack
 Bench: KubClaude spare. Firmware **463** (PR #44 → main `4332ec7`).
-Companion archive: `ir-captures-raw.tar.gz` (full JSON/TXT dumps; no data loss).
+The raw JSON/TXT pulse dumps for this report were removed on 2026-12-19.
 
 ---
 
@@ -441,8 +441,8 @@ Raw json/txt: `/cursor/stores/bc-93f94a3c-fba4-4e74-97f3-f71e073dc195/internal/i
 
 ## 6. Archive contents
 
-`ir-captures-raw.tar.gz` includes:
-- `ir-f-map-fw463/` — 51 °F sweep dumps + fit
+The raw pulse files listed here were removed on 2026-12-19. The written notes remain under `docs/ir/archive/`:
+- `ir-f-map-fw463/` — 51 °F sweep notes
 - `ir-cf-raw-fw463/` — first C/F attempt
 - `ir-cf-redo-fw463/` — C/F redo ≥4s
 - `ir-raw-74-fw462/`, `ir-raw-74/`, `ir-raw-cf/` — prior notes

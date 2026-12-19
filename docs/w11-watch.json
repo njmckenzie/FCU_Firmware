@@ -1,7 +1,0 @@
-{
-  "test": "W11",
-  "28303": 3,
-  "phase": "wait_a",
-  "guide": "room~67 then ~69; coil~110",
-  "started": "2026-12-07 18:08:53"
-}
