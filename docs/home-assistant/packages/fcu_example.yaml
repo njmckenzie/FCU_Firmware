@@ -16,7 +16,7 @@
 # unit's Modbus entity lists from fcu_hub.yaml onto that same hub, using the
 # new names and the new slave address.
 #
-# The registers are the user-manual section 6 polls and writes, plus 28420,
+# The registers are the user-manual section 7 polls and writes, plus 28420,
 # 46920, and 46921. Holding 28420 is assumed to be 1, which means tenths of a
 # degree Fahrenheit. Faulty temperatures read 32767.
 #

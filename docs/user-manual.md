@@ -4,7 +4,7 @@ This guide is for installers, building operators, and Home Assistant integrators
 
 The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **482**. On a live unit, read register **46901** to see which version is actually running.
 
-This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#further-reading).
+This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#12-further-reading).
 
 ---
 
@@ -84,7 +84,7 @@ When you change the mode or the fan speed, the controller saves the new setting.
 
 Parameter **12** (Modbus holding **28319**) selects what the **panel** shows: `0` = °C, `1` = °F (default).
 
-Modbus temperature encoding is separate (holding **28420**). See [Modbus](#6-modbus-overview-for-home-assistant).
+Modbus temperature encoding is separate (holding **28420**). See [Modbus](#7-modbus-overview-for-home-assistant).
 
 ---
 
@@ -134,7 +134,7 @@ So Automatic mode is a Cool/Heat selector, not a separate control algorithm. Bet
 ### Panel cues while Automatic is selected
 
 - Cool and Heat LEDs keep flashing in turn on the main screen. That means “Automatic mode is selected,” not which effective action is live.
-- Use Modbus **46923** (effective mode) and the why-codes in [Diagnostics](#7-diagnostics-fan-why-valve-why-and-status) if you need to see the live Cool / Heat / Fan decision.
+- Use Modbus **46923** (effective mode) and the why-codes in [Diagnostics](#8-diagnostics-fan-why-valve-why-and-status) if you need to see the live Cool / Heat / Fan decision.
 
 ---
 
@@ -157,6 +157,8 @@ In practice, three things follow:
 Heating and cooling use opposite error signs, so the same loop works in both directions.
 
 You will see the High / Medium / Low LEDs chase while Automatic fan is selected. That chase means “Auto,” not a literal stepped speed.
+
+That room-temperature loop is the **outer loop**. It only chooses the target speed. A second **inner loop** then drives the fan to that target. Both loops are described in [Tuning the two fan loops](#5-tuning-the-two-fan-loops).
 
 ### Fixed speeds vs Automatic fan
 
@@ -211,7 +213,60 @@ Dehumidify is available only while the DHT22 is healthy. If that sensor fails du
 
 ---
 
-## 5. Settings menu (operators)
+## 5. Tuning the two fan loops
+
+The fan uses two loops. They do different jobs.
+
+The **outer loop** decides the target speed. It runs only when the fan setting is Automatic. About every 10 seconds it looks at how far the room is from the setpoint and picks a demand from 0 to 100 percent. That demand becomes a target speed between the minimum and maximum rpm.
+
+The **inner loop** makes the fan reach that target. It runs whenever the fan is on, including Low, Medium, High, and Ultra-low. About every tenth of a second it compares the measured speed with the target and adjusts the motor drive.
+
+Fixed speeds skip the outer loop. The target is simply 500, 1000, 1300, or 1600 rpm. A custom speed does the same. The inner loop still runs.
+
+These settings are changed from Modbus. They are saved, so they stay after a power cycle. The numbers below are the firmware defaults. A unit that has already been tuned may show different saved values. The register list is in [Modbus](#7-modbus-overview-for-home-assistant).
+
+### Outer loop
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **28401** Kp | How hard the fan demand reacts to each degree the room is off the setpoint. A larger number raises the fan sooner. | 10.00 percent per °F |
+| **28402** integral time | How quickly leftover error builds extra demand. A smaller number builds faster. 0 turns this part off. | 5 seconds |
+| **28403** derivative | Not used. | 0 |
+| **28404** update interval | How often the outer loop takes a new room reading. | 10 seconds |
+| **28405** / **28406** | Lowest and highest Automatic-fan speed. | 500 and 1600 rpm |
+| **28415** gain reference | Optional. Leave it at 0 unless you are doing a bench tune. | 0, off |
+
+Watch **46814** for the outer-loop demand, **46907** for the temperature error, and **46815** for the target speed.
+
+If Automatic fan stays high after the room is close to the setpoint, the integral time may be too short, or Kp may be too large. If the room takes a long time to settle and the fan stays timid, Kp may be too small.
+
+### Inner loop
+
+The inner loop starts from a **seed**. The seed is the motor drive that usually produces that speed. If the measured speed is then off the target, the loop trims the drive.
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| **28429** to **28432** | Seed drive at 500, 1000, 1300, and 1600 rpm. Speeds in between use a straight line between the two nearest seeds. | 25.6, 37.8, 44.8, and 54.3 percent |
+| **28421** Kp | How much the drive changes for each rpm of error. A larger number corrects faster and also follows the rpm reading more closely. The register stores 1.00 as 100. | 1.00 |
+| **28422** integral divisor | How strongly leftover speed error trims the drive. A larger number trims more slowly. 0 turns this part off. | 64 |
+| **28423** deadband | When the speed is this close to the target, the slow trim eases back toward zero. | 25 rpm |
+| **28424** loop time | How often the inner loop runs. | 100 ms |
+| **28425** duty floor | Lowest drive while the fan is running. | 10.0 percent |
+| **28426** tach average | How many tach pulses are averaged before the speed is published. A larger number makes the speed reading steadier and slower to notice a change. | 8 |
+| **28427** slew | Largest drive change per loop step. 0 means no limit. | 0 |
+| **28428** restore | Write 1 to put the inner-loop settings and seeds back to these defaults. | — |
+
+Watch **46815** for the target, **46804** for the measured speed, and **46912** for the motor drive.
+
+If the fan sits a little off the target and stays there, the seed for that speed is probably wrong. Change the seed first. If the drive keeps jumping while the fan sounds steady, the inner loop is chasing the speed reading. Lower Kp, raise the integral divisor, or average more tach pulses.
+
+The measured speed can step by about 12 rpm at Low and about 32 rpm at High. The tach is timed in whole milliseconds, so the reading can move even when the fan itself is steady.
+
+Change one setting at a time, and watch the fan for a minute or two before the next change.
+
+---
+
+## 6. Settings menu (operators)
 
 1. Hold **M** for about **10 seconds**. The display shows parameter **01** (some original units with serial prefix `242` ask for password `66` first; confirm on your unit if you see that).
 2. Use **Up** / **Down** to choose a parameter number.
@@ -244,7 +299,7 @@ Bench checks (matrix B14–B16) confirmed:
 | 12 | Display units | Panel °C vs °F (**28319**) |
 | 14 | Address | Modbus slave address (**28321**), default **15** |
 | 15 | Keypad / IR lock | On this firmware, **28322** locks out the IR remote. Panel buttons still work |
-| 21 | Room temperature source | `0` = TEMP1 room thermistor, `1` = DHT22 (falls back on fault) |
+| 21 | Room temperature source | `0` = TEMP1 room thermistor, `1` = DHT22. If the DHT22 is disconnected or fails, the unit uses the internal room sensor for control. The setting itself stays at `1`. After the sensor is reconnected and healthy, room temperature returns to the DHT22. If the room stays on the internal sensor, set parameter **21** or Modbus **28328** back to `1`. Connecting the sensor does not change that setting. |
 | 22 | Humidity target | Dehumidify RH target (%), also **28329** |
 
 Parameters **05** and **06** (separate Auto-mode targets) are unused. Automatic mode uses **03** / **04**. Writes to the matching Modbus mirrors are ignored.
@@ -253,7 +308,7 @@ Parameters **05** and **06** (separate Auto-mode targets) are unused. Automatic 
 
 ---
 
-## 6. Modbus overview for Home Assistant
+## 7. Modbus overview for Home Assistant
 
 ### Link settings
 
@@ -289,7 +344,7 @@ Register numbers on the wire are the addresses in the tables below (not offset b
 | 28319 | Display units | 0 means Celsius on the panel. 1 means Fahrenheit on the panel. |
 | 28321 | Slave address | The address can be 1 through 99. The new address is used after this reply. |
 | 28322 | IR remote lockout | 0 allows infrared commands. 1 ignores them. The panel buttons still work. |
-| 28328 | Room temp source | 0 uses the room thermistor. 1 uses the DHT22. |
+| 28328 | Room temp source | 0 uses the room thermistor. 1 uses the DHT22. If the DHT22 is disconnected or fails, control falls back to the internal thermistor and this setting stays at 1. After the sensor is reconnected and healthy, room temperature returns to the DHT22. If it does not, write **28328 = 1**. Connecting the sensor does not select it. |
 | 28329 | Humidity target | The target is a percent relative humidity. |
 | 28420 | Modbus temp units | 0 means tenths of a degree Celsius. 1 means tenths of a degree Fahrenheit. |
 
@@ -388,7 +443,7 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46908 | PID proportional part | The value is in tenths of a percent. |
 | 46909 | PID integral part | The value is in tenths of a percent. |
 | 46910 | Valve lock or override timer | The value is the number of seconds still left. A minimum on or off timer is shown when one of those is running. Otherwise the override timer is shown. |
-| 46911 | Fan-blocked flags | This is a bit mask. See [Diagnostics](#7-diagnostics-fan-why-valve-why-and-status). |
+| 46911 | Fan-blocked flags | This is a bit mask. See [Diagnostics](#8-diagnostics-fan-why-valve-why-and-status). |
 | 46912 | Fan PWM duty | The duty is in tenths of a percent. |
 | 46913 | Tach frequency | The frequency is in tenths of a hertz. |
 | 46914 | DHT22 failed-reading count | This counts every reason a DHT22 read failed. |
@@ -447,7 +502,7 @@ Dropped original features (timers, floor heating, remote dry-contact status, and
 
 ---
 
-## 7. Diagnostics: Fan Why, Valve Why, and status
+## 8. Diagnostics: Fan Why, Valve Why, and status
 
 These codes explain *why* the valve and fan are in their current states. They are always available over Modbus. They are meant for installers, commissioning, and Home Assistant troubleshooting — not for day-to-day occupants.
 
@@ -558,7 +613,7 @@ Optional text console (bench clip, not required): write **28504 = 2**, clip USB�
 
 | Topic | Where to look |
 | --- | --- |
-| Panel fault codes **E0 / P4 / P5** | [Faults](#8-faults-and-safe-behavior) |
+| Panel fault codes **E0 / P4 / P5** | [Faults](#9-faults-and-safe-behavior) |
 | DHT health / pin | **46811–46813**, **46914**, **46919**, **46978–46984**, **28508** |
 | PID live parts | **46814**, **46907–46909** |
 | IR capture / learn | **46940–46977**, **28505–28507**, **28510–28514** |
@@ -566,7 +621,7 @@ Optional text console (bench clip, not required): write **28504 = 2**, clip USB�
 
 ---
 
-## 8. Faults and safe behavior
+## 9. Faults and safe behavior
 
 ### Panel fault codes
 
@@ -598,12 +653,13 @@ These rules apply on the current spare image (version 479) and on images from ve
 - **Room sensor fault (P4):** **46809 = 1**, temperature reads **32767**, valve closes, fan stops (no control without a room reading). Open or short behave the same.
 - **Coil sensor fault (P5, FW469 display):** **46810 = 1**, coil temperature reads **32767**, valve closes in cooling (no freeze protection without a coil reading), fan stops.
 - **DHT22 fail during dehumidify:** mode switches to Cool and **46813** sets. Matrix row **B20** (room source = DHT22 with fallback) is still deferred / not Pass-marked. Treat DHT room-source behavior as present in code but not yet campaign-closed.
+- **DHT22 disconnected while it is the room source:** room control falls back to the internal thermistor. Parameter **21** / **28328** stays at 1. After the sensor is reconnected and **46813** is 0, room temperature should follow the DHT22 again. If the room stays on the internal sensor, write **28328 = 1**. Connecting the sensor does not change that setting.
 
 **TEMP1 pin reminder:** pins **1–2** = coil (CT); pins **3–4** = room (AT). Removing the room sense line produces **P4**.
 
 ---
 
-## 9. Flashing new firmware to an existing FCU
+## 10. Flashing new firmware to an existing FCU
 
 This section is for updating the replacement image on a board that already runs (or will run) the spare-control-logic firmware. It is docs-only guidance — flash only when the board owner has approved the exact unit and image.
 
@@ -683,7 +739,7 @@ EEPROM settings (setpoints, address, IR map, and similar) are separate from prog
 
 ---
 
-## 10. IR remote (operator notes)
+## 11. IR remote (operator notes)
 
 Point the remote at the display. Power, Mode, Fan, temperature Up/Down, and the °C/°F control change the same live settings as the panel and Modbus.
 
@@ -699,7 +755,7 @@ Bench bring-up registers (learn maps, raw IR dumps) are not part of day-to-day o
 
 ---
 
-## 11. Further reading
+## 12. Further reading
 
 | Document | Use when you need |
 | --- | --- |
