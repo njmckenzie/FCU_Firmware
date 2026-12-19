@@ -6,7 +6,7 @@ Start here if you are choosing which document to open.
 
 | Document | What it is |
 | --- | --- |
-| [user-manual.md](user-manual.md) | Front panel, Automatic mode, Automatic fan, inner and outer fan-loop tuning, diagnostics (Fan/Valve Why), full Modbus extras, flashing, faults, IR notes |
+| [user-manual.md](user-manual.md) | Front panel, Automatic mode, Automatic fan, inner and outer fan-loop tuning, diagnostics (Fan/Valve Why), full Modbus extras, flashing and ST-LINK hookup, faults, IR notes |
 | [home-assistant/README.md](home-assistant/README.md) | Home Assistant Modbus starter YAML: one shared serial hub, one loaded package per FCU, and a package include for each unit |
 | [../reference/Chiltrix-Modbus-protocol.md](../reference/Chiltrix-Modbus-protocol.md) | Original Chiltrix Modbus register table |
 | [../reference/Chiltrix-CXI-manual.pdf](../reference/Chiltrix-CXI-manual.pdf) | OEM CXI install / operation manual |
