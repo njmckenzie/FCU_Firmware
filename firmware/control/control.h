@@ -190,6 +190,19 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in);
    Returns CTRL_MODE_COOL or CTRL_MODE_HEAT, else mode as-is. */
 unsigned char ctrl_effective_mode(const ctrl_in_t *in);
 
+/* Choose the published room temperature and the P4 room-fault flag.
+   room_src is parameter 21 / holding 28328: 0 = thermistor, 1 = DHT22.
+   therm_ok is 1 when the room thermistor lookup succeeded.
+   dht_ok is 1 when the DHT22 reading is valid and not faulted.
+   A missing thermistor raises P4 unless the DHT22 is the selected
+   healthy room source. When the DHT22 is selected and has failed,
+   a good thermistor is used and P4 stays clear. When both are bad,
+   P4 is set. Coil faults are not part of this decision. */
+void ctrl_select_room(unsigned char room_src,
+                      unsigned char therm_ok, int therm_tf,
+                      unsigned char dht_ok, int dht_tf,
+                      int *room_tf, unsigned char *fault_room);
+
 #ifdef __cplusplus
 }
 #endif

@@ -31,6 +31,25 @@ static int iclamp(int v, int lo, int hi)
     return v;
 }
 
+void ctrl_select_room(unsigned char room_src,
+                      unsigned char therm_ok, int therm_tf,
+                      unsigned char dht_ok, int dht_tf,
+                      int *room_tf, unsigned char *fault_room)
+{
+    if (room_src == 1u && dht_ok != 0u) {
+        *room_tf = dht_tf;
+        *fault_room = 0u;
+        return;
+    }
+    if (therm_ok != 0u) {
+        *room_tf = therm_tf;
+        *fault_room = 0u;
+        return;
+    }
+    *room_tf = therm_tf;
+    *fault_room = 1u;
+}
+
 void ctrl_in_defaults(ctrl_in_t *in)
 {
     in->on_off = 1u;

@@ -31,6 +31,12 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 483: While 28328 = 1 and the DHT22 is healthy, a missing room
+   thermistor does not raise P4. Room temperature follows the DHT22.
+   If the DHT22 fails, control falls back to a good thermistor and
+   28328 stays 1. If both room readings are bad, or 28328 = 0 and the
+   thermistor is missing, P4 still closes the valve and stops the fan.
+
    FW 482: Fan feedforward seeds are Modbus holdings 28429–28432, in
    tenths of percent: ultra-low 256, Low 378, Med 448, High 543.
    Intermediate rpm interpolates between those four points. Writes
@@ -291,7 +297,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       482u   /* 4.82 — fan seeds on 28429–28432, saved in EEPROM */
+#define FW_VERSION       483u   /* 4.83 — healthy DHT22 room source ignores a missing thermistor */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -4421,24 +4427,28 @@ static void sample_sensors(void)
 {
     unsigned int adc;
     int tf;
+    unsigned char therm_ok;
+    unsigned char dht_ok;
+    unsigned char fault_room;
 
     adc = adc_average(ADC_CH_ROOM);
     g_room_adc = adc;
+    therm_ok = 0u;
     if (therm_lookup(THERM_ROOM, adc, &tf)) {
         g_therm_room_tf = tf;
-        g_fault_room = 0u;
+        therm_ok = 1u;
     } else {
-        g_fault_room = FAULT_ROOM;
         g_therm_room_tf = 0;
     }
 
-    /* Param 21: 0 = thermistor, 1 = DHT22 (fallback to thermistor on fault). */
-    if (g_set.room_src == 1u && g_dht_valid != 0u && g_dht_fault == 0u) {
-        g_room_tf = g_dht_temp_tf;
-    } else {
-        g_room_tf = g_therm_room_tf;
-        /* If DHT was selected but failed, keep thermistor and leave 46813 set. */
-    }
+    /* Param 21: 0 = thermistor, 1 = DHT22.
+       A healthy DHT22 used as the room source does not raise P4 when
+       the room thermistor is missing. If the DHT22 fails, fall back to
+       the thermistor. P4 only when the remaining room reading is bad. */
+    dht_ok = (g_dht_valid != 0u && g_dht_fault == 0u) ? 1u : 0u;
+    ctrl_select_room(g_set.room_src, therm_ok, g_therm_room_tf,
+                     dht_ok, g_dht_temp_tf, &g_room_tf, &fault_room);
+    g_fault_room = (fault_room != 0u) ? FAULT_ROOM : 0u;
 
     adc = adc_average(ADC_CH_COIL);
     g_coil_adc = adc;
