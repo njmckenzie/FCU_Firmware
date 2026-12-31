@@ -197,6 +197,77 @@ static void test_coil_fault_cooling(void)
     in.fault_coil = 1u;
     tick_n(&st, &in, 1u);
     expect_eq_c("coil fault close", st.valve_on, 0u);
+    expect_eq_c("coil fault fan off", st.fan_run, 0u);
+}
+
+static void test_room_fault_safe(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.fan = CTRL_FAN_LOW;
+    in.mode = CTRL_MODE_COOL;
+    in.room_tf = 730;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("room fault pre open", st.valve_on, 1u);
+    expect_eq_c("room fault pre fan", st.fan_run, 1u);
+
+    in.fault_room = 1u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("room fault close", st.valve_on, 0u);
+    expect_eq_c("room fault fan off", st.fan_run, 0u);
+    expect_eq_c("room fault why", st.valve_why, CTRL_VW_FAULT_ROOM);
+}
+
+static void check_room_select(const char *name,
+                              unsigned char room_src,
+                              unsigned char therm_ok, int therm_tf,
+                              unsigned char dht_ok, int dht_tf,
+                              int want_tf, unsigned char want_fault)
+{
+    int room_tf;
+    unsigned char fault_room;
+
+    room_tf = 0;
+    fault_room = 9u;
+    ctrl_select_room(room_src, therm_ok, therm_tf, dht_ok, dht_tf,
+                     &room_tf, &fault_room);
+    expect_near_i(name, room_tf, want_tf, 0);
+    {
+        char fault_name[80];
+        snprintf(fault_name, sizeof(fault_name), "%s fault", name);
+        expect_eq_c(fault_name, fault_room, want_fault);
+    }
+}
+
+static void test_room_source_select(void)
+{
+    /* 28328 = 1 and DHT22 healthy: missing thermistor is not P4.
+       Published room temperature follows the DHT22. */
+    check_room_select("dht healthy, therm missing",
+                      1u, 0u, 0, 1u, 715, 715, 0u);
+    check_room_select("dht healthy, therm good",
+                      1u, 1u, 720, 1u, 715, 715, 0u);
+
+    /* 28328 = 1 and DHT22 faulted: fall back to a good thermistor.
+       The source setting itself is not changed here. */
+    check_room_select("dht fault, therm good",
+                      1u, 1u, 720, 0u, 715, 720, 0u);
+
+    /* 28328 = 1 and both sensors bad: P4. */
+    check_room_select("dht fault, therm missing",
+                      1u, 0u, 0, 0u, 715, 0, 1u);
+
+    /* 28328 = 0: missing thermistor is still P4, even if DHT22 is healthy. */
+    check_room_select("thermistor source, therm missing",
+                      0u, 0u, 0, 1u, 715, 0, 1u);
+    check_room_select("thermistor source, therm good",
+                      0u, 1u, 720, 1u, 715, 720, 0u);
 }
 
 static void test_override_vs_freeze(void)
@@ -748,6 +819,8 @@ static void run_unit_tests(void)
     test_min_on_lock();
     test_freeze_guard();
     test_coil_fault_cooling();
+    test_room_fault_safe();
+    test_room_source_select();
     test_override_vs_freeze();
     test_fan_only_no_valve();
     test_cool_sp_satisfied_fan_off();

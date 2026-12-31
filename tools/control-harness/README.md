@@ -17,6 +17,9 @@ Exit code 0 = all unit tests passed. CSVs land in `build/scenarios/`.
 Unit tests (fast):
 
 - Cooling / heating valve thresholds, min on/off, freeze guard, coil fault
+- Room-source select: healthy DHT22 as room does not raise P4 when the
+  room thermistor is missing; DHT22 fault falls back to a good thermistor;
+  both bad, or thermistor source with a missing thermistor, still raise P4
 - Cool/Heat fan stops when SP achieved (no Cool valve-closed→min); fixed speeds follow SP demand
 - Override vs freeze; fan-only; why-codes
 - **DHT22 decode** (checksum, sign-magnitude temp, bits→bytes)
