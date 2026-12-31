@@ -31,6 +31,11 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 486: Holdings 28401–28404, 28410–28419, and 28508 save to EEPROM.
+   A write stays after a power cycle. Defaults stay the same, including
+   300 s for 28411 and 28412 when those values were never changed.
+   Control still uses those holdings the same way.
+
    FW 485: Holdings 28408 and 28409 save to EEPROM. A write stays
    after a power cycle. Defaults stay 5 and 3 tenths of a degree.
    Fan start and stop still use those two values the same way.
@@ -304,10 +309,11 @@
 #include "therm_table.h"
 #include "settings.h"
 #include "gap_blob.h"
+#include "climate_blob.h"
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       485u   /* 4.85 — 28408/28409 save to EEPROM */
+#define FW_VERSION       486u   /* 4.86 — climate holdings save to EEPROM */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -648,6 +654,7 @@ static unsigned char g_busy_mux;     /* 1 = fast settle + 1 ms slots */
 static unsigned char g_set_dirty;    /* defer EEPROM write past Modbus TX */
 static unsigned char g_fan_tune_dirty; /* defer 28421–28432 EEPROM save */
 static unsigned char g_gap_dirty;    /* defer 28408/28409 EEPROM save */
+static unsigned char g_climate_dirty; /* defer climate-holding EEPROM save */
 
 /* Free-running ms from TIM4 UIF (not "6 ms per frame" guesses). */
 static volatile unsigned int g_ms;
@@ -663,6 +670,9 @@ static void fan_tune_mark_dirty(void);
 static void gap_load(void);
 static void gap_save(void);
 static void gap_mark_dirty(void);
+static void climate_load(void);
+static void climate_save(void);
+static void climate_mark_dirty(void);
 static void ir_seed_baseline_from_unit(void);
 static void refresh_patterns(void);
 static void mux_poll(void);
@@ -1967,6 +1977,98 @@ static void gap_mark_dirty(void)
     g_gap_dirty = 1u;
 }
 
+static void climate_from_ram(climate_saved_t *v)
+{
+    v->kp_x100 = g_kp_x100;
+    v->ti_s = g_ti_s;
+    v->td_s = g_td_s;
+    v->pid_interval_s = g_pid_interval_s;
+    v->close_delay_s = g_close_delay_s;
+    v->min_on_s = g_valve_min_on_s;
+    v->min_off_s = g_valve_min_off_s;
+    v->humid_band = g_humid_band;
+    v->dehum_floor_f = g_dehum_floor_f;
+    v->gain_ref_f = g_gain_ref_f;
+    v->coil_on_f = g_coil_on_f;
+    v->coil_off_f = g_coil_off_f;
+    v->dew_margin_tf = g_dew_margin_tf;
+    v->fan_min_run_s = g_fan_min_run_s;
+    v->dht_pin = g_dht_pin;
+}
+
+static void climate_to_ram(const climate_saved_t *v)
+{
+    g_kp_x100 = v->kp_x100;
+    g_ti_s = v->ti_s;
+    g_td_s = v->td_s;
+    g_pid_interval_s = v->pid_interval_s;
+    g_close_delay_s = v->close_delay_s;
+    g_valve_min_on_s = v->min_on_s;
+    g_valve_min_off_s = v->min_off_s;
+    g_humid_band = v->humid_band;
+    g_dehum_floor_f = v->dehum_floor_f;
+    g_gain_ref_f = v->gain_ref_f;
+    g_coil_on_f = v->coil_on_f;
+    g_coil_off_f = v->coil_off_f;
+    g_dew_margin_tf = v->dew_margin_tf;
+    g_fan_min_run_s = v->fan_min_run_s;
+    g_dht_pin = v->dht_pin;
+}
+
+static void climate_load(void)
+{
+    unsigned char blob[CLIMATE_LEN];
+    climate_saved_t saved;
+
+    /* valve_init already copied the firmware defaults, including 300 s
+       for 28411 and 28412. A missing or damaged blob leaves those. */
+    if (ee_read(CLIMATE_EE_ADDR, blob, CLIMATE_LEN) != 0u
+        && climate_blob_unpack(blob, &saved) != 0u) {
+        climate_to_ram(&saved);
+    }
+}
+
+static void climate_save(void)
+{
+    unsigned char blob[CLIMATE_LEN];
+    unsigned char verify[CLIMATE_LEN];
+    unsigned char i;
+    unsigned char ok;
+    climate_saved_t ram;
+
+    climate_from_ram(&ram);
+    climate_blob_pack(blob, &ram);
+    g_busy_mux = 1u;
+    g_ee_err = EE_ERR_NONE;
+    if (ee_write(CLIMATE_EE_ADDR, blob, CLIMATE_LEN) == 0u) {
+        g_busy_mux = 0u;
+        return;
+    }
+    if (ee_read(CLIMATE_EE_ADDR, verify, CLIMATE_LEN) == 0u) {
+        g_ee_err = EE_ERR_READ;
+        g_busy_mux = 0u;
+        return;
+    }
+    ok = 1u;
+    for (i = 0u; i < CLIMATE_LEN; i++) {
+        if (verify[i] != blob[i]) {
+            ok = 0u;
+            break;
+        }
+    }
+    if (ok == 0u) {
+        g_ee_err = EE_ERR_VERIFY;
+    } else {
+        g_climate_dirty = 0u;
+    }
+    g_busy_mux = 0u;
+}
+
+static void climate_mark_dirty(void)
+{
+    g_climate_dirty = 1u;
+}
+
 static unsigned char menu_value_for_param(unsigned char p)
 {
     switch (p) {
@@ -2525,19 +2627,31 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         break;
     case 28401u:
-        g_kp_x100 = val;
+        if (g_kp_x100 != val) {
+            g_kp_x100 = val;
+            climate_mark_dirty();
+        }
         break;
     case 28402u:
-        g_ti_s = val;
+        if (g_ti_s != val) {
+            g_ti_s = val;
+            climate_mark_dirty();
+        }
         break;
     case 28403u:
-        g_td_s = val;
+        if (g_td_s != val) {
+            g_td_s = val;
+            climate_mark_dirty();
+        }
         break;
     case 28404u:
         if (val == 0u) {
             return 3u;
         }
-        g_pid_interval_s = val;
+        if (g_pid_interval_s != val) {
+            g_pid_interval_s = val;
+            climate_mark_dirty();
+        }
         break;
     case 28405u:
         if (g_set.fan_min_rpm != val) {
@@ -2573,54 +2687,83 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         break;
     case 28410u:
-        g_close_delay_s = val;
+        if (g_close_delay_s != val) {
+            g_close_delay_s = val;
+            climate_mark_dirty();
+        }
         break;
     case 28411u:
-        /* RAM for now (EEPROM save of 284xx tuning is a follow-up). */
-        g_valve_min_on_s = val;
+        if (g_valve_min_on_s != val) {
+            g_valve_min_on_s = val;
+            climate_mark_dirty();
+        }
         break;
     case 28412u:
-        g_valve_min_off_s = val;
+        if (g_valve_min_off_s != val) {
+            g_valve_min_off_s = val;
+            climate_mark_dirty();
+        }
         break;
     case 28413u:
         if (val > 20u) {
             return 3u;
         }
-        g_humid_band = (unsigned char)val;
+        if (g_humid_band != (unsigned char)val) {
+            g_humid_band = (unsigned char)val;
+            climate_mark_dirty();
+        }
         break;
     case 28414u:
         if (val > 99u) {
             return 3u;
         }
-        g_dehum_floor_f = (unsigned char)val;
+        if (g_dehum_floor_f != (unsigned char)val) {
+            g_dehum_floor_f = (unsigned char)val;
+            climate_mark_dirty();
+        }
         break;
     case 28415u:
         /* Gain scheduling reference ΔT °F; 0 = off. */
         if (val > 99u) {
             return 3u;
         }
-        g_gain_ref_f = (unsigned char)val;
+        if (g_gain_ref_f != (unsigned char)val) {
+            g_gain_ref_f = (unsigned char)val;
+            climate_mark_dirty();
+        }
         break;
     case 28416u:
         if (val > 99u) {
             return 3u;
         }
-        g_coil_on_f = (unsigned char)val;
+        if (g_coil_on_f != (unsigned char)val) {
+            g_coil_on_f = (unsigned char)val;
+            climate_mark_dirty();
+        }
         break;
     case 28417u:
         if (val > 99u) {
             return 3u;
         }
-        g_coil_off_f = (unsigned char)val;
+        if (g_coil_off_f != (unsigned char)val) {
+            g_coil_off_f = (unsigned char)val;
+            climate_mark_dirty();
+        }
         break;
     case 28418u:
         if (val > 100u) {
             return 3u;
         }
-        g_dew_margin_tf = val;
+        if (g_dew_margin_tf != val) {
+            g_dew_margin_tf = val;
+            climate_mark_dirty();
+        }
         break;
     case 28419u:
-        g_fan_min_run_s = val;
+        if (g_fan_min_run_s != val) {
+            g_fan_min_run_s = val;
+            climate_mark_dirty();
+        }
         break;
     case 28420u:
         if (val > 1u) {
@@ -2805,7 +2948,7 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         break;
     case 28508u:
-        /* DHT data pin: 0 = CN6/PB0, 1 = PROG1 SWIM/PD1. Runtime only. */
+        /* DHT data pin: 0 = CN6/PB0, 1 = PROG1 SWIM/PD1. Saved to EEPROM. */
         if (val > 1u) {
             return 3u;
         }
@@ -2813,6 +2956,7 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
             BIT_CLR(PB_CR2, 1u << 0);
             BIT_CLR(PD_CR2, 1u << 1);
             g_dht_pin = (unsigned char)val;
+            climate_mark_dirty();
             if (g_dht_pin == DHT_PIN_PD1
                 && g_swd_done == 0u
                 && g_swd_skip == 0u
@@ -3295,6 +3439,9 @@ static void mb_service(void)
     }
     if (g_gap_dirty != 0u) {
         gap_save();
+    }
+    if (g_climate_dirty != 0u) {
+        climate_save();
     }
 }
 
@@ -4093,10 +4240,9 @@ static void valve_init(void)
     g_open_thresh_tf = def.open_thresh_tf;
     g_close_thresh_tf = def.close_thresh_tf;
     g_close_delay_s = def.close_delay_s;
-    /* Spare bench: 0 so relay click / climate tests aren't stuck 5 min.
-       Production-like: write 28411=300 / 28412=300. */
-    g_valve_min_on_s = 0u;
-    g_valve_min_off_s = 0u;
+    /* Defaults are 300 s. A saved climate image may replace them at boot. */
+    g_valve_min_on_s = def.min_on_s;
+    g_valve_min_off_s = def.min_off_s;
     g_kp_x100 = def.kp_x100;
     g_ti_s = def.ti_s;
     g_td_s = def.td_s;
@@ -6397,6 +6543,7 @@ void main(void)
     g_set_dirty = 0u;
     g_fan_tune_dirty = 0u;
     g_gap_dirty = 0u;
+    g_climate_dirty = 0u;
     g_minutes = 0u;
     g_ms_accum = 0u;
     g_mb_ok = 0u;
@@ -6422,6 +6569,7 @@ void main(void)
     /* Hold front-panel Power at power-up to keep SWIM for stm8flash/debug. */
     g_swd_skip = btn_power();
     g_dht_pin = DHT_PIN_PD1;
+    climate_load();
     dht22_init();
     sample_sensors();
     since_sample = 0u;
