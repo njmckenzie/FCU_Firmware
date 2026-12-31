@@ -14,7 +14,7 @@ Updated Dec 1, 2026 — campaign status through **FW469**: **B01–B19 Passed**;
 | **B21** | Not Pass-marked. Expect text that **46903** is reset cause is **wrong for the spare image**: **46903** currently reports the **HSE/clock flag** (1 = HSE), not power-up/programmer codes. Re-score only after the register is retargeted or the Expected column is rewritten |
 | **B22+** / seasons / unit | Still open; see open caveats below |
 
-The campaign rows above were scored through FW469. The current spare tip is FW484. Confirm **46901** on the board you are testing. Modbus temperatures default to tenths of a degree Fahrenheit unless **28420 = 0**.
+The campaign rows above were scored through FW469. The current spare tip is FW485. Confirm **46901** on the board you are testing. Modbus temperatures default to tenths of a degree Fahrenheit unless **28420 = 0**.
 
 ## How to use the matrix
 
@@ -105,7 +105,7 @@ Leave a blank line between items when you take notes.
 
 1. Mains unplugged. Korad **12 V**, about **0.3 A** limit, on **EC6+**. Do not run Korad and ST-LINK **PROG1 +5 V** together.
 
-2. Modbus: slave address **15**, **9600 8N1**. Confirm input register **46901**. The current spare image returns **484**.
+2. Modbus: slave address **15**, **9600 8N1**. Confirm input register **46901**. The current spare image returns **485**.
 
 3. Tach path: signal generator **3 V** square wave, through **470 Ω–1 kΩ**, into **IC4 pin 1**. Ground to the **CN2 blue-wire / tach-return** side. Start the generator before power-up. Useful range about 5 Hz–1 kHz.
 
