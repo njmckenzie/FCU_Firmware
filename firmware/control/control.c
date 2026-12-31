@@ -918,25 +918,52 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
         st->pid_p_tenth = p_tenth;
 
         hold_i = 0u;
-        if (st->valve_on == 0u) {
-            hold_i = 1u;
-        }
-        if ((st->blocked & (CTRL_BLK_COIL | CTRL_BLK_FAULT | CTRL_BLK_FREEZE
-                            | CTRL_BLK_VALVE | CTRL_BLK_COMFORT)) != 0u) {
-            hold_i = 1u;
-        }
-        /* Saturation anti-windup: hold I when fan demand already at 100%
-           (maps to fan_max_rpm). Valve/blocked holds above still apply. */
-        if (st->pid_out_pct >= 100u) {
-            hold_i = 1u;
+        if (err_tf == 0) {
+            /* At or past the active setpoint: wind the stored demand
+               down. Valve-closed, blocked, and saturation holds must
+               not freeze a leftover recovery. Fault and freeze still
+               keep the valve closed and the fan off in the 1 s path. */
+            unsigned int ti_unwind;
+            int step;
+
+            ti_unwind = in->ti_s;
+            if (ti_unwind == 0u) {
+                ti_unwind = 5u; /* leftover store still unwinds if I is off */
+            }
+            /* Same-size step a 1.0 °F error would add with this Ti and
+               interval. A short Ti that filled the store in the morning
+               then unwinds in minutes. Never stall on integer divide. */
+            step = (int)((10L * (long)interval) / (long)ti_unwind);
+            if (step < 1) {
+                step = 1;
+            }
+            if (st->pid_integ_tenth > 0) {
+                st->pid_integ_tenth -= step;
+                if (st->pid_integ_tenth < 0) {
+                    st->pid_integ_tenth = 0;
+                }
+            }
+        } else {
+            if (st->valve_on == 0u) {
+                hold_i = 1u;
+            }
+            if ((st->blocked & (CTRL_BLK_COIL | CTRL_BLK_FAULT | CTRL_BLK_FREEZE
+                                | CTRL_BLK_VALVE | CTRL_BLK_COMFORT)) != 0u) {
+                hold_i = 1u;
+            }
+            /* Saturation anti-windup: hold I when fan demand already at 100%
+               (maps to fan_max_rpm). Valve/blocked holds above still apply. */
+            if (st->pid_out_pct >= 100u) {
+                hold_i = 1u;
+            }
+
+            if (hold_i == 0u && in->ti_s > 0u) {
+                st->pid_integ_tenth += (int)(((long)err_tf * (long)interval)
+                                             / (long)in->ti_s);
+                st->pid_integ_tenth = iclamp(st->pid_integ_tenth, 0, 10000);
+            }
         }
         st->pid_hold_i = hold_i;
-
-        if (hold_i == 0u && in->ti_s > 0u) {
-            st->pid_integ_tenth += (int)(((long)err_tf * (long)interval)
-                                         / (long)in->ti_s);
-            st->pid_integ_tenth = iclamp(st->pid_integ_tenth, 0, 10000);
-        }
         i_tenth = (int)(((long)st->pid_integ_tenth * (long)kp_eff) / 1000L);
         st->pid_i_tenth = i_tenth;
     }
