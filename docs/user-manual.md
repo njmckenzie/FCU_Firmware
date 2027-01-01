@@ -125,7 +125,7 @@ That effective mode is what the valve and fan logic then follow. You can read it
 
 Once Automatic mode has an effective Cool or Heat action, the rest of climate control is the same as if you had selected Cool or Heat on the panel:
 
-- The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), and closes on the close threshold / delay path (holdings **28409** / **28410**), with minimum on/off times (**28411** / **28412**).
+- The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), with minimum on/off times (**28411** / **28412**). With a **fixed** fan speed, the valve closes on the close threshold (holding **28409**). With **Automatic fan**, the valve stays open while the steady fan speed is above zero, including at the setpoint and a little past it. After Automatic fan has stopped, the close threshold and the close delay (holding **28410**) can close the valve.
 - The **fan** follows the Fan-button setting (fixed speed or Automatic fan). In Cool / Heat / Automatic (while effectively cooling or heating), a **fixed** speed still stops when the room has achieved the active setpoint. **Automatic fan** stays on and settles at a steady speed that holds the room near that setpoint. The room may swing a little around the setpoint.
 - Freeze protection, coil usefulness, and sensor faults still win over climate demand.
 
@@ -377,7 +377,7 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28407 | Custom fixed fan speed | The speed is in revolutions per minute. It is used when **28303** is 7. |
 | 28408 | Valve open threshold | The threshold is in tenths of a degree Fahrenheit. The default is 5, which means 0.5 °F. |
 | 28409 | Valve close threshold | The threshold is in tenths of a degree Fahrenheit. The default is 3, which means 0.3 °F. |
-| 28410 | Valve close delay at minimum fan | The delay is in seconds. The default is 300 seconds. |
+| 28410 | Valve close delay | The delay is in seconds. The default is 300 seconds. Automatic fan keeps the valve open while the fan speed is above zero. After that fan has stopped, this delay can hold the valve open before it closes. |
 | 28411 | Valve minimum on time | The time is in seconds. The default is 300 seconds. |
 | 28412 | Valve minimum off time | The time is in seconds. The default is 300 seconds. |
 | 28413 | Humidity band | The band is in percent relative humidity. The default is 3. |
@@ -537,7 +537,7 @@ Read this when the water valve is not doing what you expect. The code is the fir
 | 3 | Dehumidify is selected and humidity is already satisfied (in band / dry). The valve is closed because more drying is not needed. |
 | 4 | Cool or Heat has no open demand yet. The room is still inside the deadband (it has not crossed the open threshold in **28408**), so the valve stays closed. |
 | 5 | The room has crossed the close threshold (**28409**). Demand is on the satisfied / close side of the band, so the valve is closed. |
-| 6 | The valve is still open, but close demand is active and Automatic fan is waiting out the fan-at-min close delay (**28410**). Once the fan has been at minimum long enough, the valve can close. |
+| 6 | The valve is still open, but close demand is active and the controller is waiting out the close delay (**28410**). With Automatic fan, this wait applies after the fan has stopped. While Automatic fan is still running above zero speed, the valve stays open. |
 | 7 | Freeze guard has latched. The coil got too cold, so the valve is forced closed until the coil warms enough to clear freeze. |
 | 8 | Room sensor fault (**P4**). The valve is closed for safety because room temperature is not trustworthy. |
 | 9 | Coil sensor fault (**P5**) while cooling or dehumidifying. The valve is closed because freeze protection cannot run without a usable coil reading. |

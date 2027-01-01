@@ -34,6 +34,9 @@ Unit tests (fast):
   room nears 72 °F; near 72 °F the fan stays on at a steady speed instead of
   stopping. Faults still stop the fan, and a cooling coil fault still closes
   the valve
+- **Auto valve hold**: in Auto heat and Auto cool, the valve stays open while
+  the steady fan speed is above zero, including at the setpoint and a little
+  past it. A room fault and a cooling coil fault still close the valve
 
 Scenarios (CSV): cold morning, mild day, setpoint step, stuck valve,
 unplugged coil, near freeze, **humid dehumidify**.

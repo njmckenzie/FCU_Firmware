@@ -1094,6 +1094,81 @@ static void test_auto_faults_still_stop(void)
     expect_eq_c("auto coil fault fan off", st.fan_run, 0u);
 }
 
+/* Auto heat and Auto cool: while the steady fan speed is above zero,
+   the valve stays open, including at the setpoint and a little past it.
+   A room fault and a cooling coil fault still close the valve. */
+static void test_auto_valve_stays_open_while_fan_runs(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 30u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 72u;
+    in.room_tf = 700;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 40u);
+    expect_eq_c("heat auto start valve", st.valve_on, 1u);
+
+    in.room_tf = 720; /* at the heat setpoint */
+    tick_n(&st, &in, 200u);
+    expect_eq_c("heat auto at SP fan on", st.fan_run, 1u);
+    expect_eq_u("heat auto at SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("heat auto at SP valve open", st.valve_on, 1u);
+
+    in.room_tf = 724; /* 0.4 °F past SP, still inside the Auto hold */
+    tick_n(&st, &in, 80u);
+    expect_eq_c("heat auto past SP fan on", st.fan_run, 1u);
+    expect_eq_u("heat auto past SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("heat auto past SP valve open", st.valve_on, 1u);
+
+    in.fault_room = 1u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("heat auto fault valve closed", st.valve_on, 0u);
+    expect_eq_c("heat auto fault fan off", st.fan_run, 0u);
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 30u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_COOL;
+    in.fan = CTRL_FAN_AUTO;
+    in.cool_sp_f = 72u;
+    in.room_tf = 740;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 40u);
+    expect_eq_c("cool auto start valve", st.valve_on, 1u);
+
+    in.room_tf = 720; /* at the cool setpoint */
+    tick_n(&st, &in, 200u);
+    expect_eq_c("cool auto at SP fan on", st.fan_run, 1u);
+    expect_eq_u("cool auto at SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("cool auto at SP valve open", st.valve_on, 1u);
+
+    in.room_tf = 716; /* 0.4 °F past SP, still inside the Auto hold */
+    tick_n(&st, &in, 80u);
+    expect_eq_c("cool auto past SP fan on", st.fan_run, 1u);
+    expect_eq_u("cool auto past SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("cool auto past SP valve open", st.valve_on, 1u);
+
+    in.fault_coil = 1u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("cool auto coil fault valve closed", st.valve_on, 0u);
+    expect_eq_c("cool auto coil fault fan off", st.fan_run, 0u);
+}
+
 /* W14: gain scheduling (28415) scales Kp by ref/(coil−room), clamp 0.5..2.0.
    Matrix: ref=20, room~67 / coil~115 → ×0.5 floor; coil~80 → ~×1.5. */
 static void test_gain_scheduling(void)
@@ -1175,6 +1250,7 @@ static void run_unit_tests(void)
     test_auto_heat_climb_slows();
     test_auto_heat_hold_near_setpoint();
     test_auto_faults_still_stop();
+    test_auto_valve_stays_open_while_fan_runs();
     test_gain_scheduling();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");

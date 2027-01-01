@@ -233,6 +233,17 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
     open_req = (err >= (int)in->open_thresh_tf) ? 1u : 0u;
     close_req = (err <= -((int)in->close_thresh_tf)) ? 1u : 0u;
 
+    /* Automatic fan holds a steady speed near the setpoint, and that
+       steady speed stays above zero while the fan is running. Keep the
+       valve open for as long as that fan speed is above zero, including
+       at the setpoint and a little past it. Faults and freeze still
+       force the valve closed later in the 1 s path. */
+    if (in->fan == CTRL_FAN_AUTO
+        && st->fan_run != 0u
+        && st->fan_target_rpm > 0u) {
+        return 1u;
+    }
+
     /* Auto fan uses close-delay at minimum; fixed speeds use simple on/off. */
     use_close_delay = (in->fan == CTRL_FAN_AUTO) ? 1u : 0u;
     at_min = 0u;
@@ -758,7 +769,12 @@ static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,
     } else if (st->valve_lock_s != 0u && st->valve_want != st->valve_on) {
         st->valve_why = (st->valve_on != 0u) ? CTRL_VW_MIN_ON : CTRL_VW_MIN_OFF;
     } else if (st->valve_on != 0u) {
-        if (close_req != 0u && use_close_delay != 0u
+        if (in->fan == CTRL_FAN_AUTO
+            && st->fan_run != 0u
+            && st->fan_target_rpm > 0u) {
+            /* Auto hold keeps the valve open while the fan is running. */
+            st->valve_why = CTRL_VW_CLIMATE_OPEN;
+        } else if (close_req != 0u && use_close_delay != 0u
             && st->at_min_s < in->close_delay_s) {
             st->valve_why = CTRL_VW_CLOSE_DELAY;
         } else if (close_req != 0u && use_close_delay == 0u) {
