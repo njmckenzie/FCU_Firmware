@@ -6,6 +6,8 @@
  * Build step 6–7: climate valve open/close, min on/off, freeze guard,
  * sensor-fault safe, coil-usefulness, simple PI fan, dehumidify + dew gate.
  * Optional gain scheduling (28415): scale Kp by ref ΔT / (coil − room).
+ * Automatic fan holds a steady speed near the active setpoint.
+ * Fixed speeds still stop on the close side of the setpoint band.
  */
 
 #ifndef FCU_CONTROL_H
@@ -68,7 +70,7 @@ extern "C" {
 #define CTRL_FW_OFF_E0         5u  /* tach fault — firmware may OR this */
 #define CTRL_FW_RUN_FIXED      6u  /* fixed Fan button / custom rpm */
 #define CTRL_FW_RUN_PI         7u  /* auto PI */
-#define CTRL_FW_OFF_SP         8u  /* cool/heat: no SP demand (was RUN_COOL_MIN) */
+#define CTRL_FW_OFF_SP         8u  /* cool/heat: fixed speed, no SP demand */
 #define CTRL_FW_RUN_COOL_MIN   8u  /* deprecated alias — same as CTRL_FW_OFF_SP */
 #define CTRL_FW_RUN_MIN_HOLD   9u  /* min-run hold */
 #define CTRL_FW_RUN_HUNT      10u  /* auto PI, hunting / saturated */
@@ -150,10 +152,10 @@ typedef struct {
     unsigned int  fan_target_rpm;
     unsigned char fan_run;          /* 1 = want closed-loop fan */
     unsigned char blocked;          /* 46911 bits */
-    int           pid_err_tf;       /* 46907 */
+    int           pid_err_tf;       /* 46907; signed, negative past SP */
     int           pid_p_tenth;      /* 46908 tenths of % */
     int           pid_i_tenth;      /* 46909 tenths of % */
-    int           pid_integ_tenth;  /* integrator state; winds down at/past SP */
+    int           pid_integ_tenth;  /* integrator; winds down near and past SP */
     unsigned int  pid_out_pct;      /* 46814 0..100 */
     unsigned int  pid_age_s;        /* seconds since last PID step */
     unsigned char climate_want;     /* last climate valve request (debug) */
@@ -168,7 +170,8 @@ typedef struct {
     signed char   prev_err_sign;    /* for hunt detection */
     unsigned char err_flip_count;
     unsigned char dew_ok;           /* 1 = coil cold enough vs dew (hysteresis) */
-    unsigned char fan_sp_want;      /* cool/heat: SP-demand latch (open/close hyst) */
+    unsigned char fan_sp_want;      /* cool/heat: fixed speeds use SP hyst;
+                                       Auto stays wanted through a 1.0 °F hold */
 } ctrl_state_t;
 
 /* Fill ctrl_in_t with production starting points from the spec. */

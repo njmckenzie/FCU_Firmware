@@ -20,15 +20,20 @@ Unit tests (fast):
 - Room-source select: healthy DHT22 as room does not raise P4 when the
   room thermistor is missing; DHT22 fault falls back to a good thermistor;
   both bad, or thermistor source with a missing thermistor, still raise P4
-- Cool/Heat fan stops when SP achieved (no Cool valve-closed→min); fixed speeds follow SP demand
+- Fixed Cool/Heat speeds stop when the setpoint is achieved (no Cool valve-closed→min)
+- Automatic fan stays on near the setpoint, slows as the room approaches, and holds a steady speed with a small swing around 72 °F
 - Override vs freeze; fan-only; why-codes
 - **DHT22 decode** (checksum, sign-magnitude temp, bits→bytes)
 - **Dew point** (~1 °F of Magnus reference)
 - **Dehumidify** valve open/close, dew-point fan gate, DHT fault → valve closed
 - **Heating comfort floor** (param 07): fan blocked below floor, runs above, 0 = off
-- **Stored Auto demand wind-down**: a morning recovery fills the store; at
-  the setpoint the fan stops and the store falls; a later 0.5 °F dip asks
+- **Stored Auto demand wind-down**: a morning recovery fills the store; near
+  the setpoint the fan stays on and the store falls; a later 0.5 °F dip asks
   for a low speed rather than the leftover maximum, in both Heat and Cool
+- **Auto heat climb and hold**: from 70 °F toward 72 °F the fan slows as the
+  room nears 72 °F; near 72 °F the fan stays on at a steady speed instead of
+  stopping. Faults still stop the fan, and a cooling coil fault still closes
+  the valve
 
 Scenarios (CSV): cold morning, mild day, setpoint step, stuck valve,
 unplugged coil, near freeze, **humid dehumidify**.

@@ -31,6 +31,14 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 487: Automatic fan stays on near the active setpoint and
+   settles at a steady speed. The room may swing a little around
+   that setpoint. As the room approaches, the fan slows instead of
+   staying high. A start begins at minimum speed. A small lasting
+   error does not keep climbing toward maximum. Fixed speeds still
+   stop on the close side of the setpoint. Faults still stop the
+   fan. A cooling coil fault still closes the valve.
+
    FW 486: Holdings 28401–28404, 28410–28419, and 28508 save to EEPROM.
    A write stays after a power cycle. Defaults stay the same, including
    300 s for 28411 and 28412 when those values were never changed.
@@ -313,7 +321,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       486u   /* 4.86 — climate holdings save to EEPROM */
+#define FW_VERSION       487u   /* 4.87 — Auto fan holds near the setpoint */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
