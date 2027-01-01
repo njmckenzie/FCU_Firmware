@@ -31,6 +31,15 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 488: Automatic-fan stored demand is the demand itself.
+   Each update adds Kp times the error times the interval, divided
+   by Ti. The approach rule and the fixed unwind step are gone.
+   Defaults are Kp 2000 and Ti 900. A version 1 climate image is
+   migrated. Stored demand is cleared when the unit is off, the fan
+   leaves Automatic, the mode changes between heat and cool, or
+   Automatic fan stops at 1.0 °F past the setpoint. Td is stored
+   and has no effect.
+
    FW 487: Automatic fan stays on near the active setpoint and
    settles at the speed that holds that setpoint. The room may
    swing a little around the setpoint. As the room approaches, the
@@ -325,7 +334,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       487u   /* 4.87 — Auto fan holds near the setpoint */
+#define FW_VERSION       488u   /* 4.88 — stored demand uses Kp * error * dt / Ti */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */

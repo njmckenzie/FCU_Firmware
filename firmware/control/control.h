@@ -120,8 +120,8 @@ typedef struct {
     unsigned int  custom_rpm;       /* 28407 */
     unsigned int  fan_meas_rpm;     /* tach; for "at min" close delay */
     unsigned int  kp_x100;          /* 28401; Kp × 0.01 %/°F */
-    unsigned int  ti_s;             /* 28402; integral time s; 0 = P only */
-    unsigned int  td_s;             /* 28403; unused (0) */
+    unsigned int  ti_s;             /* 28402; integral time s; 0 = P only, store 0 */
+    unsigned int  td_s;             /* 28403; stored, no effect */
     unsigned int  pid_interval_s;   /* 28404; default 10 */
     unsigned char gain_ref_f;       /* 28415; ref ΔT °F; 0 = off */
     unsigned char coil_on_f;        /* 28416; default 10 */
@@ -155,7 +155,8 @@ typedef struct {
     int           pid_err_tf;       /* 46907; signed, negative past SP */
     int           pid_p_tenth;      /* 46908 tenths of % */
     int           pid_i_tenth;      /* 46909 tenths of % */
-    int           pid_integ_tenth;  /* integrator; winds down near and past SP */
+    long          pid_integ_tenth;  /* stored demand; 1 count = 0.0001 %, 0..1000000 */
+    unsigned char pid_mode;         /* last heat/cool mode used by the outer loop */
     unsigned int  pid_out_pct;      /* 46814 0..100 */
     unsigned int  pid_age_s;        /* seconds since last PID step */
     unsigned char climate_want;     /* last climate valve request (debug) */

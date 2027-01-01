@@ -5,8 +5,15 @@
  * at 0x40, and the gap blob at 0x58, so those older images still load.
  *
  * Holdings: 28401–28404, 28410–28419, and 28508.
+ * Version 2 is written by this firmware. Version 1 is accepted and
+ * migrated: Kp 1000 with Ti 5 becomes Kp 2000 and Ti 900. Any other
+ * version 1 pair keeps Kp and multiplies Ti by 10, capped at 65535.
+ * Ti 0 stays 0. A version 2 image is never converted again.
+ * Older firmware rejects version 2 and loads that firmware's climate
+ * defaults.
+ *
  * Defaults when no valid image is present:
- *   Kp 1000, Ti 5 s, Td 0, interval 10 s,
+ *   Kp 2000, Ti 900 s, Td 0, interval 10 s,
  *   close delay 300 s, min on 300 s, min off 300 s,
  *   humidity band 3, dehum floor 68 °F, gain ref 0,
  *   coil on 10 °F, coil off 5 °F, dew margin 20 tenths,
@@ -17,7 +24,8 @@
 
 #define CLIMATE_EE_ADDR  0x60u
 #define CLIMATE_MAGIC    0xC5u
-#define CLIMATE_VER      1u
+#define CLIMATE_VER      2u
+#define CLIMATE_VER_V1   1u
 #define CLIMATE_LEN      32u
 
 typedef struct {
