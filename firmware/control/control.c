@@ -125,6 +125,10 @@ void ctrl_init(ctrl_state_t *st)
     st->err_flip_count = 0u;
     st->dew_ok = 0u;
     st->fan_sp_want = 0u;
+    st->auto_sat = 0u;
+    st->auto_armed = 0u;
+    st->auto_emode = 0u;
+    st->auto_zero_s = 0u;
 }
 
 unsigned char ctrl_effective_mode(const ctrl_in_t *in)
@@ -453,22 +457,47 @@ static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
     return 0;
 }
 
-/* Auto hold window past the active setpoint, tenths of °F.
-   Small swings around 72 °F stay inside this window. A room that
-   has gone a full degree past the setpoint can stop the Auto fan.
-   That later stop also keeps Automatic mode off in the heat/cool
-   deadband, where the room is already far from the active setpoint. */
+/* Automatic fan still stops at once a full 1.0 °F past the setpoint. */
 #define CTRL_AUTO_HOLD_PAST_TF  10
+/* Past the close threshold, zero total demand must last this long. */
+#define CTRL_AUTO_SAT_ZERO_S    120u
+
+static void auto_sat_disarm(ctrl_state_t *st)
+{
+    st->auto_sat = 0u;
+    st->auto_armed = 0u;
+    st->auto_emode = 0u;
+    st->auto_zero_s = 0u;
+}
+
+static void auto_sat_enter(ctrl_state_t *st, int demand)
+{
+    st->auto_armed = 1u;
+    st->auto_zero_s = 0u;
+    if (demand > 0) {
+        st->auto_sat = 0u;
+    } else {
+        st->auto_sat = 1u;
+        st->pid_integ_tenth = 0L;
+        st->pid_i_tenth = 0;
+        st->pid_out_pct = 0u;
+    }
+}
 
 /* Cool/Heat fan SP latch.
    Fixed speeds still use the same open/close thresholds as the valve.
-   Automatic fan stays wanted through the setpoint and a 1.0 °F hold
-   past it, so it can settle instead of stopping at the close edge.
-   Fan-only and dehum leave fan_sp_want = 1 (their own gates apply). */
+   Automatic fan enters a satisfied stop, then restarts only on the
+   open threshold. Fan-only and dehum leave fan_sp_want = 1. */
 static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
                                unsigned char emode)
 {
     int demand;
+
+    if (in->on_off == 0u
+        || in->fan != CTRL_FAN_AUTO
+        || (emode != CTRL_MODE_COOL && emode != CTRL_MODE_HEAT)) {
+        auto_sat_disarm(st);
+    }
 
     if (emode != CTRL_MODE_COOL && emode != CTRL_MODE_HEAT) {
         st->fan_sp_want = 1u;
@@ -476,11 +505,39 @@ static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
     }
     demand = demand_tenths(in, emode);
     if (in->fan == CTRL_FAN_AUTO) {
-        if (demand <= -CTRL_AUTO_HOLD_PAST_TF) {
-            st->fan_sp_want = 0u;
+        if (st->auto_armed == 0u || st->auto_emode != emode) {
+            st->auto_emode = emode;
+            auto_sat_enter(st, demand);
+        } else if (st->auto_sat != 0u) {
+            if (demand >= (int)in->open_thresh_tf) {
+                st->auto_sat = 0u;
+                st->auto_zero_s = 0u;
+            } else {
+                st->pid_integ_tenth = 0L;
+                st->pid_i_tenth = 0;
+                st->pid_out_pct = 0u;
+            }
+        } else if (demand <= -CTRL_AUTO_HOLD_PAST_TF) {
+            st->auto_sat = 1u;
+            st->auto_zero_s = 0u;
+            st->pid_integ_tenth = 0L;
+            st->pid_i_tenth = 0;
+            st->pid_out_pct = 0u;
+        } else if (demand <= -((int)in->close_thresh_tf)
+                   && st->pid_out_pct == 0u) {
+            if (st->auto_zero_s < 65535u) {
+                st->auto_zero_s++;
+            }
+            if (st->auto_zero_s >= CTRL_AUTO_SAT_ZERO_S) {
+                st->auto_sat = 1u;
+                st->auto_zero_s = 0u;
+                st->pid_integ_tenth = 0L;
+                st->pid_i_tenth = 0;
+            }
         } else {
-            st->fan_sp_want = 1u;
+            st->auto_zero_s = 0u;
         }
+        st->fan_sp_want = (st->auto_sat != 0u) ? 0u : 1u;
         return;
     }
     if (st->fan_sp_want != 0u) {
@@ -515,6 +572,7 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         st->fan_run = 0u;
         st->at_min_s = 0u;
         st->fan_sp_want = 0u;
+        auto_sat_disarm(st);
         st->fan_why = CTRL_FW_OFF_UNIT;
         return;
     }
@@ -972,6 +1030,16 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
         pid_clear_store(st);
     }
     st->pid_mode = emode;
+
+    /* While Automatic fan is satisfied, keep stored demand and output at 0. */
+    if (st->auto_sat != 0u) {
+        pid_clear_store(st);
+        st->pid_p_tenth = 0;
+        st->pid_out_pct = 0u;
+        st->pid_hold_i = 0u;
+        st->pid_err_tf = demand_tenths(in, emode);
+        return;
+    }
 
     /* Automatic fan stops at 1.0 °F past the setpoint. Clear the store then. */
     if (demand_tenths(in, emode) <= -CTRL_AUTO_HOLD_PAST_TF) {

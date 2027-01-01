@@ -31,6 +31,11 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 489: Automatic fan stops when the room is satisfied.
+   It stops after the close threshold and 2 minutes of zero demand,
+   or at once at 1.0 °F past the setpoint. It restarts only on the
+   open threshold. Fixed speeds, the PI formula, and valve times stay.
+
    FW 488: Automatic-fan stored demand is the demand itself.
    Each update adds Kp times the error times the interval, divided
    by Ti. The approach rule and the fixed unwind step are gone.
@@ -334,7 +339,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       488u   /* 4.88 — stored demand uses Kp * error * dt / Ti */
+#define FW_VERSION       489u   /* 4.89 — Automatic fan satisfied stop */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */

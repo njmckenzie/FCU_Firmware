@@ -1,6 +1,6 @@
 # Outer fan loop
 
-This note describes the outer fan loop on spare image **FW488**. Register **46901** returns **488**.
+This note describes the outer fan loop on spare image **FW489**. Register **46901** returns **489**.
 
 The outer loop runs only when the fan setting is **Automatic**. It looks at the room temperature and chooses a demand. That demand becomes a target fan speed. A separate inner loop then drives the fan to that target.
 
@@ -50,7 +50,18 @@ The same step is used for a positive error and a negative error.
 - Growth waits if the valve is closed, if the fan is blocked, or if total demand is already **100 percent**. In those cases a positive step is skipped, so stored demand does not keep climbing while the fan cannot use more speed. A negative step still reduces stored demand.
 - If integral time is set to **0**, stored demand is set to **0**. The loop then uses proportional demand only.
 
-Automatic fan stays on through the setpoint and a small swing past it. If the room goes a full **1.0 °F** past the active setpoint, Automatic fan stops and stored demand is cleared.
+Automatic fan stays on at the setpoint, and it stays on through a swing smaller than the close threshold. The close threshold is holding **28409**, default **0.3 °F**.
+
+Automatic fan enters a satisfied stop in either of these cases:
+
+- The room is past the setpoint by at least the close threshold, and total demand has stayed at **0** for **2 minutes**.
+- The room is a full **1.0 °F** past the setpoint. That stop is immediate.
+
+While the fan is satisfied, the target speed stays **0** and stored demand stays **0**. A swing back toward the setpoint does not restart the fan. The fan starts again only when the room is short of the setpoint by at least the open threshold, holding **28408**, default **0.5 °F**. In heat, with a **68 °F** setpoint, that restart is **67.5 °F**, not **67.6 °F**. Cool uses the same gap on the other side. A restart begins at the minimum speed.
+
+On power-up, on entering Automatic fan, and on a change between heat and cool, the satisfied state and the 2-minute timer reset. The fan runs if the room is short of the setpoint. Otherwise it starts satisfied.
+
+A total demand above **0** clears the 2-minute timer. The timer also clears if the room is no longer past the close threshold.
 
 ## When stored demand is cleared
 
@@ -59,17 +70,17 @@ Stored demand is cleared in these cases:
 - The unit is off.
 - The fan setting is not Automatic.
 - The active mode changes between heat and cool.
-- Automatic fan stops because the room is **1.0 °F** past the setpoint.
+- Automatic fan enters the satisfied stop.
 
 While the fan is blocked for a time and the room still needs heating or cooling, stored demand holds. It does not keep growing during the block, and it is not cleared just because the fan stopped for that block.
 
 ## Valve while Automatic fan is running
 
-With Automatic fan, the valve stays open while the fan is running and the target speed is above zero. That includes the setpoint and a little past it, in both Auto heat and Auto cool.
+With Automatic fan, the valve request stays open while the fan is running and the target speed is above zero. That includes the setpoint and a little past it, in both Auto heat and Auto cool.
 
 After Automatic fan has stopped, the close threshold and the close delay can close the valve.
 
-The valve minimum on and off times still apply. Safety closings still win, as described below.
+The valve minimum on and off times still apply. If the valve has just closed, the minimum off time can keep the relay closed even after Automatic fan is running again and the request is open. In heat, the fan can still run while that closed valve leaves a useful coil. Safety closings still win, as described below.
 
 ## Faults and other stops
 
@@ -85,9 +96,9 @@ The outer loop does not override safety.
 
 Ultra-low, Low, Medium, High, and Custom do not run the outer loop. Each of those settings has one target speed while the fan is allowed to run. The defaults are **500**, **1000**, **1300**, and **1600 rpm**. Custom uses the speed in holding **28407**.
 
-A fixed speed still stops when the room has achieved the active setpoint. That stop uses the close threshold, holding **28409**, default **0.3 °F** past the setpoint. The fan starts again when the room is past the open threshold, holding **28408**, default **0.5 °F**.
+A fixed speed still stops when the room has achieved the active setpoint. That stop uses the close threshold, holding **28409**, default **0.3 °F** past the setpoint. The fan starts again when the room is past the open threshold, holding **28408**, default **0.5 °F**. A fixed speed does not wait for the 2-minute zero-demand timer.
 
-With a fixed speed, the valve closes on that same close threshold. Automatic fan keeps the valve open while its target speed is above zero.
+With a fixed speed, the valve closes on that same close threshold. Automatic fan keeps the valve open while its target speed is above zero. After the satisfied stop, the close threshold and the close delay can close the valve. The minimum on and off times still apply.
 
 The inner loop still runs for a fixed speed. It drives the fan to the fixed target. It does not choose that target from the room error.
 
