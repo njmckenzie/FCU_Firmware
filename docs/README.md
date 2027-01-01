@@ -7,7 +7,7 @@ Start here if you are choosing which document to open.
 | Document | What it is |
 | --- | --- |
 | [user-manual.md](user-manual.md) | Front panel, Automatic mode, Automatic fan, inner and outer fan-loop tuning, diagnostics (Fan/Valve Why), full Modbus extras, flashing and ST-LINK hookup, faults, IR notes |
-| [outer-fan-loop.md](outer-fan-loop.md) | FW482 outer fan loop: Automatic-fan demand, stored demand, setpoint stop, valve close, faults, and fixed speeds |
+| [outer-fan-loop.md](outer-fan-loop.md) | FW487 outer fan loop: Automatic-fan demand, stored demand, approach and setpoint rules, valve hold, faults, and fixed speeds |
 | [home-assistant/README.md](home-assistant/README.md) | Home Assistant Modbus starter YAML: one shared serial hub, one loaded package per FCU, and a package include for each unit |
 | [../reference/Chiltrix-Modbus-protocol.md](../reference/Chiltrix-Modbus-protocol.md) | Original Chiltrix Modbus register table |
 | [../reference/Chiltrix-CXI-manual.pdf](../reference/Chiltrix-CXI-manual.pdf) | OEM CXI install / operation manual |

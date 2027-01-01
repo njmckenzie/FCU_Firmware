@@ -158,7 +158,7 @@ Heating and cooling use opposite error signs, so the same loop works in both dir
 
 You will see the High / Medium / Low LEDs chase while Automatic fan is selected. That chase means “Auto,” not a literal stepped speed.
 
-That room-temperature loop is the **outer loop**. It only chooses the target speed. A second **inner loop** then drives the fan to that target. The demand, stored demand, setpoint stop, valve close, and faults are in [Outer fan loop](outer-fan-loop.md). Both loops are also described in [Tuning the two fan loops](#5-tuning-the-two-fan-loops).
+That room-temperature loop is the **outer loop**. It only chooses the target speed. A second **inner loop** then drives the fan to that target. The demand, stored demand, approach and setpoint rules, valve hold, and faults are in [Outer fan loop](outer-fan-loop.md). Both loops are also described in [Tuning the two fan loops](#5-tuning-the-two-fan-loops).
 
 ### Fixed speeds vs Automatic fan
 
@@ -787,7 +787,7 @@ Bench bring-up registers (learn maps, raw IR dumps) are not part of day-to-day o
 
 | Document | Use when you need |
 | --- | --- |
-| [Outer fan loop](outer-fan-loop.md) | Automatic-fan demand, stored demand, setpoint stop, valve close, and faults on FW482 |
+| [Outer fan loop](outer-fan-loop.md) | Automatic-fan demand, stored demand, approach and setpoint rules, valve hold, and faults on FW487 |
 | [MXLK08 Fan Coil Firmware Spec](MXLK08%20Fan%20Coil%20Firmware%20Spec.md) | Full parameter list, control logic, complete Modbus map |
 | [Appliance Control Board (MXLK08-P10) — Plain-English Guide](Appliance%20Control%20Board%20(MXLK08-P10)%20—%20Plain-English%20Guide.md) | Hardware tour, connectors, isolation, pin maps |
 | [reference/Chiltrix-Modbus-protocol.md](../reference/Chiltrix-Modbus-protocol.md) | Original vendor Modbus table |
