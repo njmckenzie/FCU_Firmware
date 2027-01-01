@@ -26,6 +26,9 @@ Unit tests (fast):
 - **Dew point** (~1 °F of Magnus reference)
 - **Dehumidify** valve open/close, dew-point fan gate, DHT fault → valve closed
 - **Heating comfort floor** (param 07): fan blocked below floor, runs above, 0 = off
+- **Stored Auto demand wind-down**: a morning recovery fills the store; at
+  the setpoint the fan stops and the store falls; a later 0.5 °F dip asks
+  for a low speed rather than the leftover maximum, in both Heat and Cool
 
 Scenarios (CSV): cold morning, mild day, setpoint step, stuck valve,
 unplugged coil, near freeze, **humid dehumidify**.

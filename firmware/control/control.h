@@ -153,7 +153,7 @@ typedef struct {
     int           pid_err_tf;       /* 46907 */
     int           pid_p_tenth;      /* 46908 tenths of % */
     int           pid_i_tenth;      /* 46909 tenths of % */
-    int           pid_integ_tenth;  /* integrator state */
+    int           pid_integ_tenth;  /* integrator state; winds down at/past SP */
     unsigned int  pid_out_pct;      /* 46814 0..100 */
     unsigned int  pid_age_s;        /* seconds since last PID step */
     unsigned char climate_want;     /* last climate valve request (debug) */
