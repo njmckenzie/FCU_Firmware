@@ -233,6 +233,17 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
     open_req = (err >= (int)in->open_thresh_tf) ? 1u : 0u;
     close_req = (err <= -((int)in->close_thresh_tf)) ? 1u : 0u;
 
+    /* Automatic fan holds a steady speed near the setpoint, and that
+       steady speed stays above zero while the fan is running. Keep the
+       valve open for as long as that fan speed is above zero, including
+       at the setpoint and a little past it. Faults and freeze still
+       force the valve closed later in the 1 s path. */
+    if (in->fan == CTRL_FAN_AUTO
+        && st->fan_run != 0u
+        && st->fan_target_rpm > 0u) {
+        return 1u;
+    }
+
     /* Auto fan uses close-delay at minimum; fixed speeds use simple on/off. */
     use_close_delay = (in->fan == CTRL_FAN_AUTO) ? 1u : 0u;
     at_min = 0u;
@@ -441,7 +452,20 @@ static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
     return 0;
 }
 
-/* Cool/Heat fan SP latch — same open/close thresholds as the valve.
+/* Auto hold window past the active setpoint, tenths of °F.
+   Small swings around 72 °F stay inside this window. A room that
+   has gone a full degree past the setpoint can stop the Auto fan.
+   That later stop also keeps Automatic mode off in the heat/cool
+   deadband, where the room is already far from the active setpoint. */
+#define CTRL_AUTO_HOLD_PAST_TF  10
+
+/* Near-setpoint band for Automatic fan, tenths of °F. */
+#define CTRL_APPROACH_TF        15  /* 1.5 °F: start slowing the leftover demand */
+
+/* Cool/Heat fan SP latch.
+   Fixed speeds still use the same open/close thresholds as the valve.
+   Automatic fan stays wanted through the setpoint and a 1.0 °F hold
+   past it, so it can settle instead of stopping at the close edge.
    Fan-only and dehum leave fan_sp_want = 1 (their own gates apply). */
 static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
                                unsigned char emode)
@@ -453,6 +477,14 @@ static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
         return;
     }
     demand = demand_tenths(in, emode);
+    if (in->fan == CTRL_FAN_AUTO) {
+        if (demand <= -CTRL_AUTO_HOLD_PAST_TF) {
+            st->fan_sp_want = 0u;
+        } else {
+            st->fan_sp_want = 1u;
+        }
+        return;
+    }
     if (st->fan_sp_want != 0u) {
         if (demand <= -((int)in->close_thresh_tf)) {
             st->fan_sp_want = 0u;
@@ -567,10 +599,22 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
     } else {
         run = 1u;
         if (in->fan == CTRL_FAN_AUTO) {
+            unsigned int interval;
+
             /* Map PID 0..100 % → min..max rpm. */
             target = in->fan_min_rpm
                 + (unsigned int)(((unsigned long)(in->fan_max_rpm - in->fan_min_rpm)
                                   * (unsigned long)st->pid_out_pct) / 100ul);
+            /* A climate start begins at minimum speed. Leftover demand
+               or a coil gate that has just opened must not jump high. */
+            interval = in->pid_interval_s;
+            if (interval == 0u) {
+                interval = 10u;
+            }
+            if (climate != 0u
+                && (st->fan_run == 0u || st->fan_run_s < interval)) {
+                target = in->fan_min_rpm;
+            }
         } else {
             target = fixed_fan_rpm(in);
         }
@@ -724,7 +768,12 @@ static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,
     } else if (st->valve_lock_s != 0u && st->valve_want != st->valve_on) {
         st->valve_why = (st->valve_on != 0u) ? CTRL_VW_MIN_ON : CTRL_VW_MIN_OFF;
     } else if (st->valve_on != 0u) {
-        if (close_req != 0u && use_close_delay != 0u
+        if (in->fan == CTRL_FAN_AUTO
+            && st->fan_run != 0u
+            && st->fan_target_rpm > 0u) {
+            /* Auto hold keeps the valve open while the fan is running. */
+            st->valve_why = CTRL_VW_CLIMATE_OPEN;
+        } else if (close_req != 0u && use_close_delay != 0u
             && st->at_min_s < in->close_delay_s) {
             st->valve_why = CTRL_VW_CLOSE_DELAY;
         } else if (close_req != 0u && use_close_delay == 0u) {
@@ -852,6 +901,9 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
     int out_tenth;
     unsigned int interval;
     unsigned char hold_i;
+    int prev_err_tf;
+    int unwind_step;
+    unsigned int ti_unwind;
 
     interval = in->pid_interval_s;
     if (interval == 0u) {
@@ -883,9 +935,11 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
     } else {
         err_tf = sp_tf - in->room_tf;
     }
-    if (err_tf < 0) {
-        err_tf = 0; /* only drive when past setpoint the demand way */
-    }
+    /* Signed error: positive means the room still needs conditioning.
+       Negative means the room has gone past the setpoint. Automatic
+       fan uses that sign so speed can fall while the room approaches,
+       and so a small overshoot can slow the fan without stopping it. */
+    prev_err_tf = st->pid_err_tf;
     st->pid_err_tf = err_tf;
 
     /* Optional gain scheduling (28415): while valve open, scale Kp by
@@ -913,37 +967,43 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
         }
 
         /* P: Kp is % fan per °F (register × 0.01). err in tenths °F.
-           tenth-% = kp_eff * err_tf / 100 */
+           tenth-% = kp_eff * err_tf / 100. A negative error lowers demand. */
         p_tenth = (int)(((long)kp_eff * (long)err_tf) / 100L);
         st->pid_p_tenth = p_tenth;
 
         hold_i = 0u;
-        if (err_tf == 0) {
-            /* At or past the active setpoint: wind the stored demand
-               down. Valve-closed, blocked, and saturation holds must
-               not freeze a leftover recovery. Fault and freeze still
-               keep the valve closed and the fan off in the 1 s path. */
-            unsigned int ti_unwind;
-            int step;
+        ti_unwind = in->ti_s;
+        if (ti_unwind == 0u) {
+            ti_unwind = 5u; /* leftover store still unwinds if I is off */
+        }
+        /* Same-size step a 1.0 °F error would add with this Ti and
+           interval. A short Ti that filled the store in the morning
+           then unwinds in minutes. Never stall on integer divide. */
+        unwind_step = (int)((10L * (long)interval) / (long)ti_unwind);
+        if (unwind_step < 1) {
+            unwind_step = 1;
+        }
 
-            ti_unwind = in->ti_s;
-            if (ti_unwind == 0u) {
-                ti_unwind = 5u; /* leftover store still unwinds if I is off */
-            }
-            /* Same-size step a 1.0 °F error would add with this Ti and
-               interval. A short Ti that filled the store in the morning
-               then unwinds in minutes. Never stall on integer divide. */
-            step = (int)((10L * (long)interval) / (long)ti_unwind);
-            if (step < 1) {
-                step = 1;
-            }
+        if (err_tf < 0
+            || (err_tf > 0 && err_tf <= CTRL_APPROACH_TF
+                && err_tf < prev_err_tf && prev_err_tf > 0)) {
+            /* Past the setpoint, or still approaching inside 1.5 °F:
+               wind leftover demand down so the fan slows instead of
+               staying high. Valve-closed, blocked, and saturation
+               holds must not freeze that leftover. */
             if (st->pid_integ_tenth > 0) {
-                st->pid_integ_tenth -= step;
+                st->pid_integ_tenth -= unwind_step;
                 if (st->pid_integ_tenth < 0) {
                     st->pid_integ_tenth = 0;
                 }
             }
+        } else if (err_tf == 0) {
+            /* At the setpoint, hold the stored demand that is
+               keeping the room there. */
+            hold_i = 1u;
         } else {
+            /* Room is still away from the setpoint, including inside
+               0.5 °F. Keep adjusting stored demand. */
             if (st->valve_on == 0u) {
                 hold_i = 1u;
             }
@@ -978,8 +1038,14 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
         sgn = 0;
         if (err_tf > 0) {
             sgn = 1;
+        } else if (err_tf < 0) {
+            sgn = -1;
         }
-        if (st->prev_err_sign != 0 && sgn != 0 && sgn != st->prev_err_sign) {
+        /* Small swings around the setpoint are normal holding.
+           Count a hunt only when the room is still well off the setpoint. */
+        if (st->prev_err_sign != 0 && sgn != 0 && sgn != st->prev_err_sign
+            && (err_tf > (int)in->open_thresh_tf
+                || err_tf < -((int)in->open_thresh_tf))) {
             if (st->err_flip_count < 255u) {
                 st->err_flip_count++;
             }
@@ -998,6 +1064,7 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
             }
         }
         if (st->pid_hunt == 0u && st->err_flip_count > 0u
+            && err_tf > -(int)in->open_thresh_tf
             && err_tf < (int)in->open_thresh_tf) {
             st->err_flip_count = 0u; /* settled — clear flip streak */
         }
