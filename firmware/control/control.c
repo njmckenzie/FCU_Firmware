@@ -459,9 +459,8 @@ static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
    deadband, where the room is already far from the active setpoint. */
 #define CTRL_AUTO_HOLD_PAST_TF  10
 
-/* Near-setpoint bands for Automatic fan, tenths of °F. */
+/* Near-setpoint band for Automatic fan, tenths of °F. */
 #define CTRL_APPROACH_TF        15  /* 1.5 °F: start slowing the leftover demand */
-#define CTRL_SMALL_ERR_TF        5  /* 0.5 °F: a lasting small error holds speed */
 
 /* Cool/Heat fan SP latch.
    Fixed speeds still use the same open/close thresholds as the valve.
@@ -985,24 +984,26 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
             unwind_step = 1;
         }
 
-        if (err_tf <= 0
-            || (err_tf <= CTRL_APPROACH_TF && err_tf < prev_err_tf
-                && prev_err_tf > 0)) {
-            /* At or past the setpoint, or still approaching inside
-               1.5 °F: wind leftover demand down so the fan slows
-               instead of staying high. Valve-closed, blocked, and
-               saturation holds must not freeze that leftover. */
+        if (err_tf < 0
+            || (err_tf > 0 && err_tf <= CTRL_APPROACH_TF
+                && err_tf < prev_err_tf && prev_err_tf > 0)) {
+            /* Past the setpoint, or still approaching inside 1.5 °F:
+               wind leftover demand down so the fan slows instead of
+               staying high. Valve-closed, blocked, and saturation
+               holds must not freeze that leftover. */
             if (st->pid_integ_tenth > 0) {
                 st->pid_integ_tenth -= unwind_step;
                 if (st->pid_integ_tenth < 0) {
                     st->pid_integ_tenth = 0;
                 }
             }
-        } else if (err_tf <= CTRL_SMALL_ERR_TF) {
-            /* A small lasting error holds the present stored demand.
-               It does not keep climbing toward maximum speed. */
+        } else if (err_tf == 0) {
+            /* At the setpoint, hold the stored demand that is
+               keeping the room there. */
             hold_i = 1u;
         } else {
+            /* Room is still away from the setpoint, including inside
+               0.5 °F. Keep adjusting stored demand. */
             if (st->valve_on == 0u) {
                 hold_i = 1u;
             }

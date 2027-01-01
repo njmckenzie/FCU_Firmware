@@ -970,17 +970,19 @@ static void test_auto_heat_climb_slows(void)
     (void)rpm_70;
 }
 
-/* Hold near 72 °F: Automatic fan stays on at a steady speed and does
-   not stop, and a small lasting error does not climb to maximum. */
+/* Hold at 72 °F: Automatic fan stays on. At the setpoint the stored
+   demand holds. Inside 0.5 °F, while the room is still away from the
+   setpoint, stored demand keeps adjusting. */
 static void test_auto_heat_hold_near_setpoint(void)
 {
     ctrl_in_t in;
     ctrl_state_t st;
     unsigned int rpm_hold;
-    unsigned int rpm_later;
+    unsigned int rpm_adjust;
     unsigned int n;
-    unsigned int rpm_min_seen;
     unsigned int rpm_max_seen;
+    int store_hold;
+    int store_away;
 
     ctrl_in_defaults(&in);
     ctrl_init(&st);
@@ -1005,7 +1007,7 @@ static void test_auto_heat_hold_near_setpoint(void)
     }
     expect_eq_c("hold arrive fan on", st.fan_run, 1u);
 
-    /* Sit at 72.0 °F. The fan stays on. */
+    /* Sit at 72.0 °F. The fan stays on, and the store holds. */
     in.room_tf = 720;
     tick_n(&st, &in, 120u);
     expect_eq_c("hold 72 fan on", st.fan_run, 1u);
@@ -1014,40 +1016,54 @@ static void test_auto_heat_hold_near_setpoint(void)
     expect_eq_u("hold 72 not max",
                 (st.fan_target_rpm < in.fan_max_rpm) ? 1u : 0u, 1u);
     rpm_hold = st.fan_target_rpm;
+    store_hold = st.pid_integ_tenth;
+    tick_n(&st, &in, 180u);
+    expect_eq_u("hold 72 rpm steady", st.fan_target_rpm, rpm_hold);
+    expect_eq_u("hold 72 store steady",
+                (unsigned int)st.pid_integ_tenth, (unsigned int)store_hold);
 
-    /* Small fluctuation around 72 °F for several minutes. */
-    rpm_min_seen = rpm_hold;
-    rpm_max_seen = rpm_hold;
+    /* 0.1 °F below the setpoint is inside 0.5 °F. The store keeps rising. */
+    in.room_tf = 719;
+    tick_n(&st, &in, 40u);
+    expect_eq_c("inside band fan on", st.fan_run, 1u);
+    expect_eq_u("inside band store rises",
+                (st.pid_integ_tenth > store_hold) ? 1u : 0u, 1u);
+    expect_eq_u("inside band not max",
+                (st.fan_target_rpm < in.fan_max_rpm) ? 1u : 0u, 1u);
+    expect_eq_c("inside band valve open", st.valve_on, 1u);
+
+    /* Small fluctuation around 72 °F. The fan stays on below maximum. */
+    rpm_max_seen = st.fan_target_rpm;
     for (n = 0u; n < 24u; n++) {
         in.room_tf = ((n & 1u) != 0u) ? 721 : 719;
         tick_n(&st, &in, 15u);
         expect_eq_c("hold swing fan on", st.fan_run, 1u);
         expect_eq_u("hold swing rpm on",
                     (st.fan_target_rpm >= in.fan_min_rpm) ? 1u : 0u, 1u);
-        if (st.fan_target_rpm < rpm_min_seen) {
-            rpm_min_seen = st.fan_target_rpm;
-        }
         if (st.fan_target_rpm > rpm_max_seen) {
             rpm_max_seen = st.fan_target_rpm;
         }
     }
     expect_eq_u("hold swing not max",
                 (rpm_max_seen < in.fan_max_rpm) ? 1u : 0u, 1u);
-    expect_eq_u("hold swing stays modest",
-                (rpm_max_seen <= 900u) ? 1u : 0u, 1u);
 
-    /* A small lasting error of 0.2 °F must not climb toward maximum. */
+    /* A lasting 0.2 °F error keeps adjusting, and a short stay is not
+       yet at maximum speed. */
     in.room_tf = 718;
-    tick_n(&st, &in, 600u);
-    rpm_later = st.fan_target_rpm;
+    tick_n(&st, &in, 20u);
+    store_away = st.pid_integ_tenth;
+    rpm_adjust = st.fan_target_rpm;
+    tick_n(&st, &in, 80u);
     expect_eq_c("small error fan on", st.fan_run, 1u);
-    expect_eq_u("small error not max",
-                (rpm_later < in.fan_max_rpm) ? 1u : 0u, 1u);
-    expect_eq_u("small error stays modest",
-                (rpm_later <= 900u) ? 1u : 0u, 1u);
+    expect_eq_u("small error store rises",
+                (st.pid_integ_tenth > store_away) ? 1u : 0u, 1u);
+    expect_eq_u("small error rpm rises",
+                (st.fan_target_rpm > rpm_adjust) ? 1u : 0u, 1u);
+    expect_eq_u("small error not yet max",
+                (st.fan_target_rpm < in.fan_max_rpm) ? 1u : 0u, 1u);
     expect_eq_u("small error not 100 pct",
                 (st.pid_out_pct < 100u) ? 1u : 0u, 1u);
-    (void)rpm_min_seen;
+    expect_eq_c("small error valve open", st.valve_on, 1u);
 }
 
 /* Faults still stop Automatic fan, and a cooling coil fault still

@@ -153,8 +153,8 @@ In practice, these things follow:
 - A larger temperature error (room farther from the active setpoint) raises fan speed.
 - As the room approaches the setpoint, fan speed falls instead of staying high. That slower approach helps keep the room from overshooting.
 - A start begins at the minimum speed. The fan then climbs only as the loop asks for more air.
-- Near the setpoint, Automatic fan stays on. It settles at a steady speed that holds the room near the setpoint. The room may swing a little above and below that setpoint.
-- A small leftover error does not keep raising the fan toward the maximum speed. The stored demand holds, or it falls if the room is still closing in on the setpoint.
+- Near the setpoint, Automatic fan stays on. It settles at the speed that holds the setpoint. The room may swing a little above and below that setpoint.
+- While the room is still away from the setpoint, including inside 0.5 °F, stored demand keeps adjusting. At the setpoint, stored demand holds. The fan slows if the room is still closing in on the setpoint, or if the room has gone past it.
 - If the room goes a full degree past the setpoint, Automatic fan may stop. Faults, freeze protection, and an unuseful coil still stop the fan sooner.
 
 Heating and cooling use opposite error signs, so the same loop works in both directions.
@@ -242,7 +242,7 @@ These settings are changed from Modbus. They are saved, so they stay after a pow
 
 Watch **46814** for the outer-loop demand, **46907** for the temperature error, and **46815** for the target speed.
 
-If Automatic fan stays high after the room is close to the setpoint, the integral time may be too short, or Kp may be too large. If the room takes a long time to settle and the fan stays timid, Kp may be too small. Near the setpoint, stored demand should already be falling, and the fan should stay on at a modest steady speed rather than stopping or climbing back to the maximum.
+If Automatic fan stays high after the room is close to the setpoint, the integral time may be too short, or Kp may be too large. If the room takes a long time to settle and the fan stays timid, Kp may be too small. As the room approaches, stored demand should fall and the fan should slow. At the setpoint, the fan should stay on at the speed that holds that setpoint.
 
 ### Inner loop
 

@@ -32,14 +32,16 @@
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
    FW 487: Automatic fan stays on near the active setpoint and
-   settles at a steady speed. The room may swing a little around
-   that setpoint. As the room approaches, the fan slows instead of
-   staying high. A start begins at minimum speed. A small lasting
-   error does not keep climbing toward maximum. While that steady
-   fan speed is above zero, the valve stays open, including at the
-   setpoint and a little past it. Fixed speeds still stop on the
-   close side of the setpoint. Faults still stop the fan. A cooling
-   coil fault still closes the valve.
+   settles at the speed that holds that setpoint. The room may
+   swing a little around the setpoint. As the room approaches, the
+   fan slows instead of staying high. A start begins at minimum
+   speed. While the room is still away from the setpoint, including
+   inside 0.5 °F, stored demand keeps adjusting. At the setpoint,
+   stored demand holds. While that fan speed is above zero, the
+   valve stays open, including at the setpoint and a little past
+   it. Fixed speeds still stop on the close side of the setpoint.
+   Faults still stop the fan. A cooling coil fault still closes
+   the valve.
 
    FW 486: Holdings 28401–28404, 28410–28419, and 28508 save to EEPROM.
    A write stays after a power cycle. Defaults stay the same, including
