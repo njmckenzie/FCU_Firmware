@@ -82,13 +82,35 @@ void climate_blob_pack(unsigned char *b, const climate_saved_t *v)
     b[31] = (unsigned char)(sum >> 8);
 }
 
+static void climate_migrate_v1(climate_saved_t *v)
+{
+    unsigned long ti;
+
+    if (v->kp_x100 == 1000u && v->ti_s == 5u) {
+        v->kp_x100 = 2000u;
+        v->ti_s = 900u;
+        return;
+    }
+    if (v->ti_s == 0u) {
+        return;
+    }
+    ti = (unsigned long)v->ti_s * 10ul;
+    if (ti > 65535ul) {
+        ti = 65535ul;
+    }
+    v->ti_s = (unsigned int)ti;
+}
+
 unsigned char climate_blob_unpack(const unsigned char *b, climate_saved_t *v)
 {
     unsigned int sum;
     unsigned int got;
+    unsigned char ver;
     climate_saved_t tmp;
 
-    if (b[0] != CLIMATE_MAGIC || b[1] != CLIMATE_VER) {
+    ver = b[1];
+    if (b[0] != CLIMATE_MAGIC
+        || (ver != CLIMATE_VER && ver != CLIMATE_VER_V1)) {
         return 0u;
     }
     sum = climate_blob_sum(b);
@@ -113,6 +135,9 @@ unsigned char climate_blob_unpack(const unsigned char *b, climate_saved_t *v)
     tmp.dht_pin = b[25];
     if (climate_saved_ok(&tmp) == 0u) {
         return 0u;
+    }
+    if (ver == CLIMATE_VER_V1) {
+        climate_migrate_v1(&tmp);
     }
     *v = tmp;
     return 1u;

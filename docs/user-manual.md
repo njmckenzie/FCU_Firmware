@@ -2,7 +2,7 @@
 
 This guide is for installers, building operators, and Home Assistant integrators.
 
-The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **487**. On a live unit, read register **46901** to see which version is actually running.
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **488**. On a live unit, read register **46901** to see which version is actually running.
 
 This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#12-further-reading).
 
@@ -154,8 +154,8 @@ In practice, these things follow:
 - As the room approaches the setpoint, fan speed falls instead of staying high. That slower approach helps keep the room from overshooting.
 - A start begins at the minimum speed. The fan then climbs only as the loop asks for more air.
 - Near the setpoint, Automatic fan stays on. It settles at the speed that holds the setpoint. The room may swing a little above and below that setpoint.
-- While the room is still away from the setpoint, including inside 0.5 °F, stored demand keeps adjusting. At the setpoint, stored demand holds. The fan slows if the room is still closing in on the setpoint, or if the room has gone past it.
-- If the room goes a full degree past the setpoint, Automatic fan may stop. Faults, freeze protection, and an unuseful coil still stop the fan sooner.
+- While the room is still away from the setpoint, stored demand grows from the error. At the setpoint, stored demand holds. If the room goes past the setpoint, stored demand falls.
+- If the room goes a full degree past the setpoint, Automatic fan stops and stored demand is cleared. Faults, freeze protection, and an unuseful coil still stop the fan sooner.
 
 Heating and cooling use opposite error signs, so the same loop works in both directions.
 
@@ -233,16 +233,18 @@ These settings are changed from Modbus. They are saved, so they stay after a pow
 
 | Setting | What it does | Default |
 | --- | --- | --- |
-| **28401** Kp | How hard the fan demand reacts to each degree the room is off the setpoint. A larger number raises the fan sooner. | 10.00 percent per °F |
-| **28402** integral time | How quickly leftover error builds extra demand while the room is still well away from the setpoint. A smaller number builds faster. The same setting also sets how quickly stored demand winds down as the room approaches the setpoint and after it passes the setpoint. 0 turns new build-up off. Leftover stored demand still winds down near the setpoint. | 5 seconds |
-| **28403** derivative | Not used. | 0 |
+| **28401** Kp | How hard the fan demand reacts to each degree the room is off the setpoint. A larger number raises the proportional part sooner, and it also makes each stored-demand step larger. Changing Kp does not rescale the stored demand already saved. | 20.00 percent per °F |
+| **28402** integral time | How quickly stored demand changes while the room is off the setpoint. A smaller number changes it faster. The same setting is used when the room is past the setpoint. 0 sets stored demand to 0 and leaves proportional demand only. | 900 seconds |
+| **28403** derivative | Saved and readable. It has no effect on the demand. | 0 |
 | **28404** update interval | How often the outer loop takes a new room reading. | 10 seconds |
 | **28405** / **28406** | Lowest and highest Automatic-fan speed. | 500 and 1600 rpm |
 | **28415** gain reference | Optional. Leave it at 0 unless you are doing a bench tune. | 0, off |
 
 Watch **46814** for the outer-loop demand, **46907** for the temperature error, and **46815** for the target speed.
 
-If Automatic fan stays high after the room is close to the setpoint, the integral time may be too short, or Kp may be too large. If the room takes a long time to settle and the fan stays timid, Kp may be too small. As the room approaches, stored demand should fall and the fan should slow. At the setpoint, the fan should stay on at the speed that holds that setpoint.
+If Automatic fan stays high after the room is close to the setpoint, the integral time may be too short, or Kp may be too large. If the room takes a long time to settle and the fan stays timid, Kp may be too small, or the integral time may be too long. As the room approaches, the fan should slow. If the room goes past the setpoint, stored demand should fall. At the setpoint, the fan should stay on at the speed that holds that setpoint.
+
+A unit updated from the previous firmware keeps its other saved climate settings. If that unit still had the old defaults, Kp 10 and Ti 5 seconds, this firmware loads the new defaults. Any other saved Kp is kept, and the saved Ti is multiplied by 10. If the unit is later returned to older firmware, that older firmware rejects the new saved climate image and loads its own climate defaults.
 
 ### Inner loop
 
@@ -368,9 +370,9 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28318 | Floor heating (param 11) | This register is not used. A read returns 0. |
 | 28320 | Main controller (param 13) | This register is not used. A read returns 1, which means standalone. |
 | 28323 | IR remote inferred °F | This is the whole-degree Fahrenheit value the infrared path is using. 0 means it is unknown. |
-| 28401 | PID Kp | Divide the register by 100. The default is 1000, which means 10.00 percent per degree Fahrenheit. |
-| 28402 | PID integral time | The time is in seconds. The default is 5 seconds. |
-| 28403 | PID derivative time | The time is in seconds. The default is 0, which means the loop is proportional and integral only. |
+| 28401 | PID Kp | Divide the register by 100. The default is 2000, which means 20.00 percent per degree Fahrenheit. |
+| 28402 | PID integral time | The time is in seconds. The default is 900 seconds. 0 sets stored demand to 0. |
+| 28403 | PID derivative time | The time is in seconds. The default is 0. The value is saved and can be read back. It has no effect on the demand. |
 | 28404 | PID update interval | The interval is in seconds. The default is 10 seconds. |
 | 28405 | Fan minimum speed | The speed is in revolutions per minute. The default is 500. |
 | 28406 | Fan maximum speed | The speed is in revolutions per minute. The default is 1600. |
@@ -427,7 +429,7 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46811 | Humidity | The value is in tenths of a percent relative humidity. 552 means 55.2 percent. |
 | 46812 | DHT22 temperature | This is always the external sensor. It reads 32767 when the reading is not valid. |
 | 46813 | DHT22 fault | 1 means the sensor is unhealthy and dehumidify is locked out. |
-| 46901 | Firmware version | The current spare image returns 487. |
+| 46901 | Firmware version | The current spare image returns 488. |
 
 ### Other input registers (not listed above)
 
@@ -445,7 +447,7 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46906 | Coil thermistor raw reading | This is the averaged analog reading, in counts times 16. |
 | 46907 | PID error | The error is in tenths of a degree Fahrenheit. The sign depends on the mode. A positive value means the room still needs heating or cooling. Zero means the room is at the setpoint. A negative value means the room has gone past the setpoint. On Modbus, a negative error appears as a large unsigned number. |
 | 46908 | PID proportional part | The value is in tenths of a percent. It can be negative when the room has gone past the setpoint. On Modbus, a negative part appears as a large unsigned number. |
-| 46909 | PID integral part | The value is in tenths of a percent. |
+| 46909 | PID integral part | The value is in tenths of a percent. It is the stored demand, shown without the smaller fraction the loop keeps internally. |
 | 46910 | Valve lock or override timer | The value is the number of seconds still left. A minimum on or off timer is shown when one of those is running. Otherwise the override timer is shown. |
 | 46911 | Fan-blocked flags | This is a bit mask. See [Diagnostics](#8-diagnostics-fan-why-valve-why-and-status). |
 | 46912 | Fan PWM duty | The duty is in tenths of a percent. |
@@ -648,7 +650,7 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 ### Safe behavior (replacement firmware)
 
-These rules apply on the current spare image (version 487) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
+These rules apply on the current spare image (version 488) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
@@ -761,7 +763,7 @@ Confirm **RST**, **GND**, and **SWIM** are on the pins labeled for this chip, th
 
 1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
 2. Restore any DHT22 wiring only after programming is finished.
-3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **487**.
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **488**.
 4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
 5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
 

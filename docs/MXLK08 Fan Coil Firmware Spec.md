@@ -9,6 +9,7 @@ Updated Dec 31, 2026 — spare image **FW484**. While the room is at or past the
 Updated Dec 31, 2026 — spare image **FW485**. Holdings **28408** and **28409** save to EEPROM. A write stays after a power cycle. The defaults stay 5 and 3 tenths of a degree. Fan start and stop still use those two values the same way.
 Updated Dec 31, 2026 — spare image **FW486**. Holdings **28401–28404**, **28410–28419**, and **28508** save to EEPROM. A write stays after a power cycle. The defaults stay the same. After a restart, **28411** and **28412** come back as 300 seconds when they were never changed. Control still uses those holdings the same way.
 Updated Jan 1, 2027 — spare image **FW487**. Automatic fan stays on near the active setpoint and settles at the speed that holds that setpoint. The room may swing a little around that setpoint. As the room approaches, the fan slows. While the room is still away from the setpoint, including inside 0.5 °F, stored demand keeps adjusting. A start begins at minimum speed. Fixed speeds still stop on the close side of the setpoint. Faults still stop the fan. A cooling coil fault still closes the valve.
+Updated Jan 1, 2027 — spare image **FW488**. Automatic-fan stored demand changes by Kp times the error times the update interval, divided by Ti. The defaults are Kp 2000 and Ti 900 seconds. Td is saved and has no effect. A previous climate image is accepted and migrated. Rolling back to older firmware rejects the new climate image and loads that firmware's climate defaults.
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -172,9 +173,9 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 | Address | Content | Units | Starting point |
 | --- | --- | --- | --- |
 | 28329 | Humidity target (parameter 22) | % RH | 50 |
-| 28401 | PID proportional gain (Kp) | × 0.01 | **1000** (10.00 %/°F; was 200) |
-| 28402 | PID integral time | seconds | **5** (was 120; tune on the unit) |
-| 28403 | PID derivative time | seconds | 0 (start as PI) |
+| 28401 | PID proportional gain (Kp) | × 0.01 | **2000** (20.00 %/°F) |
+| 28402 | PID integral time | seconds | **900** |
+| 28403 | PID derivative time | seconds | 0. Saved and readable. It has no effect. |
 | 28404 | PID update interval | seconds | 10 |
 | 28405 | Fan minimum speed | rpm | 500 |
 | 28406 | Fan maximum speed | rpm | 1600 |
@@ -288,7 +289,7 @@ Four tools, each for a different stage:
 
 | Address | Content | Units |
 | --- | --- | --- |
-| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 487, which means 4.87. |
+| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 488, which means 4.88. |
 | 46902 | Time since start | minutes (wraps at 65535) |
 | 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |

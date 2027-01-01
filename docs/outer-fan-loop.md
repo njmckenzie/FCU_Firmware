@@ -1,6 +1,6 @@
 # Outer fan loop
 
-This note describes the outer fan loop on spare image **FW487**. Register **46901** returns **487**.
+This note describes the outer fan loop on spare image **FW488**. Register **46901** returns **488**.
 
 The outer loop runs only when the fan setting is **Automatic**. It looks at the room temperature and chooses a demand. That demand becomes a target fan speed. A separate inner loop then drives the fan to that target.
 
@@ -22,26 +22,46 @@ The outer loop only chooses the target. It does not drive the motor directly.
 
 The demand has two parts.
 
-**Proportional demand** follows the current error. With the default gain of **10 percent per °F**, a **1.0 °F** error adds **10 percent**, and a **0.1 °F** error adds **1 percent**. If the room has gone past the setpoint, proportional demand is negative, so it lowers the total demand.
+**Proportional demand** follows the current error. With the default gain of **20 percent per °F**, a **1.0 °F** error adds **20 percent**, and a **0.1 °F** error adds **2 percent**. If the room has gone past the setpoint, proportional demand is negative, so it lowers the total demand.
 
-**Stored demand** is the leftover part. It changes on the same 10 second updates. It remembers what the room has needed, so the fan can settle at a speed that holds the setpoint even after proportional demand has fallen to zero.
+**Stored demand** is the leftover part. It is the demand itself, not a running sum of the error. It changes on the same updates as the proportional part. It remembers what the room has needed, so the fan can settle at a speed that holds the setpoint even after proportional demand has fallen to zero.
+
+On each update, stored demand changes by:
+
+`Kp × error × interval / Ti`
+
+With the default **Kp 20**, **Ti 900 seconds**, and a **10 second** interval, a **1.0 °F** error adds **0.2222 percent**. A **0.1 °F** error adds **0.0222 percent**. A **1.0 °F** error on the past side of the setpoint subtracts the same amount, as long as Automatic fan is still inside the **1.0 °F** stop. A larger error changes stored demand more. A smaller integral time builds or reduces stored demand faster.
+
+The controller keeps fractions smaller than one tenth of a percent, so a small step is not thrown away. Holding **46909** still shows stored demand in tenths of a percent. Holding **46814** still shows the total demand in whole percent.
 
 Total demand is proportional demand plus stored demand. The total is kept between **0 percent** and **100 percent**.
 
-With the default integral time of **5 seconds**, a **1.0 °F** error adds **2.0 percent** to stored demand on each update. A **0.1 °F** error adds **0.2 percent**. A larger error adds more. A smaller integral time builds stored demand faster.
+Changing **Kp**, or turning gain scheduling on, changes later steps only. The stored demand already saved is not rescaled.
 
-## Approach and setpoint rules
+If holding **28403**, the derivative time, is written, the value is saved and can be read back. It has no effect on the demand.
 
-The controller checks these rules in this order on each update.
+## How stored demand moves
 
-- If the room is past the setpoint, stored demand falls. With the default settings, each update subtracts **2.0 percent**. The fan slows. Stored demand stops at zero.
-- If the room is still on the demand side, the error is no more than **1.5 °F**, and the error just got smaller, stored demand also falls by that same **2.0 percent**. This is the approach rule. The fan slows while the room is closing in on the setpoint.
-- If the room is exactly at the setpoint, stored demand holds. Proportional demand is zero, so the fan stays at the speed that stored demand is asking for.
-- If the room is still away from the setpoint, stored demand grows from the error. This includes a small error inside **0.5 °F**. The fan can keep adjusting until the room reaches the setpoint.
-- That growth waits if the valve is closed, if the fan is blocked, or if demand is already **100 percent**. In those cases stored demand holds, so it does not keep climbing while the fan cannot use more speed.
-- If integral time is set to **0**, stored demand does not grow. Leftover stored demand can still fall on the approach or after the room passes the setpoint.
+The same step is used for a positive error and a negative error.
 
-Automatic fan stays on through the setpoint and a small swing past it. If the room goes a full **1.0 °F** past the active setpoint, Automatic fan may stop.
+- If the room is still away from the setpoint, stored demand grows from the error. A falling error does not, by itself, make stored demand fall. The fan slows as the room approaches because the proportional part gets smaller, and because a later negative error reduces the store.
+- If the room is exactly at the setpoint, the step is zero, so stored demand holds. Proportional demand is also zero, so the fan stays at the speed that stored demand is asking for.
+- If the room has gone past the setpoint, and Automatic fan is still on, stored demand falls by the same formula. The reduction is larger when the room is farther past the setpoint. Stored demand stops at zero.
+- Growth waits if the valve is closed, if the fan is blocked, or if total demand is already **100 percent**. In those cases a positive step is skipped, so stored demand does not keep climbing while the fan cannot use more speed. A negative step still reduces stored demand.
+- If integral time is set to **0**, stored demand is set to **0**. The loop then uses proportional demand only.
+
+Automatic fan stays on through the setpoint and a small swing past it. If the room goes a full **1.0 °F** past the active setpoint, Automatic fan stops and stored demand is cleared.
+
+## When stored demand is cleared
+
+Stored demand is cleared in these cases:
+
+- The unit is off.
+- The fan setting is not Automatic.
+- The active mode changes between heat and cool.
+- Automatic fan stops because the room is **1.0 °F** past the setpoint.
+
+While the fan is blocked for a time and the room still needs heating or cooling, stored demand holds. It does not keep growing during the block, and it is not cleared just because the fan stopped for that block.
 
 ## Valve while Automatic fan is running
 
@@ -61,8 +81,6 @@ The outer loop does not override safety.
 - An unuseful coil, the heating comfort floor, and fan tach fault **E0** still stop the fan.
 - If the unit is off, or the fan setting is not Automatic, the outer loop clears its demand.
 
-While the fan is blocked and the room still needs heating or cooling, stored demand holds. It does not keep growing during the block.
-
 ## How this differs from fixed fan speeds
 
 Ultra-low, Low, Medium, High, and Custom do not run the outer loop. Each of those settings has one target speed while the fan is allowed to run. The defaults are **500**, **1000**, **1300**, and **1600 rpm**. Custom uses the speed in holding **28407**.
@@ -75,8 +93,12 @@ The inner loop still runs for a fixed speed. It drives the fan to the fixed targ
 
 ## Settings and live readings
 
-The outer-loop settings are holdings **28401** through **28406**, plus optional gain reference **28415**. They are saved, so they stay after a power cycle. The defaults are **Kp 10 percent per °F**, **Ti 5 seconds**, **Td 0**, and a **10 second** update interval.
+The outer-loop settings are holdings **28401** through **28406**, plus optional gain reference **28415**. They are saved, so they stay after a power cycle. The defaults are **Kp 20 percent per °F**, **Ti 900 seconds**, **Td 0**, and a **10 second** update interval.
 
-Watch **46814** for the outer-loop demand, **46907** for the temperature error, and **46815** for the target speed.
+A saved climate image from the previous firmware is accepted. If that image still has the old defaults, **Kp 10** and **Ti 5**, this firmware loads the new defaults instead. Any other saved pair keeps **Kp** and multiplies **Ti** by **10**, up to **65535**. A saved **Ti** of **0** stays **0**. Every other saved climate value is kept. An image already saved by this firmware is not converted again.
+
+If this unit is later returned to older firmware, that older firmware rejects the new saved climate image and loads its own climate defaults.
+
+Watch **46814** for the outer-loop demand, **46907** for the temperature error, **46909** for stored demand, and **46815** for the target speed.
 
 The tuning notes for both fan loops are in the [user manual](user-manual.md#5-tuning-the-two-fan-loops).

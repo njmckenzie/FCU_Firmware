@@ -17,8 +17,8 @@ static void expect_eq(const char *name, unsigned int got, unsigned int want)
 
 static void defaults(climate_saved_t *v)
 {
-    v->kp_x100 = 1000u;
-    v->ti_s = 5u;
+    v->kp_x100 = 2000u;
+    v->ti_s = 900u;
     v->td_s = 0u;
     v->pid_interval_s = 10u;
     v->close_delay_s = 300u;
@@ -190,6 +190,121 @@ int main(void)
     if ((unsigned int)CLIMATE_EE_ADDR + CLIMATE_LEN > 256u) {
         printf("FAIL blob runs past the 256-byte EEPROM\n");
         g_fail = 1;
+    }
+
+    /* Version 1 old defaults migrate to the new defaults. Other fields stay. */
+    defaults(&want);
+    want.kp_x100 = 1000u;
+    want.ti_s = 5u;
+    want.close_delay_s = 90u;
+    want.gain_ref_f = 6u;
+    climate_blob_pack(blob, &want);
+    blob[1] = CLIMATE_VER_V1;
+    {
+        unsigned int sum = 0u;
+        for (i = 0u; i < 30u; i++) {
+            sum = (unsigned int)(sum + blob[i]);
+        }
+        blob[30] = (unsigned char)(sum & 0xFFu);
+        blob[31] = (unsigned char)(sum >> 8);
+    }
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL version 1 defaults unpack\n");
+        g_fail = 1;
+    } else {
+        expect_eq("v1 defaults kp", ram.kp_x100, 2000u);
+        expect_eq("v1 defaults ti", ram.ti_s, 900u);
+        expect_eq("v1 defaults delay kept", ram.close_delay_s, 90u);
+        expect_eq("v1 defaults gain kept", ram.gain_ref_f, 6u);
+    }
+
+    /* Any other version 1 pair keeps Kp and multiplies Ti by 10. */
+    defaults(&want);
+    want.kp_x100 = 1500u;
+    want.ti_s = 20u;
+    want.td_s = 2u;
+    want.pid_interval_s = 12u;
+    climate_blob_pack(blob, &want);
+    blob[1] = CLIMATE_VER_V1;
+    {
+        unsigned int sum = 0u;
+        for (i = 0u; i < 30u; i++) {
+            sum = (unsigned int)(sum + blob[i]);
+        }
+        blob[30] = (unsigned char)(sum & 0xFFu);
+        blob[31] = (unsigned char)(sum >> 8);
+    }
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL version 1 custom unpack\n");
+        g_fail = 1;
+    } else {
+        expect_eq("v1 custom kp", ram.kp_x100, 1500u);
+        expect_eq("v1 custom ti", ram.ti_s, 200u);
+        expect_eq("v1 custom td", ram.td_s, 2u);
+        expect_eq("v1 custom interval", ram.pid_interval_s, 12u);
+    }
+
+    /* Version 1 Ti 0 stays 0. */
+    defaults(&want);
+    want.kp_x100 = 1000u;
+    want.ti_s = 0u;
+    climate_blob_pack(blob, &want);
+    blob[1] = CLIMATE_VER_V1;
+    {
+        unsigned int sum = 0u;
+        for (i = 0u; i < 30u; i++) {
+            sum = (unsigned int)(sum + blob[i]);
+        }
+        blob[30] = (unsigned char)(sum & 0xFFu);
+        blob[31] = (unsigned char)(sum >> 8);
+    }
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL version 1 ti 0 unpack\n");
+        g_fail = 1;
+    } else {
+        expect_eq("v1 ti0 kp kept", ram.kp_x100, 1000u);
+        expect_eq("v1 ti0 stays 0", ram.ti_s, 0u);
+    }
+
+    /* Version 1 Ti multiply is capped at 65535. */
+    defaults(&want);
+    want.kp_x100 = 1500u;
+    want.ti_s = 7000u;
+    climate_blob_pack(blob, &want);
+    blob[1] = CLIMATE_VER_V1;
+    {
+        unsigned int sum = 0u;
+        for (i = 0u; i < 30u; i++) {
+            sum = (unsigned int)(sum + blob[i]);
+        }
+        blob[30] = (unsigned char)(sum & 0xFFu);
+        blob[31] = (unsigned char)(sum >> 8);
+    }
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL version 1 ti cap unpack\n");
+        g_fail = 1;
+    } else {
+        expect_eq("v1 ti cap kp", ram.kp_x100, 1500u);
+        expect_eq("v1 ti capped", ram.ti_s, 65535u);
+    }
+
+    /* Version 2 loads as saved and is not converted again. */
+    defaults(&want);
+    want.kp_x100 = 1000u;
+    want.ti_s = 5u;
+    climate_blob_pack(blob, &want);
+    expect_eq("pack writes version 2", blob[1], CLIMATE_VER);
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL version 2 unpack\n");
+        g_fail = 1;
+    } else {
+        expect_eq("v2 kp not migrated", ram.kp_x100, 1000u);
+        expect_eq("v2 ti not migrated", ram.ti_s, 5u);
     }
 
     if (g_fail != 0) {
