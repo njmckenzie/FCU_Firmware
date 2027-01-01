@@ -7,6 +7,7 @@ Updated Dec 19, 2026 — spare image **FW482**. The inner fan loop averages tach
 Updated Dec 30, 2026 — spare image **FW483**. While **28328 = 1** and the DHT22 is healthy, a missing room thermistor does not raise **P4**. If the DHT22 fails, control still falls back to a good thermistor. If both room readings are bad, or **28328 = 0** and the thermistor is missing, **P4** still closes the valve and stops the fan.
 Updated Dec 31, 2026 — spare image **FW484**. While the room is at or past the active Cool or Heat setpoint, stored Automatic-fan demand winds down over time. The fan still stops at the setpoint.
 Updated Dec 31, 2026 — spare image **FW485**. Holdings **28408** and **28409** save to EEPROM. A write stays after a power cycle. The defaults stay 5 and 3 tenths of a degree. Fan start and stop still use those two values the same way.
+Updated Dec 31, 2026 — spare image **FW486**. Holdings **28401–28404**, **28410–28419**, and **28508** save to EEPROM. A write stays after a power cycle. The defaults stay the same. After a restart, **28411** and **28412** come back as 300 seconds when they were never changed. Control still uses those holdings the same way.
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -286,7 +287,7 @@ Four tools, each for a different stage:
 
 | Address | Content | Units |
 | --- | --- | --- |
-| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 485, which means 4.85. |
+| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 486, which means 4.86. |
 | 46902 | Time since start | minutes (wraps at 65535) |
 | 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |
