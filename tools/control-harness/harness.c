@@ -1087,7 +1087,7 @@ static void test_auto_faults_still_stop(void)
     in.mode = CTRL_MODE_HEAT;
     in.fan = CTRL_FAN_AUTO;
     in.heat_sp_f = 72u;
-    in.room_tf = 720;
+    in.room_tf = 700; /* short of the setpoint so Automatic fan starts */
     in.coil_tf = 1000;
     tick_n(&st, &in, 20u);
     expect_eq_c("auto hold pre-fault fan", st.fan_run, 1u);
@@ -1285,7 +1285,9 @@ static void test_store_step_counts(void)
     tick_n(&st, &in, 10u);
     expect_eq_l("minus 0.9 F subtracts 2000", st.pid_integ_tenth, 8000L);
 
-    /* -1.0 °F is the Automatic fan stop. The store is cleared there. */
+    /* -0.9 °F stays inside the immediate stop, but the satisfied stop
+       still needs 2 minutes of zero demand. This 10 s check does not wait. */
+    /* -1.0 °F is the immediate Automatic fan stop. The store is cleared there. */
     st.pid_integ_tenth = 10000L;
     in.room_tf = 730;
     tick_n(&st, &in, 10u);
@@ -1314,8 +1316,9 @@ static void test_store_kp_change_and_limits(void)
     long held;
 
     heat_auto_ready(&in, &st);
-    in.room_tf = 720;
     tick_n(&st, &in, 20u);
+    in.room_tf = 720;
+    tick_n(&st, &in, 10u);
     st.pid_integ_tenth = 40000L;
     in.kp_x100 = 1000u;
     tick_n(&st, &in, 10u);
@@ -1408,8 +1411,9 @@ static void test_store_original_rules(void)
                 (st.pid_integ_tenth > 20000L) ? 1u : 0u, 1u);
 
     heat_auto_ready(&in, &st);
-    in.room_tf = 720;
     tick_n(&st, &in, 20u);
+    in.room_tf = 720;
+    tick_n(&st, &in, 10u);
     st.pid_integ_tenth = 20000L;
     tick_n(&st, &in, 10u);
     expect_eq_l("zero error holds store", st.pid_integ_tenth, 20000L);
@@ -1472,6 +1476,249 @@ static void test_store_original_rules(void)
     expect_eq_l("later step uses new kp", st.pid_integ_tenth, 1111L);
 }
 
+/* Automatic satisfied stop: close threshold plus 2 minutes of zero
+   demand, immediate stop at 1.0 °F past, and restart on the open
+   threshold. Cool mirrors heat. */
+static void auto_sat_run_until_zero(ctrl_state_t *st, ctrl_in_t *in)
+{
+    unsigned int n;
+
+    for (n = 0u; n < 400u; n++) {
+        tick_n(st, in, 1u);
+        if (st->fan_run != 0u && st->pid_out_pct == 0u) {
+            break;
+        }
+    }
+}
+
+static void test_auto_satisfied_mode(const char *tag, unsigned char mode)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    unsigned int n;
+    unsigned int stops;
+    char name[72];
+    int past_tf;
+    int at_sp;
+    int restart_tf;
+    int not_yet_tf;
+    int flicker_a;
+    int flicker_b;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = mode;
+    in.fan = CTRL_FAN_AUTO;
+    in.pid_interval_s = 10u;
+    in.ti_s = 900u;
+    in.kp_x100 = 2000u;
+    if (mode == CTRL_MODE_HEAT) {
+        in.heat_sp_f = 68u;
+        in.room_tf = 660;
+        in.coil_tf = 1000;
+        at_sp = 680;
+        past_tf = 683;
+        restart_tf = 675;
+        not_yet_tf = 676;
+        flicker_a = 689;
+        flicker_b = 690;
+    } else {
+        in.cool_sp_f = 68u;
+        in.room_tf = 700;
+        in.coil_tf = 450;
+        at_sp = 680;
+        past_tf = 677;
+        restart_tf = 685;
+        not_yet_tf = 684;
+        flicker_a = 671;
+        flicker_b = 670;
+    }
+
+    tick_n(&st, &in, 30u);
+    snprintf(name, sizeof(name), "%s sat start fan", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+
+    /* 0.3 °F past, then wait until total demand is 0. */
+    in.room_tf = past_tf;
+    auto_sat_run_until_zero(&st, &in);
+    snprintf(name, sizeof(name), "%s demand reached 0", tag);
+    expect_eq_u(name, st.pid_out_pct, 0u);
+    snprintf(name, sizeof(name), "%s still on before 2 min", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+
+    tick_n(&st, &in, 119u);
+    snprintf(name, sizeof(name), "%s on at 119 s", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    tick_n(&st, &in, 1u);
+    snprintf(name, sizeof(name), "%s stop at 120 s", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+    snprintf(name, sizeof(name), "%s stop rpm 0", tag);
+    expect_eq_u(name, st.fan_target_rpm, 0u);
+    snprintf(name, sizeof(name), "%s stop store 0", tag);
+    expect_eq_l(name, st.pid_integ_tenth, 0L);
+
+    /* Not yet at the open threshold: stay off. */
+    in.room_tf = not_yet_tf;
+    tick_n(&st, &in, 20u);
+    snprintf(name, sizeof(name), "%s no restart before open", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+
+    in.room_tf = restart_tf;
+    tick_n(&st, &in, 2u);
+    snprintf(name, sizeof(name), "%s restart at open", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    snprintf(name, sizeof(name), "%s restart min rpm", tag);
+    expect_eq_u(name, st.fan_target_rpm, in.fan_min_rpm);
+
+    /* Nonzero demand resets the 2-minute timer. */
+    in.room_tf = (mode == CTRL_MODE_HEAT) ? 660 : 700;
+    tick_n(&st, &in, 40u);
+    in.room_tf = past_tf;
+    auto_sat_run_until_zero(&st, &in);
+    tick_n(&st, &in, 60u);
+    snprintf(name, sizeof(name), "%s mid timer still on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    in.room_tf = (mode == CTRL_MODE_HEAT) ? 670 : 690; /* short again */
+    tick_n(&st, &in, 20u);
+    snprintf(name, sizeof(name), "%s demand reset fan on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    snprintf(name, sizeof(name), "%s demand became nonzero", tag);
+    expect_eq_u(name, (st.pid_out_pct > 0u) ? 1u : 0u, 1u);
+    in.room_tf = past_tf;
+    auto_sat_run_until_zero(&st, &in);
+    tick_n(&st, &in, 119u);
+    snprintf(name, sizeof(name), "%s after reset still on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    tick_n(&st, &in, 1u);
+    snprintf(name, sizeof(name), "%s after reset stops at 120", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+
+    /* Flicker across the 1.0 °F edge: one stop, no restart. */
+    ctrl_init(&st);
+    in.room_tf = (mode == CTRL_MODE_HEAT) ? 660 : 700;
+    tick_n(&st, &in, 30u);
+    stops = 0u;
+    for (n = 0u; n < 8u; n++) {
+        in.room_tf = flicker_a;
+        tick_n(&st, &in, 5u);
+        if (st.fan_run == 0u) {
+            stops++;
+        }
+        in.room_tf = flicker_b;
+        tick_n(&st, &in, 5u);
+        if (st.fan_run == 0u) {
+            stops++;
+        }
+    }
+    snprintf(name, sizeof(name), "%s flicker stopped", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+    snprintf(name, sizeof(name), "%s flicker no restart", tag);
+    expect_eq_u(name, (stops > 0u) ? 1u : 0u, 1u);
+    in.room_tf = flicker_a;
+    tick_n(&st, &in, 30u);
+    snprintf(name, sizeof(name), "%s flicker stays off", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+
+    /* Immediate 1.0 °F stop, even if the 2-minute timer has not finished. */
+    ctrl_init(&st);
+    in.room_tf = (mode == CTRL_MODE_HEAT) ? 660 : 700;
+    tick_n(&st, &in, 30u);
+    in.room_tf = flicker_b;
+    tick_n(&st, &in, 1u);
+    snprintf(name, sizeof(name), "%s immediate 1.0 stop", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+
+    /* Power-up short of setpoint runs. Power-up at or past starts satisfied. */
+    ctrl_init(&st);
+    in.room_tf = (mode == CTRL_MODE_HEAT) ? 670 : 690;
+    tick_n(&st, &in, 2u);
+    snprintf(name, sizeof(name), "%s power-up short runs", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    ctrl_init(&st);
+    in.room_tf = at_sp;
+    tick_n(&st, &in, 2u);
+    snprintf(name, sizeof(name), "%s power-up at SP satisfied", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+
+    /* Leaving Automatic and coming back resets the state. */
+    ctrl_init(&st);
+    in.room_tf = (mode == CTRL_MODE_HEAT) ? 660 : 700;
+    tick_n(&st, &in, 20u);
+    in.room_tf = flicker_b;
+    tick_n(&st, &in, 2u);
+    snprintf(name, sizeof(name), "%s stopped before re-enter", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+    in.fan = CTRL_FAN_LOW;
+    in.room_tf = (mode == CTRL_MODE_HEAT) ? 670 : 690;
+    tick_n(&st, &in, 2u);
+    in.fan = CTRL_FAN_AUTO;
+    tick_n(&st, &in, 2u);
+    snprintf(name, sizeof(name), "%s re-enter Automatic runs", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+
+    (void)at_sp;
+}
+
+static void test_auto_satisfied_stop(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    test_auto_satisfied_mode("heat", CTRL_MODE_HEAT);
+    test_auto_satisfied_mode("cool", CTRL_MODE_COOL);
+
+    /* Heat to cool resets: a cool room that is short starts running. */
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    in.cool_sp_f = 72u;
+    in.room_tf = 690;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 5u);
+    expect_eq_c("heat satisfied before mode change", st.fan_run, 0u);
+    in.mode = CTRL_MODE_COOL;
+    in.room_tf = 740;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("heat to cool short runs", st.fan_run, 1u);
+
+    /* Safety still wins over a satisfied restart wait. */
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    in.room_tf = 660;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("safety setup fan on", st.fan_run, 1u);
+    in.fault_room = 1u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("safety fault fan off", st.fan_run, 0u);
+    expect_eq_c("safety fault valve closed", st.valve_on, 0u);
+    in.fault_room = 0u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("safety clear short runs", st.fan_run, 1u);
+
+    /* Comfort floor still stops heat fan. */
+    in.comfort_floor_f = 90u;
+    in.coil_tf = 800;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("comfort floor fan off", st.fan_run, 0u);
+    expect_eq_c("comfort floor why", st.fan_why, CTRL_FW_OFF_COMFORT);
+}
+
 static void run_unit_tests(void)
 {
     printf("Unit tests...\n");
@@ -1506,6 +1753,7 @@ static void run_unit_tests(void)
     test_store_kp_change_and_limits();
     test_store_clear_and_hold();
     test_store_original_rules();
+    test_auto_satisfied_stop();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");
     } else {

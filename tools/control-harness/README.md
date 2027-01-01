@@ -21,7 +21,7 @@ Unit tests (fast):
   room thermistor is missing; DHT22 fault falls back to a good thermistor;
   both bad, or thermistor source with a missing thermistor, still raise P4
 - Fixed Cool/Heat speeds stop when the setpoint is achieved (no Cool valve-closed→min)
-- Automatic fan stays on near the setpoint, slows as the room approaches, and settles at the speed that holds 72 °F. Inside 0.5 °F, stored demand keeps adjusting while the room is still away from the setpoint
+- Automatic fan stays on near the setpoint, slows as the room approaches, and settles at the speed that holds the setpoint. Inside 0.5 °F, stored demand keeps adjusting while the room is still away from the setpoint. The satisfied stop waits for the close threshold and 2 minutes of zero demand, stops at once at 1.0 °F past the setpoint, and restarts only on the open threshold
 - Override vs freeze; fan-only; why-codes
 - **DHT22 decode** (checksum, sign-magnitude temp, bits→bytes)
 - **Dew point** (~1 °F of Magnus reference)

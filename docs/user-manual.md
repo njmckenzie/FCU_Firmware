@@ -2,7 +2,7 @@
 
 This guide is for installers, building operators, and Home Assistant integrators.
 
-The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **488**. On a live unit, read register **46901** to see which version is actually running.
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **489**. On a live unit, read register **46901** to see which version is actually running.
 
 This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#12-further-reading).
 
@@ -126,10 +126,10 @@ That effective mode is what the valve and fan logic then follow. You can read it
 Once Automatic mode has an effective Cool or Heat action, the rest of climate control is the same as if you had selected Cool or Heat on the panel:
 
 - The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), with minimum on/off times (**28411** / **28412**). With a **fixed** fan speed, the valve closes on the close threshold (holding **28409**). With **Automatic fan**, the valve stays open while the steady fan speed is above zero, including at the setpoint and a little past it. After Automatic fan has stopped, the close threshold and the close delay (holding **28410**) can close the valve.
-- The **fan** follows the Fan-button setting (fixed speed or Automatic fan). In Cool / Heat / Automatic (while effectively cooling or heating), a **fixed** speed still stops when the room has achieved the active setpoint. **Automatic fan** stays on and settles at a steady speed that holds the room near that setpoint. The room may swing a little around the setpoint.
+- The **fan** follows the Fan-button setting (fixed speed or Automatic fan). In Cool / Heat / Automatic (while effectively cooling or heating), a **fixed** speed still stops when the room has achieved the active setpoint. **Automatic fan** settles toward a steady speed near that setpoint, then stops when the room is satisfied. See [Automatic fan](#4-how-fan-speed-is-selected-in-automatic-fan).
 - Freeze protection, coil usefulness, and sensor faults still win over climate demand.
 
-So Automatic mode is a Cool/Heat selector, not a separate control algorithm. Between the Cool and Heat setpoints the valve is usually closed. A fixed fan speed stays off there. Automatic fan also stays off once the room is a full degree past the active setpoint, which is the usual case in that middle band.
+So Automatic mode is a Cool/Heat selector, not a separate control algorithm. Between the Cool and Heat setpoints the valve is usually closed. A fixed fan speed stays off there. Automatic fan also stays off after its satisfied stop, which is the usual case in that middle band.
 
 ### Panel cues while Automatic is selected
 
@@ -153,9 +153,10 @@ In practice, these things follow:
 - A larger temperature error (room farther from the active setpoint) raises fan speed.
 - As the room approaches the setpoint, fan speed falls instead of staying high. That slower approach helps keep the room from overshooting.
 - A start begins at the minimum speed. The fan then climbs only as the loop asks for more air.
-- Near the setpoint, Automatic fan stays on. It settles at the speed that holds the setpoint. The room may swing a little above and below that setpoint.
+- Near the setpoint, Automatic fan can stay on and settle at the speed that holds the setpoint. The room may swing a little around that setpoint.
 - While the room is still away from the setpoint, stored demand grows from the error. At the setpoint, stored demand holds. If the room goes past the setpoint, stored demand falls.
-- If the room goes a full degree past the setpoint, Automatic fan stops and stored demand is cleared. Faults, freeze protection, and an unuseful coil still stop the fan sooner.
+- Automatic fan stops when the room is past the setpoint by the close threshold, holding **28409**, default **0.3 °F**, and total demand has stayed at **0** for **2 minutes**. It also stops at once if the room goes a full **1.0 °F** past the setpoint. While it is stopped this way, the target speed and stored demand stay at **0**.
+- After that stop, Automatic fan starts again only when the room is short of the setpoint by the open threshold, holding **28408**, default **0.5 °F**. The restart begins at the minimum speed. Faults, freeze protection, the comfort floor, and an unuseful coil still stop the fan sooner.
 
 Heating and cooling use opposite error signs, so the same loop works in both directions.
 
@@ -171,7 +172,7 @@ That room-temperature loop is the **outer loop**. It only chooses the target spe
 | Automatic | The fan speed moves continuously between the minimum and the maximum, following the PI loop. |
 | Custom (Modbus **28303 = 7**) | The fan runs at the speed in holding **28407** while climate demand allows it. |
 
-Fixed speeds still stop when the room has achieved the active setpoint. Automatic fan uses the holding behavior described above.
+Fixed speeds still stop when the room has achieved the active setpoint. Automatic fan uses the satisfied stop described above.
 
 ### When the fan stops (climate setpoint gate)
 
@@ -182,7 +183,7 @@ When the room has achieved the active setpoint (the close side of the same open/
 - Fixed Low / Medium / High / Ultra-low
 - Custom rpm
 
-Automatic fan does not take that close-side stop. It stays on through the setpoint and a small swing past it, and it holds a steady speed. If the room goes a full degree past the active setpoint, Automatic fan may then stop.
+Automatic fan uses the satisfied stop described above. It does not stop on the close threshold alone. The close threshold starts the 2-minute wait only after total demand has fallen to **0**. A full degree past the setpoint still stops it at once.
 
 There is no Cool path that keeps a fixed fan at minimum after the valve closes just because the room is satisfied.
 
@@ -242,7 +243,7 @@ These settings are changed from Modbus. They are saved, so they stay after a pow
 
 Watch **46814** for the outer-loop demand, **46907** for the temperature error, and **46815** for the target speed.
 
-If Automatic fan stays high after the room is close to the setpoint, the integral time may be too short, or Kp may be too large. If the room takes a long time to settle and the fan stays timid, Kp may be too small, or the integral time may be too long. As the room approaches, the fan should slow. If the room goes past the setpoint, stored demand should fall. At the setpoint, the fan should stay on at the speed that holds that setpoint.
+If Automatic fan stays high after the room is close to the setpoint, the integral time may be too short, or Kp may be too large. If the room takes a long time to settle and the fan stays timid, Kp may be too small, or the integral time may be too long. As the room approaches, the fan should slow. If the room goes past the setpoint, stored demand should fall. At the setpoint, the fan should stay on at the speed that holds that setpoint. After the room stays past the close threshold and demand has been **0** for **2 minutes**, the fan should stop.
 
 A unit updated from the previous firmware keeps its other saved climate settings. If that unit still had the old defaults, Kp 10 and Ti 5 seconds, this firmware loads the new defaults. Any other saved Kp is kept, and the saved Ti is multiplied by 10. If the unit is later returned to older firmware, that older firmware rejects the new saved climate image and loads its own climate defaults.
 
@@ -429,7 +430,7 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46811 | Humidity | The value is in tenths of a percent relative humidity. 552 means 55.2 percent. |
 | 46812 | DHT22 temperature | This is always the external sensor. It reads 32767 when the reading is not valid. |
 | 46813 | DHT22 fault | 1 means the sensor is unhealthy and dehumidify is locked out. |
-| 46901 | Firmware version | The current spare image returns 488. |
+| 46901 | Firmware version | The current spare image returns 489. |
 
 ### Other input registers (not listed above)
 
@@ -566,7 +567,7 @@ Read this when the fan is running, stopped, or stuck at an unexpected speed. The
 | 5 | Fan tach fault **E0** is latched. The live **46921** read reports **5** even if control had another provisional reason. |
 | 6 | The fan is running at a fixed Fan-button speed (Low / Medium / High / Ultra-low) or at the custom rpm setting (**28407**). |
 | 7 | Automatic fan is running under the PI speed loop: error from setpoint maps into a target rpm between min and max. |
-| 8 | Climate Cool / Heat setpoint gate for a fixed speed: the room has achieved the active setpoint (close side of the same band the valve uses), so fan target is **0**. Automatic fan does not use this stop while it is holding near the setpoint. Automatic fan can still show this code after the room has gone a full degree past the setpoint. |
+| 8 | Climate Cool / Heat setpoint stop: the fan target is **0**. A fixed speed shows this after the room has achieved the active setpoint. Automatic fan shows this after the satisfied stop, including the 2-minute zero-demand stop and the immediate **1.0 °F** stop. |
 | 9 | Minimum-run hold: after the fan starts, it stays at least at minimum for the min-run timer (**28419**) before it is allowed to stop for a non-safety reason. |
 | 10 | Automatic fan PI is hunting or saturated (the loop is fighting limits / integral hold). Useful when speed looks stuck high or is oscillating. |
 | 11 | Dehumidify dew-point gate: the coil is not cold enough relative to room dew point (**28418** margin). The fan stays off so a wet coil does not put moisture back into the room. |
@@ -650,7 +651,7 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 ### Safe behavior (replacement firmware)
 
-These rules apply on the current spare image (version 488) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
+These rules apply on the current spare image (version 489) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
@@ -763,7 +764,7 @@ Confirm **RST**, **GND**, and **SWIM** are on the pins labeled for this chip, th
 
 1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
 2. Restore any DHT22 wiring only after programming is finished.
-3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **488**.
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **489**.
 4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
 5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
 

@@ -6,8 +6,8 @@
  * Build step 6–7: climate valve open/close, min on/off, freeze guard,
  * sensor-fault safe, coil-usefulness, simple PI fan, dehumidify + dew gate.
  * Optional gain scheduling (28415): scale Kp by ref ΔT / (coil − room).
- * Automatic fan holds a steady speed near the active setpoint.
- * Fixed speeds still stop on the close side of the setpoint band.
+ * Automatic fan stops when the room is satisfied, and fixed speeds
+ * still stop on the close side of the setpoint band.
  */
 
 #ifndef FCU_CONTROL_H
@@ -70,7 +70,7 @@ extern "C" {
 #define CTRL_FW_OFF_E0         5u  /* tach fault — firmware may OR this */
 #define CTRL_FW_RUN_FIXED      6u  /* fixed Fan button / custom rpm */
 #define CTRL_FW_RUN_PI         7u  /* auto PI */
-#define CTRL_FW_OFF_SP         8u  /* cool/heat: fixed speed, no SP demand */
+#define CTRL_FW_OFF_SP         8u  /* cool/heat: setpoint stop, fan target 0 */
 #define CTRL_FW_RUN_COOL_MIN   8u  /* deprecated alias — same as CTRL_FW_OFF_SP */
 #define CTRL_FW_RUN_MIN_HOLD   9u  /* min-run hold */
 #define CTRL_FW_RUN_HUNT      10u  /* auto PI, hunting / saturated */
@@ -172,7 +172,11 @@ typedef struct {
     unsigned char err_flip_count;
     unsigned char dew_ok;           /* 1 = coil cold enough vs dew (hysteresis) */
     unsigned char fan_sp_want;      /* cool/heat: fixed speeds use SP hyst;
-                                       Auto stays wanted through a 1.0 °F hold */
+                                       Auto uses the satisfied state */
+    unsigned char auto_sat;         /* 1 = Automatic fan satisfied, stay off */
+    unsigned char auto_armed;       /* 1 = Automatic heat/cool state is armed */
+    unsigned char auto_emode;       /* heat/cool mode used by the satisfied state */
+    unsigned int  auto_zero_s;      /* seconds total demand has stayed 0 */
 } ctrl_state_t;
 
 /* Fill ctrl_in_t with production starting points from the spec. */
