@@ -4,6 +4,7 @@ Nov 23, 2026 · @Nate
 Updated Dec 1, 2026 — align control / IR / Modbus / faults with spare image through **FW469** (see `firmware/spare-control-logic`).  
 Updated Dec 17, 2026 — spare image **FW479**. Each digit and the lamp group stay on for about 1 ms, and one scan takes about 4 ms. A settings save keeps that scan running (since FW478). Fan-only mode lights the Cool and Heat lamps at about one quarter brightness, and ultra-low fan speed lights all three speed lamps at about one quarter brightness (since FW477).
 Updated Dec 19, 2026 — spare image **FW482**. The inner fan loop averages tach periods, and holdings **28421–28432** tune that loop and its duty seeds. Those values save to EEPROM.
+Updated Dec 30, 2026 — spare image **FW483**. While **28328 = 1** and the DHT22 is healthy, a missing room thermistor does not raise **P4**. If the DHT22 fails, control still falls back to a good thermistor. If both room readings are bad, or **28328 = 0** and the thermistor is missing, **P4** still closes the valve and stops the fan.
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -118,7 +119,7 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 - **Control logic:** PID-style continuous fan with an on/off valve (Option C), as implemented in `firmware/control`.
 - **Freeze protection (decided):** in cooling and dehumidify, close the valve if the coil drops below 36 °F and reopen it above about 41 °F.
 - **External temperature and humidity sensor:** DHT22 (AM2302) on CN6. Data on CN6 pin 2 (through a 2.4k series resistor to STM8 pin 21, PB0; a 10k pull-up to +5 V sits on the connector side, via the IC3 pin 1 node; no filter capacitor), ground on CN6 pin 1, +5 V from the PROG1 header. Readings: humidity and temperature in tenths, at most one reading every 2 s. The firmware times the sensor's pulses with a port-B pin-change interrupt and a free-running timer, so Modbus traffic isn't disturbed.
-- **Room temperature source (new parameter 21):** 0 = built-in room thermistor, 1 = external DHT22. If the DHT22 is selected but stops giving valid readings, control falls back to the thermistor and flags a sensor fault.
+- **Room temperature source (new parameter 21):** 0 = built-in room thermistor, 1 = external DHT22. If the DHT22 is selected but stops giving valid readings, control falls back to the thermistor and flags the DHT22 fault. While the DHT22 is selected and healthy, a missing room thermistor does not raise **P4**. The room thermistor may be absent only while the DHT22 is healthy. If both room readings fail, raise **P4**, close the valve, and stop the fan.
 - **Dehumidify lockout:** dehumidify is only available while the DHT22 is giving valid readings. Otherwise the M button skips it, the remote's request is ignored, and a Modbus write of mode 2 returns exception 03. If the sensor drops out during dehumidify, the unit switches to cooling and flags the fault.
 
 **Still to decide:**
@@ -242,7 +243,7 @@ One program on the STM8S105S6 (32 KB flash, 2 KB RAM), written in C and built wi
 | Settings | PB6 SDA (15), PB5 SCL (16) | EEPROM at address 0x50 over bit-banged I2C. All settings in one block with a version number and checksum; written only when something changed; factory defaults if the checksum fails |
 | IR remote | PE0 (36) | Gree-like state decode (FW467+): absolute °F from **b4** (`(b4 & 0x3F) + 60`, bit7 set), sticky panel units from **b4 bit6** (1 = °C), reject unless **b1** °C nibble matches `trunc((°F−32)×5/9)`. NEC learn map still available for Power/Mode/Fan/Up/Down |
 | Control | — | Modes, setpoints, PID, valve rule, coil-usefulness, climate SP gate, dehumidify, freeze guard, as in Control logic |
-| Fault display | — | **P4** room sensor, **P5** coil sensor (FW469 shows P5 on the digits), **E0** fan tach. Room fault closes valve and stops fan; coil fault closes valve in cool/dehum and stops fan |
+| Fault display | — | **P4** room sensor, **P5** coil sensor (FW469 shows P5 on the digits), **E0** fan tach. Room fault closes valve and stops fan; coil fault closes valve in cool/dehum and stops fan. From FW483, a healthy DHT22 used as the room source does not raise **P4** when the room thermistor is missing |
 
 ### Measurement resolution
 
@@ -283,7 +284,7 @@ Four tools, each for a different stage:
 
 | Address | Content | Units |
 | --- | --- | --- |
-| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 482, which means 4.82. |
+| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 483, which means 4.83. |
 | 46902 | Time since start | minutes (wraps at 65535) |
 | 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |
@@ -367,7 +368,7 @@ Source: Chiltrix "CXI-35005-310586 Modbus protocol", version 1.0. The new firmwa
 | 28319 | 12 | Display units | 0 °C, 1 °F | Keep. Changes the panel only; Modbus units are set by 28420 |
 | 28320 | 13 | Main controller | 0 / 1 | Drop: reads 1 (standalone) |
 | 28321 | 14 | Unit address | 1–99, default 15 | Keep. A new address takes effect after the reply is sent |
-| 28328 | 21 | Room temperature source | — (new) | New. 0 = thermistor, 1 = DHT22. Address follows the original pattern: register = 28307 + parameter number |
+| 28328 | 21 | Room temperature source | — (new) | New. 0 = thermistor, 1 = DHT22. Address follows the original pattern: register = 28307 + parameter number. From FW483, value 1 with a healthy DHT22 does not raise P4 when the room thermistor is missing. |
 
 ### Input registers (read 04)
 
@@ -396,7 +397,7 @@ Source: Chiltrix "CXI-35005-310586 Modbus protocol", version 1.0. The new firmwa
 - **EEPROM wear:** a value is saved only when it actually changes, so frequent writes from home automation don't wear out the EEPROM.
 - **Own echo:** the RS-485 receiver is always on, so the firmware ignores bytes it hears while it is transmitting.
 - **End of a message:** 3.5 characters of silence, about 4 ms at 9600 baud.
-- **Sensor faults:** room open/short → **P4**, **46809 = 1**, temps **32767**, valve closed, fan off. Coil open/short → **P5** on the digits (FW469), **46810 = 1**, valve closed in cooling, fan off.
+- **Sensor faults:** room open/short → **P4**, **46809 = 1**, temps **32767**, valve closed, fan off. From FW483, **P4** follows the selected room reading: a healthy DHT22 used as the room source ignores a missing room thermistor. If the DHT22 fails and the thermistor is also missing, **P4** still applies. Coil open/short → **P5** on the digits (FW469), **46810 = 1**, valve closed in cooling, fan off.
 
 ### Manual issues to check with a capture
 

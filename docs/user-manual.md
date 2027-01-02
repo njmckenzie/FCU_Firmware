@@ -2,7 +2,7 @@
 
 This guide is for installers, building operators, and Home Assistant integrators.
 
-The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **482**. On a live unit, read register **46901** to see which version is actually running.
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **483**. On a live unit, read register **46901** to see which version is actually running.
 
 This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#12-further-reading).
 
@@ -299,7 +299,7 @@ Bench checks (matrix B14–B16) confirmed:
 | 12 | Display units | Panel °C vs °F (**28319**) |
 | 14 | Address | Modbus slave address (**28321**), default **15** |
 | 15 | Keypad / IR lock | On this firmware, **28322** locks out the IR remote. Panel buttons still work |
-| 21 | Room temperature source | `0` = TEMP1 room thermistor, `1` = DHT22. If the DHT22 is disconnected or fails, the unit uses the internal room sensor for control. The setting itself stays at `1`. After the sensor is reconnected and healthy, room temperature returns to the DHT22. If the room stays on the internal sensor, set parameter **21** or Modbus **28328** back to `1`. Connecting the sensor does not change that setting. |
+| 21 | Room temperature source | `0` = TEMP1 room thermistor, `1` = DHT22. While this is `1` and the DHT22 is healthy, a missing or faulted room thermistor does not raise **P4**. The unit keeps running, and room temperature follows the DHT22. If the DHT22 is disconnected or fails, the unit uses the internal room sensor for control, and the setting itself stays at `1`. If that thermistor is also missing or faulted, the unit shows **P4**, closes the valve, and stops the fan. After the DHT22 is reconnected and healthy, room temperature returns to the DHT22. If the room stays on the internal sensor, set parameter **21** or Modbus **28328** back to `1`. Connecting the sensor does not change that setting. While this is `0`, a missing room thermistor still shows **P4**. |
 | 22 | Humidity target | Dehumidify RH target (%), also **28329** |
 
 Parameters **05** and **06** (separate Auto-mode targets) are unused. Automatic mode uses **03** / **04**. Writes to the matching Modbus mirrors are ignored.
@@ -344,7 +344,7 @@ Register numbers on the wire are the addresses in the tables below (not offset b
 | 28319 | Display units | 0 means Celsius on the panel. 1 means Fahrenheit on the panel. |
 | 28321 | Slave address | The address can be 1 through 99. The new address is used after this reply. |
 | 28322 | IR remote lockout | 0 allows infrared commands. 1 ignores them. The panel buttons still work. |
-| 28328 | Room temp source | 0 uses the room thermistor. 1 uses the DHT22. If the DHT22 is disconnected or fails, control falls back to the internal thermistor and this setting stays at 1. After the sensor is reconnected and healthy, room temperature returns to the DHT22. If it does not, write **28328 = 1**. Connecting the sensor does not select it. |
+| 28328 | Room temp source | 0 uses the room thermistor. 1 uses the DHT22. While this is 1 and the DHT22 is healthy, a missing or faulted room thermistor does not raise **P4**. Room temperature then follows the DHT22. If the DHT22 is disconnected or fails, control falls back to the internal thermistor and this setting stays at 1. If that thermistor is also missing or faulted, the unit shows **P4**, closes the valve, and stops the fan. After the DHT22 is reconnected and healthy, room temperature returns to the DHT22. If it does not, write **28328 = 1**. Connecting the sensor does not select it. While this is 0, a missing room thermistor still shows **P4**. |
 | 28329 | Humidity target | The target is a percent relative humidity. |
 | 28420 | Modbus temp units | 0 means tenths of a degree Celsius. 1 means tenths of a degree Fahrenheit. |
 
@@ -412,18 +412,18 @@ Freeze protection and sensor faults still win while bench override is on.
 
 | Addr | Content | Notes |
 | --- | --- | --- |
-| 46801 | Room temperature | The source is the one selected by **28328**. |
+| 46801 | Room temperature | The source is the one selected by **28328**. While **28328** is 1 and the DHT22 is healthy, this follows the DHT22 even if the room thermistor is missing. A room fault makes this read 32767. |
 | 46802 | Coil temperature | This is the coil thermistor on connector TEMP1, in the same units as the room temperature. |
 | 46803 | Current fan speed code | 0 when the unit is off. Otherwise the same codes as **28303**. |
 | 46804 | Fan rpm | This is the measured fan speed in revolutions per minute. |
 | 46805 | Valve relay | 0 means the valve is closed. 1 means it is open. |
 | 46808 | Fan feedback fault (E0) | 0 means no fault. 1 means the fan feedback fault is active. |
-| 46809 | Room sensor fault | 0 means no fault. 1 means the room sensor is faulted. |
+| 46809 | Room sensor fault | 0 means no fault. 1 means the room reading used for control has failed. While **28328** is 1 and the DHT22 is healthy, a missing room thermistor does not set this flag. |
 | 46810 | Coil sensor fault | 0 means no fault. 1 means the coil sensor is faulted. |
 | 46811 | Humidity | The value is in tenths of a percent relative humidity. 552 means 55.2 percent. |
 | 46812 | DHT22 temperature | This is always the external sensor. It reads 32767 when the reading is not valid. |
 | 46813 | DHT22 fault | 1 means the sensor is unhealthy and dehumidify is locked out. |
-| 46901 | Firmware version | The current spare image returns 482. |
+| 46901 | Firmware version | The current spare image returns 483. |
 
 ### Other input registers (not listed above)
 
@@ -627,7 +627,7 @@ Optional text console (bench clip, not required): write **28504 = 2**, clip USB�
 
 | Code | Meaning | Typical cause |
 | --- | --- | --- |
-| **P4** | The room sensor has failed. | The room thermistor on **TEMP1** pins 3 and 4 is open or shorted. |
+| **P4** | The room reading used for control has failed. | While parameter **21** / **28328** is 0, the room thermistor on **TEMP1** pins 3 and 4 is open or shorted. While that setting is 1 and the DHT22 is healthy, a missing room thermistor does not show **P4**. If the DHT22 has also failed and the thermistor is missing or faulted, **P4** appears. |
 | **P5** | The coil sensor has failed. | The coil thermistor on **TEMP1** pins 1 and 2 is open or shorted. |
 | **E0** | The fan feedback has failed. | The fan path has had no valid tach signal for about 3 seconds. The grille may be open, or the motor or tach wiring may be at fault. |
 
@@ -644,18 +644,18 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 ### Safe behavior (replacement firmware)
 
-These rules apply on the current spare image (version 479) and on images from version 469 onward.
+These rules apply on the current spare image (version 483) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
 - **E0:** the fan command is forced off. On current images, E0 can clear when tach returns without a reboot.
 - **Freeze guard (cooling / dehumidify):** close the valve if the coil drops below about **36 °F**; allow reopen above about **41 °F**.
-- **Room sensor fault (P4):** **46809 = 1**, temperature reads **32767**, valve closes, fan stops (no control without a room reading). Open or short behave the same.
-- **Coil sensor fault (P5, FW469 display):** **46810 = 1**, coil temperature reads **32767**, valve closes in cooling (no freeze protection without a coil reading), fan stops.
+- **Room sensor fault (P4):** **46809 = 1**, temperature reads **32767**, valve closes, fan stops (no control without a room reading). Open or short behave the same. While parameter **21** / **28328** is 1 and the DHT22 is healthy, a missing room thermistor does not produce **P4**. The room thermistor may be absent only while the DHT22 is healthy. If the DHT22 then fails and the thermistor is also missing or faulted, **P4** appears, the valve closes, and the fan stops. While **28328** is 0, a missing room thermistor still shows **P4**.
+- **Coil sensor fault (P5, FW469 display):** **46810 = 1**, coil temperature reads **32767**, valve closes in cooling (no freeze protection without a coil reading), fan stops. This coil fault path is unchanged.
 - **DHT22 fail during dehumidify:** mode switches to Cool and **46813** sets. Matrix row **B20** (room source = DHT22 with fallback) is still deferred / not Pass-marked. Treat DHT room-source behavior as present in code but not yet campaign-closed.
-- **DHT22 disconnected while it is the room source:** room control falls back to the internal thermistor. Parameter **21** / **28328** stays at 1. After the sensor is reconnected and **46813** is 0, room temperature should follow the DHT22 again. If the room stays on the internal sensor, write **28328 = 1**. Connecting the sensor does not change that setting.
+- **DHT22 disconnected while it is the room source:** room control falls back to the internal thermistor if that thermistor is good. Parameter **21** / **28328** stays at 1. After the sensor is reconnected and **46813** is 0, room temperature should follow the DHT22 again. If the room stays on the internal sensor, write **28328 = 1**. Connecting the sensor does not change that setting. If the room thermistor is also missing or faulted, the unit shows **P4** instead of falling back.
 
-**TEMP1 pin reminder:** pins **1–2** = coil (CT); pins **3–4** = room (AT). Removing the room sense line produces **P4**.
+**TEMP1 pin reminder:** pins **1–2** = coil (CT); pins **3–4** = room (AT). Removing the room sense line produces **P4** unless parameter **21** / **28328** is 1 and the DHT22 is healthy.
 
 ---
 
@@ -757,7 +757,7 @@ Confirm **RST**, **GND**, and **SWIM** are on the pins labeled for this chip, th
 
 1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
 2. Restore any DHT22 wiring only after programming is finished.
-3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **482**.
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **483**.
 4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
 5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
 
