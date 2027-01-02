@@ -31,6 +31,10 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 485: Holdings 28408 and 28409 save to EEPROM. A write stays
+   after a power cycle. Defaults stay 5 and 3 tenths of a degree.
+   Fan start and stop still use those two values the same way.
+
    FW 484: While the room is at or past the active Cool or Heat
    setpoint, stored Automatic-fan demand winds down over time. A
    later small dip starts from that reduced store. The fan still
@@ -299,10 +303,11 @@
 #include "display_map.h"
 #include "therm_table.h"
 #include "settings.h"
+#include "gap_blob.h"
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       484u   /* 4.84 — stored Auto demand winds down at the setpoint */
+#define FW_VERSION       485u   /* 4.85 — 28408/28409 save to EEPROM */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -642,6 +647,7 @@ static unsigned int  g_mux_last_ms;
 static unsigned char g_busy_mux;     /* 1 = fast settle + 1 ms slots */
 static unsigned char g_set_dirty;    /* defer EEPROM write past Modbus TX */
 static unsigned char g_fan_tune_dirty; /* defer 28421–28432 EEPROM save */
+static unsigned char g_gap_dirty;    /* defer 28408/28409 EEPROM save */
 
 /* Free-running ms from TIM4 UIF (not "6 ms per frame" guesses). */
 static volatile unsigned int g_ms;
@@ -654,6 +660,9 @@ static void fan_tune_defaults(void);
 static void fan_tune_load(void);
 static void fan_tune_save(void);
 static void fan_tune_mark_dirty(void);
+static void gap_load(void);
+static void gap_save(void);
+static void gap_mark_dirty(void);
 static void ir_seed_baseline_from_unit(void);
 static void refresh_patterns(void);
 static void mux_poll(void);
@@ -1904,6 +1913,60 @@ static void fan_tune_mark_dirty(void)
     g_fan_tune_dirty = 1u;
 }
 
+static void gap_load(void)
+{
+    unsigned char blob[GAP_LEN];
+    unsigned int open_tf;
+    unsigned int close_tf;
+
+    /* valve_init already copied the firmware defaults. A missing or
+       damaged blob leaves those defaults in place. */
+    if (ee_read(GAP_EE_ADDR, blob, GAP_LEN) != 0u
+        && gap_blob_unpack(blob, &open_tf, &close_tf) != 0u) {
+        g_open_thresh_tf = open_tf;
+        g_close_thresh_tf = close_tf;
+    }
+}
+
+static void gap_save(void)
+{
+    unsigned char blob[GAP_LEN];
+    unsigned char verify[GAP_LEN];
+    unsigned char i;
+    unsigned char ok;
+
+    gap_blob_pack(blob, g_open_thresh_tf, g_close_thresh_tf);
+    g_busy_mux = 1u;
+    g_ee_err = EE_ERR_NONE;
+    if (ee_write(GAP_EE_ADDR, blob, GAP_LEN) == 0u) {
+        g_busy_mux = 0u;
+        return;
+    }
+    if (ee_read(GAP_EE_ADDR, verify, GAP_LEN) == 0u) {
+        g_ee_err = EE_ERR_READ;
+        g_busy_mux = 0u;
+        return;
+    }
+    ok = 1u;
+    for (i = 0u; i < GAP_LEN; i++) {
+        if (verify[i] != blob[i]) {
+            ok = 0u;
+            break;
+        }
+    }
+    if (ok == 0u) {
+        g_ee_err = EE_ERR_VERIFY;
+    } else {
+        g_gap_dirty = 0u;
+    }
+    g_busy_mux = 0u;
+}
+
+static void gap_mark_dirty(void)
+{
+    g_gap_dirty = 1u;
+}
+
 static unsigned char menu_value_for_param(unsigned char p)
 {
     switch (p) {
@@ -2498,10 +2561,16 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         break;
     case 28408u:
-        g_open_thresh_tf = val;
+        if (g_open_thresh_tf != val) {
+            g_open_thresh_tf = val;
+            gap_mark_dirty();
+        }
         break;
     case 28409u:
-        g_close_thresh_tf = val;
+        if (g_close_thresh_tf != val) {
+            g_close_thresh_tf = val;
+            gap_mark_dirty();
+        }
         break;
     case 28410u:
         g_close_delay_s = val;
@@ -3223,6 +3292,9 @@ static void mb_service(void)
     }
     if (g_fan_tune_dirty != 0u) {
         fan_tune_save();
+    }
+    if (g_gap_dirty != 0u) {
+        gap_save();
     }
 }
 
@@ -6324,6 +6396,7 @@ void main(void)
     g_busy_mux = 0u;
     g_set_dirty = 0u;
     g_fan_tune_dirty = 0u;
+    g_gap_dirty = 0u;
     g_minutes = 0u;
     g_ms_accum = 0u;
     g_mb_ok = 0u;
@@ -6345,6 +6418,7 @@ void main(void)
     settings_load();
     fan_init();
     valve_init();
+    gap_load();
     /* Hold front-panel Power at power-up to keep SWIM for stm8flash/debug. */
     g_swd_skip = btn_power();
     g_dht_pin = DHT_PIN_PD1;
