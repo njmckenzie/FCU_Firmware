@@ -1,6 +1,6 @@
 # Outer fan loop
 
-This note describes the outer fan loop on spare image **FW489**. Register **46901** returns **489**.
+This note describes the outer fan loop on spare image **FW491**. Register **46901** returns **491**.
 
 The outer loop runs only when the fan setting is **Automatic**. It looks at the room temperature and chooses a demand. That demand becomes a target fan speed. A separate inner loop then drives the fan to that target.
 
@@ -83,7 +83,7 @@ With Automatic fan, the valve is requested open whenever the fan is not satisfie
 
 While Automatic fan is running and the target speed is above zero, the valve request stays open. That includes the setpoint and a little past it, in both Auto heat and Auto cool.
 
-After Automatic fan has stopped, the close threshold and the close delay can close the valve.
+Once Automatic fan is satisfied, the valve closes after the close delay. The room does not have to stay past the close threshold for that close.
 
 The valve minimum on and off times still apply. The defaults are **300 seconds** on and **300 seconds** off. If the valve has just closed, the minimum off time can keep the relay closed after Automatic fan has asked to restart. While that lock holds the valve closed, Automatic fan stays off. A fixed heat speed can still run with a closed valve if the coil is useful. Safety closings still win, as described below.
 
@@ -103,7 +103,7 @@ Ultra-low, Low, Medium, High, and Custom do not run the outer loop. Each of thos
 
 A fixed speed still stops when the room has achieved the active setpoint. That stop uses the close threshold, holding **28409**, default **0.3 °F** past the setpoint. The fan starts again when the room is past the open threshold, holding **28408**, default **0.5 °F**. A fixed speed does not wait for the 2-minute zero-demand timer.
 
-With a fixed speed, the valve closes on that same close threshold. Automatic fan keeps the valve open while its target speed is above zero. After the satisfied stop, the close threshold and the close delay can close the valve. The minimum on and off times still apply. Automatic fan waits for that open valve. A fixed speed does not.
+With a fixed speed, the valve closes on that same close threshold. Automatic fan keeps the valve open while its target speed is above zero. Once Automatic fan is satisfied, the valve closes after the close delay. The minimum on and off times still apply. Automatic fan waits for that open valve. A fixed speed does not.
 
 The inner loop still runs for a fixed speed. It drives the fan to the fixed target. It does not choose that target from the room error.
 

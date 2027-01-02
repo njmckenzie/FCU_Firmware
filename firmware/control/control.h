@@ -3,11 +3,13 @@
  * Compiles with SDCC (STM8) and gcc (PC harness). Integer / fixed-point only.
  * Temperatures are tenths of °F (724 = 72.4 °F).
  *
- * Build step 6–7: climate valve open/close, min on/off, freeze guard,
+ * Build step 6–7: climate valve open/close, min on/off, freeze guard
+ * that closes at once and then starts minimum-off,
  * sensor-fault safe, coil-usefulness, simple PI fan, dehumidify + dew gate.
  * Optional gain scheduling (28415): scale Kp by ref ΔT / (coil − room).
  * Automatic fan stops when the room is satisfied, restarts at 0.1 °F
  * short of the setpoint, and waits if the valve cannot open yet.
+ * Once Automatic is satisfied, the valve closes after the close delay.
  * Fixed speeds still stop on the close side of the setpoint band.
  */
 

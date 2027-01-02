@@ -241,8 +241,8 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
     /* Automatic fan requests the valve open as soon as it is not
        satisfied, including a restart that is only 0.1 °F short of the
        setpoint. It does not wait for the 0.5 °F open threshold.
-       Minimum on and off times still apply later. Faults and freeze
-       still force the valve closed. */
+       Minimum on and off times still apply later to a normal close.
+       Faults and freeze close the valve at once. */
     if (in->fan == CTRL_FAN_AUTO
         && st->auto_armed != 0u
         && st->auto_sat == 0u) {
@@ -252,6 +252,28 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
         && st->fan_run != 0u
         && st->fan_target_rpm > 0u) {
         return 1u;
+    }
+
+    /* Once Automatic is satisfied, close the valve after the close
+       delay. The room does not have to stay past the close threshold.
+       A restart still requests the valve open. */
+    if (in->fan == CTRL_FAN_AUTO
+        && st->auto_armed != 0u
+        && st->auto_sat != 0u) {
+        at_min = 0u;
+        if (st->fan_run != 0u && in->fan_meas_rpm <= in->fan_min_rpm + 50u) {
+            at_min = 1u;
+        }
+        if (st->fan_run == 0u && st->valve_on != 0u) {
+            at_min = 1u;
+        }
+        if (st->valve_on != 0u || st->valve_want != 0u) {
+            if (at_min != 0u && st->at_min_s >= in->close_delay_s) {
+                return 0u;
+            }
+            return 1u;
+        }
+        return 0u;
     }
 
     /* Auto fan uses close-delay at minimum; fixed speeds use simple on/off. */
@@ -304,7 +326,9 @@ static void valve_drive_locked(ctrl_state_t *st, unsigned char on,
     }
 }
 
-/* Safety may force the valve closed even during override. */
+/* Safety may force the valve closed even during override.
+   A freeze, a room fault, or a cooling or dehumidify coil fault
+   closes at once, including while minimum-on is still running. */
 static unsigned char safety_force_close(ctrl_state_t *st, const ctrl_in_t *in,
                                         unsigned char emode)
 {
@@ -845,6 +869,11 @@ static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,
             && st->fan_target_rpm > 0u) {
             /* Auto hold keeps the valve open while the fan is running. */
             st->valve_why = CTRL_VW_CLIMATE_OPEN;
+        } else if (in->fan == CTRL_FAN_AUTO
+                   && st->auto_sat != 0u
+                   && st->at_min_s < in->close_delay_s) {
+            /* Satisfied Automatic fan waits out the close delay. */
+            st->valve_why = CTRL_VW_CLOSE_DELAY;
         } else if (close_req != 0u && use_close_delay != 0u
             && st->at_min_s < in->close_delay_s) {
             st->valve_why = CTRL_VW_CLOSE_DELAY;
@@ -954,6 +983,18 @@ void ctrl_tick_1s(ctrl_state_t *st, const ctrl_in_t *in)
         st->valve_want = 0u;
         if (force_close != 0u || climate_valve_want(st, in, emode) == 0u) {
             st->valve_on = 0u;
+        }
+    }
+
+    /* Freeze, room fault, and a cooling or dehumidify coil fault close
+       now, even if minimum-on is still counting. The close starts the
+       full minimum-off time. A normal power-off already went through
+       valve_drive_locked and still waits out minimum-on. */
+    if (force_close != 0u) {
+        st->valve_want = 0u;
+        if (st->valve_on != 0u) {
+            st->valve_on = 0u;
+            st->valve_lock_s = in->min_off_s;
         }
     }
 
