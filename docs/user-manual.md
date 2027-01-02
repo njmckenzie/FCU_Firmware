@@ -490,6 +490,8 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46982 | DHT edge count | This is a bench count of DHT pin-change edges. |
 | 46983 | DHT pin mirror | This shows the same pin choice as holding **28508**. |
 | 46984 | SWIM / SWD state | Bit 0 means the SWIM pin has been handed to normal use. Bit 1 means Power was held at startup so that handoff was skipped. |
+| 46985 | Reset cause | This is the reset-status byte read at startup. Bit 1 means the independent watchdog reset the board. |
+| 46986 | Watchdog restart count | This count goes up by one after each watchdog reset. It is stored in the external EEPROM. |
 
 ### Gap reads return 0
 
@@ -621,6 +623,7 @@ Optional text console (bench clip, not required): write **28504 = 2**, clip USB�
 | --- | --- |
 | Panel fault codes **E0 / P4 / P5** | [Faults](#9-faults-and-safe-behavior) |
 | DHT health / pin | **46811–46813**, **46914**, **46919**, **46978–46984**, **28508** |
+| Reset cause / watchdog restarts | **46985**, **46986** |
 | PID live parts | **46814**, **46907–46909** |
 | IR capture / learn | **46940–46977**, **28505–28507**, **28510–28514** |
 | Effective Automatic decision | **46923** |

@@ -383,6 +383,12 @@
 /* Board marking → AT24C02-class: 256 B, 1-byte word addr, 8-byte pages. */
 #define EE_ADDR_7BIT   0x50u
 #define EE_PAGE_SIZE   8u
+/* One EEPROM slice stays under 150 ms so a main-loop pass can refresh the watchdog. */
+#define EE_SLICE_MS    150u
+#define EE_READY_PROBES 40u
+#define WD_EE_ADDR     0x80u
+#define WD_EE_LEN      4u
+#define WD_EE_MAGIC    0x57u
 
 #define BIT_SET(reg, mask) \
     ((reg) = (unsigned char)((reg) | (unsigned char)(mask)))
@@ -411,6 +417,8 @@ static unsigned int  g_mb_crc_err;
 static unsigned int  g_ee_writes;
 static unsigned char g_ee_err;       /* last EEPROM error → 46918 */
 static unsigned char g_ee_load;      /* 0=from EE, 1=defaults → 46919 */
+static unsigned char g_reset_sr;     /* RST_SR captured at boot → 46985 */
+static unsigned int  g_wd_restarts;  /* watchdog restart count → 46986 */
 
 static settings_t    g_set;
 static unsigned char g_mb_addr;       /* live slave address */
@@ -581,7 +589,8 @@ static unsigned char g_swd_done;          /* 1 = CFG_GCR.SWD already applied */
 #define IR_T_BIT_MID      1100u  /* <mid → 0-bit, ≥mid → 1-bit (~1.6 ms) */
 #define IR_T_GAP_IDLE    22000u  /* ~32 ms — span Gree ~20 ms inter-block gap */
 #define IR_T_RAW_WIN    206897UL /* ~300 ms @ 1.45 µs/tick — legacy raw win */
-#define IR_T_RAW_WIN_1S 689655UL /* ~1.0 s @ 1.45 µs/tick — FW463 raw_arm */
+#define IR_T_RAW_WIN_1S 689655UL /* legacy 1 s window; capture now stops at IR_T_CAP */
+#define IR_T_CAP       241880UL /* 350 ms @ 1.447 µs/tick. A capture can start during a Modbus reply, and that combined path stays under 500 ms. */
 #define IR_T_RETRY_CHUNK 50000u  /* ~72 ms per wait (TIM2/uint16-safe) */
 #define IR_RETRY_CHUNKS      3u  /* 3× ≈ 216 ms hunt after AGC false start */
 #define IR_T_START_QUAL    350u  /* ~500 µs — PE0 must stay low after fall */
@@ -676,6 +685,9 @@ static unsigned char g_set_dirty;    /* defer EEPROM write past Modbus TX */
 static unsigned char g_fan_tune_dirty; /* defer 28421–28432 EEPROM save */
 static unsigned char g_gap_dirty;    /* defer 28408/28409 EEPROM save */
 static unsigned char g_climate_dirty; /* defer climate-holding EEPROM save */
+static unsigned char g_set_reload;   /* menu exit without save, waiting for EEPROM */
+static settings_t    g_set_menu;     /* settings at menu entry, restored on no-save */
+static unsigned char g_ir_pass_done; /* one IR capture per main-loop pass */
 
 /* Free-running ms from TIM4 UIF (not "6 ms per frame" guesses). */
 static volatile unsigned int g_ms;
@@ -1268,10 +1280,28 @@ static void dbg_trace_control(void)
     }
 }
 
+static void iwdg_refresh(void)
+{
+    IWDG_KR = IWDG_KEY_REFRESH;
+}
+
+/* Longest timeout: /256 and reload 255. About 1.02 s at 128 kHz, 0.87 s at 150 kHz. */
+static void iwdg_start(void)
+{
+    IWDG_KR = IWDG_KEY_ENABLE;
+    IWDG_KR = IWDG_KEY_ACCESS;
+    IWDG_PR = IWDG_PR_DIV256;
+    IWDG_RLR = 0xFFu;
+    iwdg_refresh();
+}
+
 unsigned char __sdcc_external_startup(void)
 {
+    /* Start before the 485 ms PB7 blink. A hardware watchdog defaults to about 16 ms. */
+    iwdg_start();
     pb7_earliest_blink();
     outputs_safe();
+    iwdg_refresh();
     return 0;
 }
 
@@ -1332,10 +1362,14 @@ static void ee_stop(void)
     ee_bit_delay();
 }
 
-/* SCL is already low. Advance the display only while a save or TX
-   owns the mux. Do not call from ee_bit_delay — a shift there stretches SCL. */
+/* SCL is already low. Count the millisecond timer on every bit: a read
+   does not run the display mux, and one bit delay is longer than 1 ms, so
+   without this the slice limit never sees 150 ms and a 40-byte read stays
+   inside one pump. Advance the display only while a save or TX owns the mux.
+   Do not call from ee_bit_delay — a shift there stretches SCL. */
 static void ee_mux_if_busy(void)
 {
+    tick_service();
     if (g_busy_mux != 0u) {
         mux_poll();
     }
@@ -1401,106 +1435,197 @@ static unsigned char ee_read_byte(unsigned char do_ack)
     return b;
 }
 
-static unsigned char ee_wait_ready(void)
+/* One ready probe. The caller retries across main-loop slices. */
+static unsigned char ee_probe_ready(void)
 {
-    unsigned int guard;
-
-    guard = 8000u;
-    while (guard != 0u) {
-        mux_poll();
-        ee_start();
-        if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) != 0u) {
-            ee_stop();
-            return 1u;
-        }
+    mux_poll();
+    ee_start();
+    if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) != 0u) {
         ee_stop();
-        spin_n(80u);
-        guard--;
+        return 1u;
     }
-    g_ee_err = EE_ERR_READY;
+    ee_stop();
+    spin_n(80u);
     return 0u;
 }
 
-/* AT24C02: device + 1-byte word address (NOT 2-byte C32 addressing). */
-static unsigned char ee_read(unsigned char addr, unsigned char *buf, unsigned char len)
-{
-    unsigned char i;
+#define EE_JOB_NONE  0u
+#define EE_JOB_READ  1u
+#define EE_JOB_SAVE  2u
 
-    if (ee_wait_ready() == 0u) {
-        return 0u;
-    }
-    ee_start();
-    if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u) {
-        ee_stop();
-        g_ee_err = EE_ERR_ADDR_NACK;
-        return 0u;
-    }
-    if (ee_write_byte(addr) == 0u) {
-        ee_stop();
-        g_ee_err = EE_ERR_ADDR_NACK;
-        return 0u;
-    }
-    ee_start();
-    if (ee_write_byte((unsigned char)((EE_ADDR_7BIT << 1) | 1u)) == 0u) {
-        ee_stop();
-        g_ee_err = EE_ERR_ADDR_NACK;
-        return 0u;
-    }
-    for (i = 0u; i < len; i++) {
-        buf[i] = ee_read_byte((i + 1u) < len ? 1u : 0u);
-        mux_poll();
-    }
-    ee_stop();
-    return 1u;
+#define EE_OP_SET_LOAD  1u
+#define EE_OP_SET_SAVE  2u
+#define EE_OP_FAN_LOAD  3u
+#define EE_OP_FAN_SAVE  4u
+#define EE_OP_GAP_LOAD  5u
+#define EE_OP_GAP_SAVE  6u
+#define EE_OP_CLI_LOAD  7u
+#define EE_OP_CLI_SAVE  8u
+#define EE_OP_WD_LOAD   9u
+#define EE_OP_WD_SAVE  10u
+
+#define EE_PH_READY  0u
+#define EE_PH_XFER   1u
+#define EE_PH_VERIFY 2u
+
+static unsigned char g_ee_job;
+static unsigned char g_ee_op;
+static unsigned char g_ee_phase;
+static unsigned char g_ee_job_addr;
+static unsigned char g_ee_job_len;
+static unsigned char g_ee_job_off;
+static unsigned char g_ee_page_left;
+static unsigned char g_ee_probes;
+static unsigned char g_ee_job_ok;
+static unsigned char g_ee_save_written;
+static unsigned char g_ee_buf[SETTINGS_BLOB_LEN];
+static unsigned char g_ee_verify[SETTINGS_BLOB_LEN];
+
+static void ee_job_finished(void);
+
+static void ee_job_fail(unsigned char err)
+{
+    g_ee_err = err;
+    g_ee_job_ok = 0u;
+    g_ee_job = EE_JOB_NONE;
+    g_busy_mux = 0u;
+    ee_job_finished();
 }
 
-static unsigned char ee_write(unsigned char addr, const unsigned char *buf, unsigned char len)
+static void ee_start_read(unsigned char op, unsigned char addr, unsigned char len)
 {
-    unsigned char i;
-    unsigned char chunk;
-    unsigned char off;
-    unsigned char a;
+    g_ee_op = op;
+    g_ee_job = EE_JOB_READ;
+    g_ee_phase = EE_PH_READY;
+    g_ee_job_addr = addr;
+    g_ee_job_len = len;
+    g_ee_job_off = 0u;
+    g_ee_probes = 0u;
+    g_ee_job_ok = 0u;
+    g_ee_err = EE_ERR_NONE;
+}
 
-    off = 0u;
-    while (off < len) {
-        a = (unsigned char)(addr + off);
-        chunk = (unsigned char)(EE_PAGE_SIZE - (a % EE_PAGE_SIZE));
-        if (chunk > (unsigned char)(len - off)) {
-            chunk = (unsigned char)(len - off);
-        }
-        if (ee_wait_ready() == 0u) {
-            return 0u;
-        }
-        ee_start();
-        if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u) {
-            ee_stop();
-            g_ee_err = EE_ERR_ADDR_NACK;
-            return 0u;
-        }
-        if (ee_write_byte(a) == 0u) {
-            ee_stop();
-            g_ee_err = EE_ERR_ADDR_NACK;
-            return 0u;
-        }
-        for (i = 0u; i < chunk; i++) {
-            if (ee_write_byte(buf[off + i]) == 0u) {
-                ee_stop();
-                g_ee_err = EE_ERR_DATA_NACK;
-                return 0u;
+static void ee_start_save(unsigned char op, unsigned char addr, unsigned char len)
+{
+    g_ee_op = op;
+    g_ee_job = EE_JOB_SAVE;
+    g_ee_phase = EE_PH_READY;
+    g_ee_job_addr = addr;
+    g_ee_job_len = len;
+    g_ee_job_off = 0u;
+    g_ee_page_left = 0u;
+    g_ee_probes = 0u;
+    g_ee_job_ok = 0u;
+    g_ee_save_written = 0u;
+    g_ee_err = EE_ERR_NONE;
+    g_busy_mux = 1u;
+}
+
+/* Advance the external EEPROM for at most budget_ms. Returns when the slice ends. */
+static void ee_pump(unsigned char budget_ms)
+{
+    unsigned int start;
+
+    if (g_ee_job == EE_JOB_NONE) {
+        return;
+    }
+    tick_service();
+    start = g_ms;
+    while (g_ee_job != EE_JOB_NONE) {
+        if (g_ee_phase == EE_PH_READY) {
+            if (ee_probe_ready() != 0u) {
+                g_ee_probes = 0u;
+                g_ee_job_off = 0u;
+                g_ee_page_left = 0u;
+                if (g_ee_job == EE_JOB_SAVE && g_ee_save_written != 0u) {
+                    g_ee_phase = EE_PH_VERIFY;
+                } else {
+                    g_ee_phase = EE_PH_XFER;
+                }
+            } else {
+                if (g_ee_probes < 255u) {
+                    g_ee_probes++;
+                }
+                if (g_ee_probes >= EE_READY_PROBES) {
+                    ee_job_fail(EE_ERR_READY);
+                    return;
+                }
             }
-            /* Keep mux alive across the page payload (bit-bang is slow). */
+        } else if (g_ee_job == EE_JOB_READ || g_ee_phase == EE_PH_VERIFY) {
+            unsigned char *dst;
+
+            dst = (g_ee_phase == EE_PH_VERIFY) ? g_ee_verify : g_ee_buf;
+            if (g_ee_job_off == 0u) {
+                ee_start();
+                if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u
+                    || ee_write_byte(g_ee_job_addr) == 0u) {
+                    ee_stop();
+                    ee_job_fail(EE_ERR_ADDR_NACK);
+                    return;
+                }
+                ee_start();
+                if (ee_write_byte((unsigned char)((EE_ADDR_7BIT << 1) | 1u)) == 0u) {
+                    ee_stop();
+                    ee_job_fail(EE_ERR_ADDR_NACK);
+                    return;
+                }
+            }
+            if (g_ee_job_off < g_ee_job_len) {
+                dst[g_ee_job_off] = ee_read_byte(
+                    (unsigned char)(((unsigned char)(g_ee_job_off + 1u) < g_ee_job_len)
+                                    ? 1u : 0u));
+                g_ee_job_off++;
+                mux_poll();
+            }
+            if (g_ee_job_off >= g_ee_job_len) {
+                ee_stop();
+                g_ee_job_ok = 1u;
+                g_ee_job = EE_JOB_NONE;
+                g_busy_mux = 0u;
+                ee_job_finished();
+                return;
+            }
+        } else {
+            /* Write the next payload byte, opening a page when needed. */
+            if (g_ee_page_left == 0u) {
+                unsigned char a;
+
+                a = (unsigned char)(g_ee_job_addr + g_ee_job_off);
+                g_ee_page_left = (unsigned char)(EE_PAGE_SIZE - (a % EE_PAGE_SIZE));
+                if (g_ee_page_left > (unsigned char)(g_ee_job_len - g_ee_job_off)) {
+                    g_ee_page_left = (unsigned char)(g_ee_job_len - g_ee_job_off);
+                }
+                ee_start();
+                if (ee_write_byte((unsigned char)(EE_ADDR_7BIT << 1)) == 0u
+                    || ee_write_byte(a) == 0u) {
+                    ee_stop();
+                    ee_job_fail(EE_ERR_ADDR_NACK);
+                    return;
+                }
+            }
+            if (ee_write_byte(g_ee_buf[g_ee_job_off]) == 0u) {
+                ee_stop();
+                ee_job_fail(EE_ERR_DATA_NACK);
+                return;
+            }
             mux_poll();
+            g_ee_job_off++;
+            g_ee_page_left--;
+            if (g_ee_page_left == 0u) {
+                ee_stop();
+                g_ee_writes++;
+                mux_poll();
+                if (g_ee_job_off >= g_ee_job_len) {
+                    g_ee_save_written = 1u;
+                }
+                g_ee_phase = EE_PH_READY;
+            }
         }
-        ee_stop();
-        /* Internal write cycle (~5 ms); poll ACK before next page. */
-        g_ee_writes++;
-        off = (unsigned char)(off + chunk);
-        mux_poll();
+        tick_service();
+        if ((unsigned int)(g_ms - start) >= (unsigned int)budget_ms) {
+            return;
+        }
     }
-    if (ee_wait_ready() == 0u) {
-        return 0u;
-    }
-    return 1u;
 }
 
 /* ---- settings (packed EEPROM image; v3=32 B, v4=40 B) ---- */
@@ -1677,55 +1802,22 @@ static void settings_save(void);
 
 static void settings_load(void)
 {
-    unsigned char blob[SETTINGS_BLOB_LEN];
-
-    g_ee_err = EE_ERR_NONE;
-    if (ee_read(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) != 0u
-        && settings_unpack(&g_set, blob) != 0u) {
-        g_ee_load = 0u;
-    } else {
-        g_ee_err = EE_ERR_LOAD_BAD;
-        g_ee_load = 1u;
-        settings_defaults(&g_set);
-        settings_save();
+    if (g_ee_job != EE_JOB_NONE) {
+        g_set_reload = 1u;
+        return;
     }
-    g_mb_addr = g_set.mb_addr;
-    ir_seed_baseline_from_unit();
+    g_set_reload = 0u;
+    ee_start_read(EE_OP_SET_LOAD, SETTINGS_EE_ADDR, SETTINGS_BLOB_LEN);
 }
 
 static void settings_save(void)
 {
-    unsigned char blob[SETTINGS_BLOB_LEN];
-    unsigned char verify[SETTINGS_BLOB_LEN];
-    unsigned char i;
-    unsigned char ok;
-
-    settings_pack(blob, &g_set);
-    g_busy_mux = 1u;
-    g_ee_err = EE_ERR_NONE;
-    if (ee_write(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) == 0u) {
-        g_busy_mux = 0u;
-        /* Leave last mux_poll slot lit — do not blank after EEPROM. */
+    if (g_ee_job != EE_JOB_NONE) {
+        settings_mark_dirty();
         return;
     }
-    if (ee_read(SETTINGS_EE_ADDR, verify, SETTINGS_BLOB_LEN) == 0u) {
-        g_ee_err = EE_ERR_READ;
-        g_busy_mux = 0u;
-        return;
-    }
-    ok = 1u;
-    for (i = 0u; i < SETTINGS_BLOB_LEN; i++) {
-        if (verify[i] != blob[i]) {
-            ok = 0u;
-            break;
-        }
-    }
-    if (ok == 0u) {
-        g_ee_err = EE_ERR_VERIFY;
-    } else {
-        g_set_dirty = 0u;
-    }
-    g_busy_mux = 0u;
+    settings_pack(g_ee_buf, &g_set);
+    ee_start_save(EE_OP_SET_SAVE, SETTINGS_EE_ADDR, SETTINGS_BLOB_LEN);
 }
 
 static void settings_mark_dirty(void)
@@ -1897,46 +1989,18 @@ static unsigned char fan_tune_unpack(const unsigned char *b)
 
 static void fan_tune_load(void)
 {
-    unsigned char blob[FAN_TUNE_LEN];
-
     fan_tune_defaults();
-    if (ee_read(FAN_TUNE_EE_ADDR, blob, FAN_TUNE_LEN) != 0u) {
-        (void)fan_tune_unpack(blob);
-    }
+    ee_start_read(EE_OP_FAN_LOAD, FAN_TUNE_EE_ADDR, FAN_TUNE_LEN);
 }
 
 static void fan_tune_save(void)
 {
-    unsigned char blob[FAN_TUNE_LEN];
-    unsigned char verify[FAN_TUNE_LEN];
-    unsigned char i;
-    unsigned char ok;
-
-    fan_tune_pack(blob);
-    g_busy_mux = 1u;
-    g_ee_err = EE_ERR_NONE;
-    if (ee_write(FAN_TUNE_EE_ADDR, blob, FAN_TUNE_LEN) == 0u) {
-        g_busy_mux = 0u;
+    if (g_ee_job != EE_JOB_NONE) {
+        fan_tune_mark_dirty();
         return;
     }
-    if (ee_read(FAN_TUNE_EE_ADDR, verify, FAN_TUNE_LEN) == 0u) {
-        g_ee_err = EE_ERR_READ;
-        g_busy_mux = 0u;
-        return;
-    }
-    ok = 1u;
-    for (i = 0u; i < FAN_TUNE_LEN; i++) {
-        if (verify[i] != blob[i]) {
-            ok = 0u;
-            break;
-        }
-    }
-    if (ok == 0u) {
-        g_ee_err = EE_ERR_VERIFY;
-    } else {
-        g_fan_tune_dirty = 0u;
-    }
-    g_busy_mux = 0u;
+    fan_tune_pack(g_ee_buf);
+    ee_start_save(EE_OP_FAN_SAVE, FAN_TUNE_EE_ADDR, FAN_TUNE_LEN);
 }
 
 static void fan_tune_mark_dirty(void)
@@ -1946,51 +2010,19 @@ static void fan_tune_mark_dirty(void)
 
 static void gap_load(void)
 {
-    unsigned char blob[GAP_LEN];
-    unsigned int open_tf;
-    unsigned int close_tf;
-
     /* valve_init already copied the firmware defaults. A missing or
        damaged blob leaves those defaults in place. */
-    if (ee_read(GAP_EE_ADDR, blob, GAP_LEN) != 0u
-        && gap_blob_unpack(blob, &open_tf, &close_tf) != 0u) {
-        g_open_thresh_tf = open_tf;
-        g_close_thresh_tf = close_tf;
-    }
+    ee_start_read(EE_OP_GAP_LOAD, GAP_EE_ADDR, GAP_LEN);
 }
 
 static void gap_save(void)
 {
-    unsigned char blob[GAP_LEN];
-    unsigned char verify[GAP_LEN];
-    unsigned char i;
-    unsigned char ok;
-
-    gap_blob_pack(blob, g_open_thresh_tf, g_close_thresh_tf);
-    g_busy_mux = 1u;
-    g_ee_err = EE_ERR_NONE;
-    if (ee_write(GAP_EE_ADDR, blob, GAP_LEN) == 0u) {
-        g_busy_mux = 0u;
+    if (g_ee_job != EE_JOB_NONE) {
+        gap_mark_dirty();
         return;
     }
-    if (ee_read(GAP_EE_ADDR, verify, GAP_LEN) == 0u) {
-        g_ee_err = EE_ERR_READ;
-        g_busy_mux = 0u;
-        return;
-    }
-    ok = 1u;
-    for (i = 0u; i < GAP_LEN; i++) {
-        if (verify[i] != blob[i]) {
-            ok = 0u;
-            break;
-        }
-    }
-    if (ok == 0u) {
-        g_ee_err = EE_ERR_VERIFY;
-    } else {
-        g_gap_dirty = 0u;
-    }
-    g_busy_mux = 0u;
+    gap_blob_pack(g_ee_buf, g_open_thresh_tf, g_close_thresh_tf);
+    ee_start_save(EE_OP_GAP_SAVE, GAP_EE_ADDR, GAP_LEN);
 }
 
 static void gap_mark_dirty(void)
@@ -2038,51 +2070,179 @@ static void climate_to_ram(const climate_saved_t *v)
 
 static void climate_load(void)
 {
-    unsigned char blob[CLIMATE_LEN];
-    climate_saved_t saved;
-
     /* valve_init already copied the firmware defaults, including 300 s
        for 28411 and 28412. A missing or damaged blob leaves those. */
-    if (ee_read(CLIMATE_EE_ADDR, blob, CLIMATE_LEN) != 0u
-        && climate_blob_unpack(blob, &saved) != 0u) {
-        climate_to_ram(&saved);
-    }
+    ee_start_read(EE_OP_CLI_LOAD, CLIMATE_EE_ADDR, CLIMATE_LEN);
 }
 
 static void climate_save(void)
 {
-    unsigned char blob[CLIMATE_LEN];
-    unsigned char verify[CLIMATE_LEN];
-    unsigned char i;
-    unsigned char ok;
     climate_saved_t ram;
 
+    if (g_ee_job != EE_JOB_NONE) {
+        climate_mark_dirty();
+        return;
+    }
     climate_from_ram(&ram);
-    climate_blob_pack(blob, &ram);
-    g_busy_mux = 1u;
-    g_ee_err = EE_ERR_NONE;
-    if (ee_write(CLIMATE_EE_ADDR, blob, CLIMATE_LEN) == 0u) {
-        g_busy_mux = 0u;
-        return;
-    }
-    if (ee_read(CLIMATE_EE_ADDR, verify, CLIMATE_LEN) == 0u) {
-        g_ee_err = EE_ERR_READ;
-        g_busy_mux = 0u;
-        return;
-    }
-    ok = 1u;
-    for (i = 0u; i < CLIMATE_LEN; i++) {
-        if (verify[i] != blob[i]) {
-            ok = 0u;
-            break;
+    climate_blob_pack(g_ee_buf, &ram);
+    ee_start_save(EE_OP_CLI_SAVE, CLIMATE_EE_ADDR, CLIMATE_LEN);
+}
+
+static unsigned char ee_verify_match(unsigned char len)
+{
+    unsigned char i;
+
+    for (i = 0u; i < len; i++) {
+        if (g_ee_verify[i] != g_ee_buf[i]) {
+            return 0u;
         }
     }
-    if (ok == 0u) {
-        g_ee_err = EE_ERR_VERIFY;
-    } else {
-        g_climate_dirty = 0u;
+    return 1u;
+}
+
+static void ee_job_finished(void)
+{
+    unsigned int open_tf;
+    unsigned int close_tf;
+    climate_saved_t saved;
+    unsigned int sum;
+
+    if (g_ee_op == EE_OP_SET_LOAD) {
+        if (g_ee_job_ok != 0u && settings_unpack(&g_set, g_ee_buf) != 0u) {
+            g_ee_load = 0u;
+        } else {
+            g_ee_err = EE_ERR_LOAD_BAD;
+            g_ee_load = 1u;
+            settings_defaults(&g_set);
+            settings_save();
+        }
+        g_mb_addr = g_set.mb_addr;
+        ir_seed_baseline_from_unit();
+        return;
     }
-    g_busy_mux = 0u;
+    if (g_ee_op == EE_OP_SET_SAVE) {
+        if (g_ee_job_ok == 0u) {
+            return;
+        }
+        if (ee_verify_match(SETTINGS_BLOB_LEN) == 0u) {
+            g_ee_err = EE_ERR_VERIFY;
+        } else {
+            g_set_dirty = 0u;
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_FAN_LOAD) {
+        if (g_ee_job_ok != 0u) {
+            (void)fan_tune_unpack(g_ee_buf);
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_FAN_SAVE) {
+        if (g_ee_job_ok != 0u && ee_verify_match(FAN_TUNE_LEN) != 0u) {
+            g_fan_tune_dirty = 0u;
+        } else if (g_ee_job_ok != 0u) {
+            g_ee_err = EE_ERR_VERIFY;
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_GAP_LOAD) {
+        if (g_ee_job_ok != 0u
+            && gap_blob_unpack(g_ee_buf, &open_tf, &close_tf) != 0u) {
+            g_open_thresh_tf = open_tf;
+            g_close_thresh_tf = close_tf;
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_GAP_SAVE) {
+        if (g_ee_job_ok != 0u && ee_verify_match(GAP_LEN) != 0u) {
+            g_gap_dirty = 0u;
+        } else if (g_ee_job_ok != 0u) {
+            g_ee_err = EE_ERR_VERIFY;
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_CLI_LOAD) {
+        if (g_ee_job_ok != 0u && climate_blob_unpack(g_ee_buf, &saved) != 0u) {
+            climate_to_ram(&saved);
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_CLI_SAVE) {
+        if (g_ee_job_ok != 0u && ee_verify_match(CLIMATE_LEN) != 0u) {
+            g_climate_dirty = 0u;
+        } else if (g_ee_job_ok != 0u) {
+            g_ee_err = EE_ERR_VERIFY;
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_WD_LOAD) {
+        g_wd_restarts = 0u;
+        if (g_ee_job_ok != 0u && g_ee_buf[0] == WD_EE_MAGIC) {
+            sum = (unsigned int)g_ee_buf[0] + (unsigned int)g_ee_buf[1]
+                + (unsigned int)g_ee_buf[2];
+            if (g_ee_buf[3] == (unsigned char)(sum & 0xFFu)) {
+                g_wd_restarts = (unsigned int)g_ee_buf[1]
+                    | ((unsigned int)g_ee_buf[2] << 8);
+            }
+        }
+        if ((g_reset_sr & RST_SR_IWDGF) != 0u && g_wd_restarts < 65535u) {
+            g_wd_restarts++;
+        }
+        g_ee_buf[0] = WD_EE_MAGIC;
+        g_ee_buf[1] = (unsigned char)(g_wd_restarts & 0xFFu);
+        g_ee_buf[2] = (unsigned char)(g_wd_restarts >> 8);
+        sum = (unsigned int)g_ee_buf[0] + (unsigned int)g_ee_buf[1]
+            + (unsigned int)g_ee_buf[2];
+        g_ee_buf[3] = (unsigned char)(sum & 0xFFu);
+        if ((g_reset_sr & RST_SR_IWDGF) != 0u) {
+            ee_start_save(EE_OP_WD_SAVE, WD_EE_ADDR, WD_EE_LEN);
+        }
+        return;
+    }
+    if (g_ee_op == EE_OP_WD_SAVE) {
+        if (g_ee_job_ok != 0u && ee_verify_match(WD_EE_LEN) == 0u) {
+            g_ee_err = EE_ERR_VERIFY;
+        }
+    }
+}
+
+/* Boot waits here, one EEPROM slice at a time, and refreshes the watchdog
+   between slices. The main loop does not use this wait. */
+static void ee_boot_wait(void)
+{
+    while (g_ee_job != EE_JOB_NONE) {
+        refresh_display();
+        ee_pump(EE_SLICE_MS);
+        iwdg_refresh();
+    }
+}
+
+/* One slice per main-loop pass. Start at most one pending save when idle. */
+static void ee_service(void)
+{
+    if (g_ee_job != EE_JOB_NONE) {
+        ee_pump(EE_SLICE_MS);
+        return;
+    }
+    if (g_set_reload != 0u) {
+        settings_load();
+        return;
+    }
+    if (g_set_dirty != 0u && g_sp_show == 0u) {
+        settings_save();
+        return;
+    }
+    if (g_fan_tune_dirty != 0u) {
+        fan_tune_save();
+        return;
+    }
+    if (g_gap_dirty != 0u) {
+        gap_save();
+        return;
+    }
+    if (g_climate_dirty != 0u) {
+        climate_save();
+    }
 }
 
 static void climate_mark_dirty(void)
@@ -2239,7 +2399,7 @@ static void mb_tx_idle_poll(void)
 {
     unsigned char lvl;
 
-    if (g_ir_raw_arm != 0u && g_ir_busy == 0u) {
+    if (g_ir_raw_arm != 0u && g_ir_busy == 0u && g_ir_pass_done == 0u) {
         lvl = ir_pe0();
         if (g_ir_prev_pe0 != 0u && lvl == 0u) {
             ir_capture();
@@ -2453,7 +2613,7 @@ static unsigned int holding_get(unsigned int addr)
     case 28514u: return (unsigned int)g_set.ir_down;
     default:
         /* Debug/status 468xx–469xx also via FC03 — tools often use holdings. */
-        if (addr >= 46801u && addr <= 46985u) {
+        if (addr >= 46801u && addr <= 46986u) {
             return input_get(addr);
         }
         if (addr >= 28301u && addr <= 28514u) {
@@ -3079,6 +3239,8 @@ static unsigned int input_get(unsigned int addr)
         /* SWIM/SWD state: bit0=SWD applied, bit1=Power-hold skip. */
         return (unsigned int)((g_swd_done != 0u) ? 1u : 0u)
              | (unsigned int)((g_swd_skip != 0u) ? 2u : 0u);
+    case 46985u: return (unsigned int)g_reset_sr; /* RST_SR at this boot */
+    case 46986u: return reg_u16(g_wd_restarts);   /* watchdog restart count */
     case 46915u: return reg_u16(g_mb_ok);
     case 46916u: return reg_u16(g_mb_crc_err);
     case 46917u: return reg_u16(g_ee_writes);
@@ -3230,7 +3392,7 @@ static unsigned int input_get(unsigned int addr)
     default:
         /* Contiguous poll window: holes in 46801–46985 are 0 stubs so a
            mid-block FC04/FC03 read never gets exception 2. */
-        if (addr >= 46801u && addr <= 46985u) {
+        if (addr >= 46801u && addr <= 46986u) {
             return 0u;
         }
         return 0xFFFFu;
@@ -3447,23 +3609,10 @@ static void mb_service(void)
         mb_handle_frame(g_frame, g_frame_len);
         g_frame_ready = 0u;
     }
-    /* EEPROM after the reply so mux isn't stuck in I2C during DE.
-       While main-screen SP preview is up, hold the write — rapid Up/Down
-       bumps only flush once when the 8 s preview ends (or M/Fan/Power
-       clears it). Mode / menu / Modbus dirty still save immediately
-       because those paths keep g_sp_show clear. */
-    if (g_set_dirty != 0u && g_sp_show == 0u) {
-        settings_save();
-    }
-    if (g_fan_tune_dirty != 0u) {
-        fan_tune_save();
-    }
-    if (g_gap_dirty != 0u) {
-        gap_save();
-    }
-    if (g_climate_dirty != 0u) {
-        climate_save();
-    }
+    /* EEPROM after the reply, one slice per pass, so the watchdog refresh
+       at the end of the pass is not held off by a full save.
+       While main-screen SP preview is up, hold the settings write. */
+    ee_service();
 }
 
 /* ---- ADC ---- */
@@ -3494,7 +3643,7 @@ static unsigned int adc_read_once(unsigned char channel)
 
     ADC_CSR = (unsigned char)(channel & 0x0Fu);
     ADC_CR1 = (unsigned char)(ADC_CR1 | ADC_CR1_ADON);
-    guard = 20000u;
+    guard = 4000u;
     while ((ADC_CSR & ADC_CSR_EOC) == 0u) {
         if (guard == 0u) {
             return 0u;
@@ -4478,6 +4627,7 @@ static void fan_init(void)
     g_fan_integ = 0;
     g_fan_last_ms = g_ms;
     fan_tune_load();
+    ee_boot_wait();
     fan_apply_mode();
 }
 
@@ -4787,15 +4937,40 @@ static void ir_publish_capture(void)
    Quiet wait (no mux) — PE1 during capture couples into PE0 (FW437) and
    sparse mux_poll looked like slow digit scan (FW446). Capture blanks
    the panel instead; UART RX IRQ stays on. */
+static unsigned int  g_ir_budget_last;
+static unsigned long g_ir_budget_used;
+
+static void ir_budget_begin(void)
+{
+    g_ir_budget_last = tim2_cnt();
+    g_ir_budget_used = 0UL;
+}
+
+static unsigned char ir_budget_expired(void)
+{
+    unsigned int now;
+
+    now = tim2_cnt();
+    g_ir_budget_used += (unsigned long)(unsigned int)(now - g_ir_budget_last);
+    g_ir_budget_last = now;
+    return (g_ir_budget_used >= IR_T_CAP) ? 1u : 0u;
+}
+
 static unsigned char ir_wait_level(unsigned char level, unsigned int timeout_ticks)
 {
     unsigned int t0;
     unsigned int now;
 
+    if (ir_budget_expired() != 0u) {
+        return 0u;
+    }
     t0 = tim2_cnt();
     while (ir_pe0() != level) {
         now = tim2_cnt();
         if ((unsigned int)(now - t0) >= timeout_ticks) {
+            return 0u;
+        }
+        if (ir_budget_expired() != 0u) {
             return 0u;
         }
     }
@@ -5716,10 +5891,16 @@ static void ir_capture(void)
     unsigned long raw_win;
 
     g_ir_busy = 1u;
+    g_ir_pass_done = 1u;
     tries = 0u;
     raw = g_ir_raw_arm;
     u_cr2 = 0u;
-    raw_win = (raw != 0u) ? IR_T_RAW_WIN_1S : IR_T_RAW_WIN;
+    ir_budget_begin();
+    /* Raw dump used to listen for about 1 s. The capture now yields by 350 ms. */
+    raw_win = (raw != 0u) ? IR_T_CAP : IR_T_RAW_WIN;
+    if (raw_win > IR_T_CAP) {
+        raw_win = IR_T_CAP;
+    }
     /* Steady blank while quiet-capturing — avoids slow one-digit mux crawl. */
     selects_off();
     if (raw != 0u) {
@@ -5768,12 +5949,15 @@ retry_capture:
                 break;
             }
             if (ir_wait_level(expect, edge_to) == 0u) {
+                if (g_ir_budget_used >= IR_T_CAP) {
+                    break;
+                }
                 acc += (unsigned long)edge_to;
                 t0 = tim2_cnt();
                 if (acc >= raw_win) {
                     break;
                 }
-                continue; /* still in 1 s window — wait for next edge */
+                continue; /* still in the raw window — wait for next edge */
             }
             dt = (unsigned int)(tim2_cnt() - t0);
             if (g_ir_npulses < IR_PULSE_MAX) {
@@ -6073,7 +6257,7 @@ static void ir_poll(void)
 {
     unsigned char lvl;
 
-    if (g_ir_busy != 0u) {
+    if (g_ir_busy != 0u || g_ir_pass_done != 0u) {
         return;
     }
     lvl = ir_pe0();
@@ -6175,6 +6359,7 @@ static unsigned char menu_index_of(unsigned char p)
 
 static void menu_enter(void)
 {
+    g_set_menu = g_set;
     g_ui = UI_MENU_PARAM;
     g_menu_param = MENU_PARAMS[0];
     g_menu_idle_ms = 0u;
@@ -6192,8 +6377,10 @@ static void menu_exit_save(void)
 
 static void menu_exit_nosave(void)
 {
+    /* Put the pre-menu settings back now. The EEPROM read finishes in later slices. */
+    g_set = g_set_menu;
+    g_set_dirty = 0u;
     settings_load();
-    g_mb_addr = g_set.mb_addr;
     g_ui = UI_MAIN;
     refresh_patterns();
 }
@@ -6530,8 +6717,14 @@ void main(void)
 {
     unsigned int since_sample;
 
+    /* Startup cleared RAM. Capture the reset cause before clearing the flags. */
+    g_reset_sr = RST_SR;
+    RST_SR = 0x1Fu;
+    iwdg_refresh();
+
     outputs_safe();
     clock_init();
+    iwdg_refresh();
     timer_init_1ms();
     uart2_init();
     adc_init();
@@ -6565,6 +6758,8 @@ void main(void)
     g_fan_tune_dirty = 0u;
     g_gap_dirty = 0u;
     g_climate_dirty = 0u;
+    g_set_reload = 0u;
+    g_ir_pass_done = 0u;
     g_minutes = 0u;
     g_ms_accum = 0u;
     g_mb_ok = 0u;
@@ -6584,18 +6779,25 @@ void main(void)
     g_sp_idle_ms = 0u;
 
     settings_load();
+    ee_boot_wait();
     fan_init();
     valve_init();
     gap_load();
+    ee_boot_wait();
     /* Hold front-panel Power at power-up to keep SWIM for stm8flash/debug. */
     g_swd_skip = btn_power();
     g_dht_pin = DHT_PIN_PD1;
     climate_load();
+    ee_boot_wait();
+    ee_start_read(EE_OP_WD_LOAD, WD_EE_ADDR, WD_EE_LEN);
+    ee_boot_wait();
     dht22_init();
     sample_sensors();
     since_sample = 0u;
+    iwdg_refresh();
 
     for (;;) {
+        g_ir_pass_done = 0u;
         /* Refresh patterns every frame so mode/fan Auto LED timing tracks g_ms. */
         refresh_patterns();
 
@@ -6633,5 +6835,8 @@ void main(void)
                 g_minutes++;
             }
         }
+
+        /* One refresh per main-loop pass. Not from an interrupt. */
+        iwdg_refresh();
     }
 }

@@ -71,6 +71,19 @@
 #define CFG_GCR     REG(0x7F60)
 #define CFG_GCR_SWD 0x01  /* 1 = SWIM off, pin usable as I/O */
 
+/* Reset status. Flags clear when software writes 1. */
+#define RST_SR      REG(0x50B3)
+#define RST_SR_IWDGF 0x02u
+
+/* Independent watchdog. Clocked by LSI, so it keeps running if the CPU clock stops. */
+#define IWDG_KR     REG(0x50E0)
+#define IWDG_PR     REG(0x50E1)
+#define IWDG_RLR    REG(0x50E2)
+#define IWDG_KEY_ENABLE  0xCCu
+#define IWDG_KEY_REFRESH 0xAAu
+#define IWDG_KEY_ACCESS  0x55u
+#define IWDG_PR_DIV256   0x06u
+
 /* Beeper. Reset leaves it off. Writing 0 keeps it off. */
 #define BEEP_CSR REG(0x50F3)
 
