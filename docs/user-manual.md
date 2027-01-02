@@ -125,7 +125,7 @@ That effective mode is what the valve and fan logic then follow. You can read it
 
 Once Automatic mode has an effective Cool or Heat action, the rest of climate control is the same as if you had selected Cool or Heat on the panel:
 
-- The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), with minimum on/off times (**28411** / **28412**). With a **fixed** fan speed, the valve closes on the close threshold (holding **28409**). With **Automatic fan**, the valve stays open while the steady fan speed is above zero, including at the setpoint and a little past it. After Automatic fan has stopped, the close threshold and the close delay (holding **28410**) can close the valve.
+- The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), with minimum on/off times (**28411** / **28412**). With a **fixed** fan speed, the valve closes on the close threshold (holding **28409**). With **Automatic fan**, the valve is requested open as soon as the fan is not satisfied, including a restart that is only **0.1 °F** short of the setpoint. The valve stays open while the steady fan speed is above zero, including at the setpoint and a little past it. After Automatic fan has stopped, the close threshold and the close delay (holding **28410**) can close the valve. If the minimum off time is still holding the valve closed, Automatic fan stays off until the valve can open.
 - The **fan** follows the Fan-button setting (fixed speed or Automatic fan). In Cool / Heat / Automatic (while effectively cooling or heating), a **fixed** speed still stops when the room has achieved the active setpoint. **Automatic fan** settles toward a steady speed near that setpoint, then stops when the room is satisfied. See [Automatic fan](#4-how-fan-speed-is-selected-in-automatic-fan).
 - Freeze protection, coil usefulness, and sensor faults still win over climate demand.
 
@@ -156,7 +156,7 @@ In practice, these things follow:
 - Near the setpoint, Automatic fan can stay on and settle at the speed that holds the setpoint. The room may swing a little around that setpoint.
 - While the room is still away from the setpoint, stored demand grows from the error. At the setpoint, stored demand holds. If the room goes past the setpoint, stored demand falls.
 - Automatic fan stops when the room is past the setpoint by the close threshold, holding **28409**, default **0.3 °F**, and total demand has stayed at **0** for **2 minutes**. It also stops at once if the room goes a full **1.0 °F** past the setpoint. While it is stopped this way, the target speed and stored demand stay at **0**.
-- After that stop, Automatic fan starts again only when the room is short of the setpoint by the open threshold, holding **28408**, default **0.5 °F**. The restart begins at the minimum speed. Faults, freeze protection, the comfort floor, and an unuseful coil still stop the fan sooner.
+- After that stop, Automatic fan starts again when the room is at least **0.1 °F** short of the setpoint. At a **68 °F** heat setpoint, **68.0 °F** stays off and **67.9 °F** restarts. Cool uses the same gap on the other side. The restart begins at the minimum speed, and the valve is requested open at the same time. The restart does not wait for holding **28408**. If the minimum off time is still holding the valve closed, the fan stays off and stored demand stays **0** until the valve can open. Faults, freeze protection, the comfort floor, and an unuseful coil still stop the fan sooner.
 
 Heating and cooling use opposite error signs, so the same loop works in both directions.
 
@@ -378,7 +378,7 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28405 | Fan minimum speed | The speed is in revolutions per minute. The default is 500. |
 | 28406 | Fan maximum speed | The speed is in revolutions per minute. The default is 1600. |
 | 28407 | Custom fixed fan speed | The speed is in revolutions per minute. It is used when **28303** is 7. |
-| 28408 | Valve open threshold | The threshold is in tenths of a degree Fahrenheit. The default is 5, which means 0.5 °F. |
+| 28408 | Valve open threshold | The threshold is in tenths of a degree Fahrenheit. The default is 5, which means 0.5 °F. Fixed fan speeds still start on this threshold. Automatic fan restarts at 0.1 °F short of the setpoint and does not use this holding for that restart. |
 | 28409 | Valve close threshold | The threshold is in tenths of a degree Fahrenheit. The default is 3, which means 0.3 °F. |
 | 28410 | Valve close delay | The delay is in seconds. The default is 300 seconds. Automatic fan keeps the valve open while the fan speed is above zero. After that fan has stopped, this delay can hold the valve open before it closes. |
 | 28411 | Valve minimum on time | The time is in seconds. The default is 300 seconds. |
@@ -538,7 +538,7 @@ Read this when the water valve is not doing what you expect. The code is the fir
 | 1 | “Valve fitted” is cleared (parameter **10** / holding **28317** = 0). Firmware will not command the water valve on this board. |
 | 2 | Mode is Fan-only (ventilating). There is no climate water control in this mode, so the valve stays closed. |
 | 3 | Dehumidify is selected and humidity is already satisfied (in band / dry). The valve is closed because more drying is not needed. |
-| 4 | Cool or Heat has no open demand yet. The room is still inside the deadband (it has not crossed the open threshold in **28408**), so the valve stays closed. |
+| 4 | Cool or Heat has no open demand yet. With a fixed fan speed, the room is still inside the deadband (it has not crossed the open threshold in **28408**), so the valve stays closed. Automatic fan can request the valve open before that threshold, once the room is 0.1 °F short of the setpoint. |
 | 5 | The room has crossed the close threshold (**28409**). Demand is on the satisfied / close side of the band, so the valve is closed. |
 | 6 | The valve is still open, but close demand is active and the controller is waiting out the close delay (**28410**). With Automatic fan, this wait applies after the fan has stopped. While Automatic fan is still running above zero speed, the valve stays open. |
 | 7 | Freeze guard has latched. The coil got too cold, so the valve is forced closed until the coil warms enough to clear freeze. |
@@ -546,7 +546,7 @@ Read this when the water valve is not doing what you expect. The code is the fir
 | 9 | Coil sensor fault (**P5**) while cooling or dehumidifying. The valve is closed because freeze protection cannot run without a usable coil reading. |
 | 10 | Minimum off time is still counting (**28412**). The valve wants to open, but it stays locked closed until that timer finishes. |
 | 11 | Minimum on time is still counting (**28411**). The valve wants to close, but it stays locked open until that timer finishes. |
-| 12 | Climate demand has the valve open: the room is past the open threshold, or the valve is holding open while demand remains. |
+| 12 | Climate demand has the valve open: the room is past the open threshold, Automatic fan is not satisfied, or the valve is holding open while demand remains. |
 | 13 | Bench override is forcing the valve open (**28501** + **28502** = open). Minimum on/off timers can still delay the actual relay. |
 | 14 | Bench override is forcing the valve closed (**28501** + **28502** = closed). |
 | 15 | Dehumidify is selected, but the room is below the temperature floor (**28414**). The valve stays closed so drying does not overcool the space. |

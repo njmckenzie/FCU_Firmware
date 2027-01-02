@@ -339,7 +339,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       489u   /* 4.89 — Automatic fan satisfied stop */
+#define FW_VERSION       489u   /* 4.89 — Automatic fan satisfied stop, 0.1 °F restart */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */

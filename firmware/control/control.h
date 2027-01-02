@@ -6,8 +6,9 @@
  * Build step 6–7: climate valve open/close, min on/off, freeze guard,
  * sensor-fault safe, coil-usefulness, simple PI fan, dehumidify + dew gate.
  * Optional gain scheduling (28415): scale Kp by ref ΔT / (coil − room).
- * Automatic fan stops when the room is satisfied, and fixed speeds
- * still stop on the close side of the setpoint band.
+ * Automatic fan stops when the room is satisfied, restarts at 0.1 °F
+ * short of the setpoint, and waits if the valve cannot open yet.
+ * Fixed speeds still stop on the close side of the setpoint band.
  */
 
 #ifndef FCU_CONTROL_H
@@ -172,7 +173,7 @@ typedef struct {
     unsigned char err_flip_count;
     unsigned char dew_ok;           /* 1 = coil cold enough vs dew (hysteresis) */
     unsigned char fan_sp_want;      /* cool/heat: fixed speeds use SP hyst;
-                                       Auto uses the satisfied state */
+                                       Auto restarts at 0.1 °F short */
     unsigned char auto_sat;         /* 1 = Automatic fan satisfied, stay off */
     unsigned char auto_armed;       /* 1 = Automatic heat/cool state is armed */
     unsigned char auto_emode;       /* heat/cool mode used by the satisfied state */

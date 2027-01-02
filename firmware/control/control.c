@@ -238,11 +238,16 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
     open_req = (err >= (int)in->open_thresh_tf) ? 1u : 0u;
     close_req = (err <= -((int)in->close_thresh_tf)) ? 1u : 0u;
 
-    /* Automatic fan holds a steady speed near the setpoint, and that
-       steady speed stays above zero while the fan is running. Keep the
-       valve open for as long as that fan speed is above zero, including
-       at the setpoint and a little past it. Faults and freeze still
-       force the valve closed later in the 1 s path. */
+    /* Automatic fan requests the valve open as soon as it is not
+       satisfied, including a restart that is only 0.1 °F short of the
+       setpoint. It does not wait for the 0.5 °F open threshold.
+       Minimum on and off times still apply later. Faults and freeze
+       still force the valve closed. */
+    if (in->fan == CTRL_FAN_AUTO
+        && st->auto_armed != 0u
+        && st->auto_sat == 0u) {
+        return 1u;
+    }
     if (in->fan == CTRL_FAN_AUTO
         && st->fan_run != 0u
         && st->fan_target_rpm > 0u) {
@@ -461,6 +466,8 @@ static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
 #define CTRL_AUTO_HOLD_PAST_TF  10
 /* Past the close threshold, zero total demand must last this long. */
 #define CTRL_AUTO_SAT_ZERO_S    120u
+/* Once satisfied, Automatic restarts at 0.1 °F short of the setpoint. */
+#define CTRL_AUTO_RESTART_TF    1
 
 static void auto_sat_disarm(ctrl_state_t *st)
 {
@@ -486,8 +493,9 @@ static void auto_sat_enter(ctrl_state_t *st, int demand)
 
 /* Cool/Heat fan SP latch.
    Fixed speeds still use the same open/close thresholds as the valve.
-   Automatic fan enters a satisfied stop, then restarts only on the
-   open threshold. Fan-only and dehum leave fan_sp_want = 1. */
+   Automatic fan enters a satisfied stop, then restarts when the room
+   is 0.1 °F short of the setpoint. Fan-only and dehum leave
+   fan_sp_want = 1. */
 static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
                                unsigned char emode)
 {
@@ -509,7 +517,7 @@ static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
             st->auto_emode = emode;
             auto_sat_enter(st, demand);
         } else if (st->auto_sat != 0u) {
-            if (demand >= (int)in->open_thresh_tf) {
+            if (demand >= CTRL_AUTO_RESTART_TF) {
                 st->auto_sat = 0u;
                 st->auto_zero_s = 0u;
             } else {
@@ -577,8 +585,6 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
         return;
     }
 
-    update_fan_sp_want(st, in, emode);
-
     if (in->fault_room != 0u || in->fault_coil != 0u) {
         blk = (unsigned char)(blk | CTRL_BLK_FAULT);
     }
@@ -635,6 +641,16 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
            No Cool “valve closed → min rpm” path. */
         run = 0u;
         target = 0u;
+    } else if (climate != 0u && in->fan == CTRL_FAN_AUTO
+               && in->valve_fitted != 0u && st->valve_on == 0u) {
+        /* Automatic waits for the valve, including minimum-off time.
+           Fixed speeds do not use this wait. */
+        run = 0u;
+        target = 0u;
+        st->pid_integ_tenth = 0L;
+        st->pid_i_tenth = 0;
+        st->pid_out_pct = 0u;
+        blk = (unsigned char)(blk | CTRL_BLK_VALVE);
     } else if ((blk & (CTRL_BLK_FAULT | CTRL_BLK_COIL | CTRL_BLK_VALVE
                        | CTRL_BLK_FREEZE | CTRL_BLK_COMFORT)) != 0u) {
         if (climate != 0u && (blk & CTRL_BLK_COIL) != 0u
@@ -883,6 +899,8 @@ void ctrl_tick_1s(ctrl_state_t *st, const ctrl_in_t *in)
     unsigned char force_close;
 
     emode = ctrl_effective_mode(in);
+    /* Decide the Automatic satisfied state before the valve request. */
+    update_fan_sp_want(st, in, emode);
 
     /* Override 30 min auto-clear (caller also clears ovrd_en in its copy). */
     if (in->ovrd_en != 0u) {
@@ -1031,8 +1049,13 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
     }
     st->pid_mode = emode;
 
-    /* While Automatic fan is satisfied, keep stored demand and output at 0. */
-    if (st->auto_sat != 0u) {
+    /* While Automatic fan is satisfied, or waiting for the valve, keep
+       stored demand and output at 0. */
+    if (st->auto_sat != 0u
+        || (in->fan == CTRL_FAN_AUTO
+            && in->valve_fitted != 0u
+            && st->valve_on == 0u
+            && (emode == CTRL_MODE_HEAT || emode == CTRL_MODE_COOL))) {
         pid_clear_store(st);
         st->pid_p_tenth = 0;
         st->pid_out_pct = 0u;

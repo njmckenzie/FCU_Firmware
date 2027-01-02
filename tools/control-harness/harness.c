@@ -756,19 +756,14 @@ static void test_pid_sat_antiwindup(void)
     expect_eq_u("sat integ frozen",
                 (unsigned int)(st.pid_integ_tenth == integ_at_sat), 1u);
 
-    /* Valve closed on the demand side must still hold I. A room fault
-       closes the valve and stops the fan without moving past the setpoint. */
+    /* A room fault closes the valve. Automatic then keeps stored demand
+       at 0 until the valve can open again. */
     in.fault_room = 1u;
     tick_n(&st, &in, 5u);
     expect_eq_c("fault valve closed", st.valve_on, 0u);
     expect_eq_c("fault fan off", st.fan_run, 0u);
-    expect_eq_c("fault hold_i", st.pid_hold_i, 1u);
-    i_at_sat = st.pid_i_tenth;
-    integ_at_sat = st.pid_integ_tenth;
     tick_n(&st, &in, 30u);
-    expect_eq_u("fault I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
-    expect_eq_u("fault integ frozen",
-                (unsigned int)(st.pid_integ_tenth == integ_at_sat), 1u);
+    expect_eq_l("fault store cleared while valve closed", st.pid_integ_tenth, 0L);
     expect_eq_c("fault fan still off", st.fan_run, 0u);
     expect_eq_u("fault rpm 0", st.fan_target_rpm, 0u);
 }
@@ -1522,8 +1517,8 @@ static void test_auto_satisfied_mode(const char *tag, unsigned char mode)
         in.coil_tf = 1000;
         at_sp = 680;
         past_tf = 683;
-        restart_tf = 675;
-        not_yet_tf = 676;
+        restart_tf = 679;
+        not_yet_tf = 680;
         flicker_a = 689;
         flicker_b = 690;
     } else {
@@ -1532,8 +1527,8 @@ static void test_auto_satisfied_mode(const char *tag, unsigned char mode)
         in.coil_tf = 450;
         at_sp = 680;
         past_tf = 677;
-        restart_tf = 685;
-        not_yet_tf = 684;
+        restart_tf = 681;
+        not_yet_tf = 680;
         flicker_a = 671;
         flicker_b = 670;
     }
@@ -1561,16 +1556,18 @@ static void test_auto_satisfied_mode(const char *tag, unsigned char mode)
     snprintf(name, sizeof(name), "%s stop store 0", tag);
     expect_eq_l(name, st.pid_integ_tenth, 0L);
 
-    /* Not yet at the open threshold: stay off. */
+    /* Still at the setpoint: stay off. */
     in.room_tf = not_yet_tf;
     tick_n(&st, &in, 20u);
-    snprintf(name, sizeof(name), "%s no restart before open", tag);
+    snprintf(name, sizeof(name), "%s stays off at setpoint", tag);
     expect_eq_c(name, st.fan_run, 0u);
 
     in.room_tf = restart_tf;
     tick_n(&st, &in, 2u);
-    snprintf(name, sizeof(name), "%s restart at open", tag);
+    snprintf(name, sizeof(name), "%s restart at 0.1 short", tag);
     expect_eq_c(name, st.fan_run, 1u);
+    snprintf(name, sizeof(name), "%s restart valve open", tag);
+    expect_eq_c(name, st.valve_on, 1u);
     snprintf(name, sizeof(name), "%s restart min rpm", tag);
     expect_eq_u(name, st.fan_target_rpm, in.fan_min_rpm);
 
@@ -1597,7 +1594,7 @@ static void test_auto_satisfied_mode(const char *tag, unsigned char mode)
     snprintf(name, sizeof(name), "%s after reset stops at 120", tag);
     expect_eq_c(name, st.fan_run, 0u);
 
-    /* Flicker across the 1.0 °F edge: one stop, no restart. */
+    /* Flicker between 0.9 °F and 1.0 °F past the setpoint: one stop, no restart. */
     ctrl_init(&st);
     in.room_tf = (mode == CTRL_MODE_HEAT) ? 660 : 700;
     tick_n(&st, &in, 30u);
@@ -1717,6 +1714,175 @@ static void test_auto_satisfied_stop(void)
     tick_n(&st, &in, 2u);
     expect_eq_c("comfort floor fan off", st.fan_run, 0u);
     expect_eq_c("comfort floor why", st.fan_why, CTRL_FW_OFF_COMFORT);
+
+    /* Restart requests the valve at 0.1 °F short, and waits out minimum-off. */
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 30u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    in.room_tf = 660;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("minoff setup valve", st.valve_on, 1u);
+    in.room_tf = 690;
+    tick_n(&st, &in, 3u);
+    expect_eq_c("minoff after stop valve closed", st.valve_on, 0u);
+    expect_eq_c("minoff after stop fan off", st.fan_run, 0u);
+    in.room_tf = 679;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("minoff wait valve still closed", st.valve_on, 0u);
+    expect_eq_c("minoff wait fan still off", st.fan_run, 0u);
+    expect_eq_l("minoff wait store 0", st.pid_integ_tenth, 0L);
+    expect_eq_u("minoff wait demand 0", st.pid_out_pct, 0u);
+    tick_n(&st, &in, 40u);
+    expect_eq_c("minoff done valve open", st.valve_on, 1u);
+    expect_eq_c("minoff done fan on", st.fan_run, 1u);
+
+    /* Fixed heat speed does not wait for minimum-off if the coil is useful. */
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 30u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.fan = CTRL_FAN_LOW;
+    in.mode = CTRL_MODE_HEAT;
+    in.heat_sp_f = 68u;
+    in.room_tf = 670;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 5u);
+    expect_eq_c("fixed heat valve open", st.valve_on, 1u);
+    expect_eq_c("fixed heat fan on", st.fan_run, 1u);
+    in.room_tf = 684;
+    tick_n(&st, &in, 3u);
+    expect_eq_c("fixed heat valve closed", st.valve_on, 0u);
+    expect_eq_c("fixed heat fan stopped past close", st.fan_run, 0u);
+    in.room_tf = 670;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("fixed heat valve still min-off", st.valve_on, 0u);
+    expect_eq_c("fixed heat fan runs with closed valve", st.fan_run, 1u);
+}
+
+/* Slow heat room. Minimum speed cannot hold a steady 8 F/hour loss.
+   A 1.5 F/hour loss is less than minimum speed can deliver. */
+static void heat_plant_step(double *room_f, double *coil_f,
+                            unsigned char valve_on, unsigned int rpm,
+                            double loss_f_per_h)
+{
+    double target;
+    double heat;
+
+    target = (valve_on != 0u) ? 105.0 : *room_f;
+    *coil_f += (target - *coil_f) * 0.02;
+    heat = 0.0;
+    if (valve_on != 0u && rpm > 0u) {
+        heat = ((double)rpm / 500.0) * (*coil_f - *room_f) * (4.0 / 3600.0) / 32.0;
+    }
+    *room_f += heat - (loss_f_per_h / 3600.0);
+}
+
+static void test_auto_settle_and_cycle(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    double room_f;
+    double coil_f;
+    unsigned int t;
+    unsigned int window;
+    unsigned int fan_on_s;
+    unsigned int rpm_sum;
+    unsigned int rpm_n;
+    double err_sum;
+    double room_min;
+    double room_max;
+    unsigned int starts;
+    unsigned char prev_run;
+    double mean_err;
+    double cycles_per_h;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    in.coil_tf = 640;
+    room_f = 64.0;
+    coil_f = 64.0;
+
+    window = 0u;
+    fan_on_s = 0u;
+    rpm_sum = 0u;
+    rpm_n = 0u;
+    err_sum = 0.0;
+    for (t = 0u; t < 21600u; t++) {
+        in.room_tf = (int)(room_f * 10.0 + 0.5);
+        in.coil_tf = (int)(coil_f * 10.0 + 0.5);
+        in.fan_meas_rpm = (st.fan_run != 0u) ? st.fan_target_rpm : 0u;
+        ctrl_tick_1s(&st, &in);
+        ctrl_tick_pid(&st, &in);
+        heat_plant_step(&room_f, &coil_f, st.valve_on, st.fan_target_rpm, 8.0);
+        if (t >= 18000u) {
+            window++;
+            if (st.fan_run != 0u) {
+                fan_on_s++;
+            }
+            rpm_sum += st.fan_target_rpm;
+            rpm_n++;
+            err_sum += room_f - 68.0;
+            if (in.room_tf < 679 || in.room_tf > 681) {
+                expect_eq_u("settle reading stays within 0.1", 0u, 1u);
+            }
+        }
+    }
+    mean_err = err_sum / (double)window;
+    printf("  settle sim: fan on %u/%u s, mean rpm %u, mean error %.3f F, room %.2f F\n",
+           fan_on_s, window, (rpm_n > 0u) ? (rpm_sum / rpm_n) : 0u, mean_err, room_f);
+    expect_eq_u("settle fan stays on", (fan_on_s == window) ? 1u : 0u, 1u);
+    expect_eq_u("settle speed above min",
+                ((rpm_sum / rpm_n) > in.fan_min_rpm + 50u) ? 1u : 0u, 1u);
+    expect_eq_u("settle no lasting offset",
+                (mean_err > -0.10 && mean_err < 0.10) ? 1u : 0u, 1u);
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    room_f = 67.5;
+    coil_f = 67.5;
+    room_min = 100.0;
+    room_max = 0.0;
+    starts = 0u;
+    prev_run = 0u;
+    for (t = 0u; t < 14400u; t++) {
+        in.room_tf = (int)(room_f * 10.0 + 0.5);
+        in.coil_tf = (int)(coil_f * 10.0 + 0.5);
+        in.fan_meas_rpm = (st.fan_run != 0u) ? st.fan_target_rpm : 0u;
+        ctrl_tick_1s(&st, &in);
+        ctrl_tick_pid(&st, &in);
+        heat_plant_step(&room_f, &coil_f, st.valve_on, st.fan_target_rpm, 1.5);
+        if (t >= 3600u) {
+            if (room_f < room_min) {
+                room_min = room_f;
+            }
+            if (room_f > room_max) {
+                room_max = room_f;
+            }
+            if (prev_run == 0u && st.fan_run != 0u) {
+                starts++;
+            }
+        }
+        prev_run = st.fan_run;
+    }
+    cycles_per_h = (double)starts / 3.0;
+    printf("  cycle sim: room %.2f to %.2f F, starts %u in 3 h, %.2f cycles/hour\n",
+           room_min, room_max, starts, cycles_per_h);
+    expect_eq_u("cycle repeats", (starts >= 2u) ? 1u : 0u, 1u);
 }
 
 static void run_unit_tests(void)
@@ -1754,6 +1920,7 @@ static void run_unit_tests(void)
     test_store_clear_and_hold();
     test_store_original_rules();
     test_auto_satisfied_stop();
+    test_auto_settle_and_cycle();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");
     } else {
