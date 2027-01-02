@@ -183,8 +183,8 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 | 28408 | Valve open threshold | tenths of °F | 5 |
 | 28409 | Valve close threshold | tenths of °F | 3 |
 | 28410 | Valve close delay at minimum fan | seconds | 300 |
-| 28411 | Valve minimum on time | seconds | 300 |
-| 28412 | Valve minimum off time | seconds | 300 |
+| 28411 | Valve minimum on time | seconds | 300; write max 3600; oversized saved values clamp to 3600 |
+| 28412 | Valve minimum off time | seconds | 300; write max 3600; oversized saved values clamp to 3600 |
 | 28413 | Humidity band | % RH | 3 |
 | 28414 | Dehumidify temperature floor | whole °F | 68 |
 | 46814 | PID output | % | read only |

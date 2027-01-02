@@ -292,6 +292,65 @@ int main(void)
         expect_eq("v1 ti capped", ram.ti_s, 65535u);
     }
 
+    /* An oversized saved valve timer is clamped. The image is still
+       loaded, and the other settings are kept. */
+    defaults(&want);
+    want.kp_x100 = 800u;
+    want.ti_s = 8u;
+    want.td_s = 1u;
+    want.pid_interval_s = 12u;
+    want.close_delay_s = 90u;
+    want.min_on_s = 7200u;
+    want.min_off_s = 45u;
+    want.humid_band = 4u;
+    want.dehum_floor_f = 70u;
+    want.gain_ref_f = 6u;
+    want.coil_on_f = 12u;
+    want.coil_off_f = 6u;
+    want.dew_margin_tf = 15u;
+    want.fan_min_run_s = 90u;
+    want.dht_pin = 0u;
+    climate_blob_pack(blob, &want);
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL oversized min-on timer rejected the saved image\n");
+        g_fail = 1;
+    } else {
+        want.min_on_s = CLIMATE_VALVE_TIMER_MAX_S;
+        expect_eq("oversized min on clamped", ram.min_on_s, CLIMATE_VALVE_TIMER_MAX_S);
+        expect_same("oversized min on kept", &ram, &want);
+    }
+
+    defaults(&want);
+    want.kp_x100 = 1500u;
+    want.close_delay_s = 120u;
+    want.min_on_s = 60u;
+    want.min_off_s = 65535u;
+    want.gain_ref_f = 7u;
+    climate_blob_pack(blob, &want);
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL oversized min-off timer rejected the saved image\n");
+        g_fail = 1;
+    } else {
+        want.min_off_s = CLIMATE_VALVE_TIMER_MAX_S;
+        expect_eq("oversized min off clamped", ram.min_off_s, CLIMATE_VALVE_TIMER_MAX_S);
+        expect_same("oversized min off kept", &ram, &want);
+    }
+
+    /* 3600 seconds is inside the limit and stays as saved. */
+    defaults(&want);
+    want.min_on_s = CLIMATE_VALVE_TIMER_MAX_S;
+    want.min_off_s = CLIMATE_VALVE_TIMER_MAX_S;
+    climate_blob_pack(blob, &want);
+    defaults(&ram);
+    if (climate_blob_unpack(blob, &ram) == 0u) {
+        printf("FAIL 3600 second timers unpack\n");
+        g_fail = 1;
+    } else {
+        expect_same("3600 second timers", &ram, &want);
+    }
+
     /* Version 2 loads as saved and is not converted again. */
     defaults(&want);
     want.kp_x100 = 1000u;
