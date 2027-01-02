@@ -196,6 +196,8 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **46982** | R | DHT EXTI edge count (debug) |
 | **46983** | R | DHT pin mirror (0=PB0, 1=PD1) |
 | **46984** | R | SWIM state: bit0=SWD applied, bit1=Power-hold skip |
+| **46985** | R | Reset cause from RST_SR at this boot. Bit 1 is the independent-watchdog flag. |
+| **46986** | R | Watchdog restart count, saved in the external EEPROM. |
 | **28508** | R/W | DHT pin select: **0 = CN6/PB0**, **1 = PROG1 SWIM/PD1** |
 | **28328** | R/W | Room temp source: 0 thermistor, 1 DHT22. A healthy DHT22 used as the room source does not raise P4 when the room thermistor is missing. If the DHT22 fails, control falls back to a good thermistor and this setting stays 1. |
 | **28329** | R/W | Humidity target % RH (default 50) |
