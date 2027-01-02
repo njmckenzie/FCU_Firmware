@@ -748,14 +748,164 @@ static void test_pid_sat_antiwindup(void)
     expect_eq_u("sat integ frozen",
                 (unsigned int)(st.pid_integ_tenth == integ_at_sat), 1u);
 
-    /* Valve closed must still hold I (existing path). */
-    in.room_tf = 730; /* above heat SP → close */
+    /* Valve closed on the demand side must still hold I. A room fault
+       closes the valve and stops the fan without moving past the setpoint. */
+    in.fault_room = 1u;
     tick_n(&st, &in, 5u);
-    expect_eq_c("valve closed", st.valve_on, 0u);
-    expect_eq_c("valve hold_i", st.pid_hold_i, 1u);
+    expect_eq_c("fault valve closed", st.valve_on, 0u);
+    expect_eq_c("fault fan off", st.fan_run, 0u);
+    expect_eq_c("fault hold_i", st.pid_hold_i, 1u);
     i_at_sat = st.pid_i_tenth;
+    integ_at_sat = st.pid_integ_tenth;
     tick_n(&st, &in, 30u);
-    expect_eq_u("valve I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
+    expect_eq_u("fault I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
+    expect_eq_u("fault integ frozen",
+                (unsigned int)(st.pid_integ_tenth == integ_at_sat), 1u);
+    expect_eq_c("fault fan still off", st.fan_run, 0u);
+    expect_eq_u("fault rpm 0", st.fan_target_rpm, 0u);
+}
+
+/* Morning recovery fills stored Auto demand. After the room sits at or
+   past the setpoint the store falls. A later 0.5 °F dip then asks for a
+   low speed, not the leftover maximum. Cool and Heat both do this. */
+static void recover_auto_demand(ctrl_state_t *st, ctrl_in_t *in)
+{
+    unsigned int n;
+
+    for (n = 0u; n < 600u; n++) {
+        tick_n(st, in, 1u);
+        if (st->pid_out_pct >= 100u && st->pid_integ_tenth > 200) {
+            break;
+        }
+    }
+}
+
+static void wind_store_down(ctrl_state_t *st, ctrl_in_t *in)
+{
+    unsigned int n;
+    int start;
+
+    start = st->pid_integ_tenth;
+    for (n = 0u; n < 900u; n++) {
+        tick_n(st, in, 1u);
+        if (st->pid_integ_tenth < start && st->pid_integ_tenth <= 20) {
+            break;
+        }
+    }
+}
+
+static void test_pid_integ_winddown_mode(const char *tag, unsigned char mode)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    int integ_high;
+    int integ_after_sp;
+    int integ_wound;
+    unsigned int rpm_dip;
+    char name[64];
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = mode;
+    in.fan = CTRL_FAN_AUTO;
+    in.pid_interval_s = 10u;
+    in.ti_s = 5u;
+    in.kp_x100 = 1000u;
+
+    if (mode == CTRL_MODE_HEAT) {
+        in.heat_sp_f = 72u;
+        in.room_tf = 670;  /* 5.0 °F below heat SP */
+        in.coil_tf = 1000; /* useful heat coil */
+    } else {
+        in.cool_sp_f = 72u;
+        in.room_tf = 770;  /* 5.0 °F above cool SP */
+        in.coil_tf = 450;  /* useful cool coil */
+    }
+
+    recover_auto_demand(&st, &in);
+    snprintf(name, sizeof(name), "%s morning out high", tag);
+    expect_eq_u(name, st.pid_out_pct >= 90u ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s morning integ high", tag);
+    expect_eq_u(name, st.pid_integ_tenth > 200 ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s morning fan on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    integ_high = st.pid_integ_tenth;
+
+    /* Past the close threshold so the climate fan stops. */
+    if (mode == CTRL_MODE_HEAT) {
+        in.room_tf = 724; /* 0.4 °F above heat SP */
+    } else {
+        in.room_tf = 716; /* 0.4 °F below cool SP */
+    }
+    tick_n(&st, &in, 15u);
+    snprintf(name, sizeof(name), "%s SP fan off", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+    snprintf(name, sizeof(name), "%s SP rpm 0", tag);
+    expect_eq_u(name, st.fan_target_rpm, 0u);
+    snprintf(name, sizeof(name), "%s SP why", tag);
+    expect_eq_c(name, st.fan_why, CTRL_FW_OFF_SP);
+    integ_after_sp = st.pid_integ_tenth;
+    snprintf(name, sizeof(name), "%s SP store still present", tag);
+    expect_eq_u(name, integ_after_sp > 0 ? 1u : 0u, 1u);
+
+    tick_n(&st, &in, 40u);
+    snprintf(name, sizeof(name), "%s store falling", tag);
+    expect_eq_u(name, (st.pid_integ_tenth < integ_after_sp) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s store below morning", tag);
+    expect_eq_u(name, (st.pid_integ_tenth < integ_high) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s still off while winding", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+    snprintf(name, sizeof(name), "%s still 0 rpm while winding", tag);
+    expect_eq_u(name, st.fan_target_rpm, 0u);
+
+    wind_store_down(&st, &in);
+    integ_wound = st.pid_integ_tenth;
+    snprintf(name, sizeof(name), "%s store wound down", tag);
+    expect_eq_u(name, (integ_wound <= 20) ? 1u : 0u, 1u);
+
+    /* 0.5 °F back onto the demand side. */
+    if (mode == CTRL_MODE_HEAT) {
+        in.room_tf = 715;
+    } else {
+        in.room_tf = 725;
+    }
+    tick_n(&st, &in, 15u);
+    rpm_dip = st.fan_target_rpm;
+    snprintf(name, sizeof(name), "%s dip fan on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    snprintf(name, sizeof(name), "%s dip not max rpm", tag);
+    expect_eq_u(name, (rpm_dip < in.fan_max_rpm) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s dip low rpm", tag);
+    expect_eq_u(name, (rpm_dip > 0u && rpm_dip <= 800u) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s dip not 100 pct", tag);
+    expect_eq_u(name, (st.pid_out_pct < 100u) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s store grows from wound value", tag);
+    expect_eq_u(name, (st.pid_integ_tenth >= integ_wound) ? 1u : 0u, 1u);
+
+    /* Fault at the later satisfied room still keeps outputs safe. */
+    if (mode == CTRL_MODE_HEAT) {
+        in.room_tf = 724;
+    } else {
+        in.room_tf = 716;
+    }
+    in.fault_room = 1u;
+    tick_n(&st, &in, 5u);
+    snprintf(name, sizeof(name), "%s fault fan off", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+    snprintf(name, sizeof(name), "%s fault rpm 0", tag);
+    expect_eq_u(name, st.fan_target_rpm, 0u);
+    snprintf(name, sizeof(name), "%s fault valve closed", tag);
+    expect_eq_c(name, st.valve_on, 0u);
+}
+
+static void test_pid_integ_winddown(void)
+{
+    test_pid_integ_winddown_mode("heat", CTRL_MODE_HEAT);
+    test_pid_integ_winddown_mode("cool", CTRL_MODE_COOL);
 }
 
 /* W14: gain scheduling (28415) scales Kp by ref/(coil−room), clamp 0.5..2.0.
@@ -835,6 +985,7 @@ static void run_unit_tests(void)
     test_cool_hot_coil_blocks_fan();
     test_heat_comfort_floor();
     test_pid_sat_antiwindup();
+    test_pid_integ_winddown();
     test_gain_scheduling();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");

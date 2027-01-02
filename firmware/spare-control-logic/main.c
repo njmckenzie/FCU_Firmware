@@ -31,6 +31,11 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 484: While the room is at or past the active Cool or Heat
+   setpoint, stored Automatic-fan demand winds down over time. A
+   later small dip starts from that reduced store. The fan still
+   stops at the setpoint. Faults still close the valve and stop the fan.
+
    FW 483: While 28328 = 1 and the DHT22 is healthy, a missing room
    thermistor does not raise P4. Room temperature follows the DHT22.
    If the DHT22 fails, control falls back to a good thermistor and
@@ -297,7 +302,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       483u   /* 4.83 — healthy DHT22 room source ignores a missing thermistor */
+#define FW_VERSION       484u   /* 4.84 — stored Auto demand winds down at the setpoint */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */

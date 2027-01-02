@@ -5,6 +5,7 @@ Updated Dec 1, 2026 — align control / IR / Modbus / faults with spare image th
 Updated Dec 17, 2026 — spare image **FW479**. Each digit and the lamp group stay on for about 1 ms, and one scan takes about 4 ms. A settings save keeps that scan running (since FW478). Fan-only mode lights the Cool and Heat lamps at about one quarter brightness, and ultra-low fan speed lights all three speed lamps at about one quarter brightness (since FW477).
 Updated Dec 19, 2026 — spare image **FW482**. The inner fan loop averages tach periods, and holdings **28421–28432** tune that loop and its duty seeds. Those values save to EEPROM.
 Updated Dec 30, 2026 — spare image **FW483**. While **28328 = 1** and the DHT22 is healthy, a missing room thermistor does not raise **P4**. If the DHT22 fails, control still falls back to a good thermistor. If both room readings are bad, or **28328 = 0** and the thermistor is missing, **P4** still closes the valve and stops the fan.
+Updated Dec 31, 2026 — spare image **FW484**. While the room is at or past the active Cool or Heat setpoint, stored Automatic-fan demand winds down over time. The fan still stops at the setpoint.
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -143,7 +144,7 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 ### Fan
 
 - **Continuous speed**, any rpm between a minimum and a maximum (starting points 500 and 1600 rpm), held by the existing tach loop. Not limited to the four original steps.
-- **Auto fan = PID mode:** the PID runs about every 10 s on the 0.1-degree room reading; its 0–100 % output maps linearly to fan rpm between the minimum and maximum. The integral term has anti-windup and is held while the valve is closed.
+- **Auto fan = PID mode:** the PID runs about every 10 s on the 0.1-degree room reading; its 0–100 % output maps linearly to fan rpm between the minimum and maximum. The integral term has anti-windup and is held while the valve is closed and the room still needs heating or cooling. While the room is at or past the active setpoint, the stored demand winds down over time instead of staying at the last recovery level.
 - **Fixed speeds:** the Fan button still steps through ultra-low, low, medium, high and auto. Over Modbus, any custom rpm can be set. A fixed speed uses the simple on/off valve rule.
 - **Fan start (coil usefulness):** replaced by a coil-usefulness rule for heating and cooling. The fan may run only when the coil is useful: in heating, coil − room ≥ the on difference (starting point 10 °F); in cooling, room − coil ≥ the on difference. It stops when the difference falls to the off difference (starting point 5 °F), with a minimum run time (starting point 2 min) so it doesn't flicker on and off as the slow valve opens or as the running fan cools the coil. It starts at minimum speed. The PID's integral is held while the fan is blocked.
 - **Setpoint gate (climate modes):** when Cool/Heat/Auto SP demand is satisfied, fan target is **0** (not “Cool keeps min rpm with valve closed”). Dehumidify: fan stops unless valve open, RH above target, and dew gate OK. Heating also still respects coil usefulness (fan stops once the coil is no longer useful).
@@ -284,7 +285,7 @@ Four tools, each for a different stage:
 
 | Address | Content | Units |
 | --- | --- | --- |
-| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 483, which means 4.83. |
+| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 484, which means 4.84. |
 | 46902 | Time since start | minutes (wraps at 65535) |
 | 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |
