@@ -2,7 +2,7 @@
 
 This guide is for installers, building operators, and Home Assistant integrators.
 
-The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **490**. On a live unit, read register **46901** to see which version is actually running.
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **491**. On a live unit, read register **46901** to see which version is actually running.
 
 This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#12-further-reading).
 
@@ -430,7 +430,7 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46811 | Humidity | The value is in tenths of a percent relative humidity. 552 means 55.2 percent. |
 | 46812 | DHT22 temperature | This is always the external sensor. It reads 32767 when the reading is not valid. |
 | 46813 | DHT22 fault | 1 means the sensor is unhealthy and dehumidify is locked out. |
-| 46901 | Firmware version | The current spare image returns 490. |
+| 46901 | Firmware version | The current spare image returns 491. |
 
 ### Other input registers (not listed above)
 
@@ -651,7 +651,7 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 ### Safe behavior (replacement firmware)
 
-These rules apply on the current spare image (version 490) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
+These rules apply on the current spare image (version 491) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
@@ -764,7 +764,7 @@ Confirm **RST**, **GND**, and **SWIM** are on the pins labeled for this chip, th
 
 1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
 2. Restore any DHT22 wiring only after programming is finished.
-3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **490**.
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **491**.
 4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
 5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
 

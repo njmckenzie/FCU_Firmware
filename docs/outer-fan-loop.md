@@ -1,6 +1,6 @@
 # Outer fan loop
 
-This note describes the outer fan loop on spare image **FW490**. Register **46901** returns **490**.
+This note describes the outer fan loop on spare image **FW491**. Register **46901** returns **491**.
 
 The outer loop runs only when the fan setting is **Automatic**. It looks at the room temperature and chooses a demand. That demand becomes a target fan speed. A separate inner loop then drives the fan to that target.
 

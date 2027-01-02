@@ -31,14 +31,17 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 491: Register 46901 returns 491. A freeze, a room fault, or a
+   cooling or dehumidify coil fault closes the valve at once, even
+   while minimum-on is running, and then starts the full minimum-off
+   time. A normal power-off still waits out minimum-on. PI tuning is
+   unchanged.
+
    FW 490: Once Automatic fan is satisfied, the valve closes after
-   the close delay. A freeze, a room fault, or a cooling or dehumidify
-   coil fault closes the valve at once, even while minimum-on is
-   running, and then starts the full minimum-off time. A normal
-   power-off still waits out minimum-on. Invalid saved setpoint limits
-   and setpoints are replaced with the safe defaults. A limit write
-   that would put the lower limit above the upper limit is rejected.
-   PI tuning is unchanged.
+   the close delay. Invalid saved setpoint limits and setpoints are
+   replaced with the safe defaults. A limit write that would put the
+   lower limit above the upper limit is rejected. PI tuning is unchanged.
+   An earlier image with the later safety close also reported 490.
 
    FW 489: Automatic fan stops when the room is satisfied.
    It stops after the close threshold and 2 minutes of zero demand,
@@ -349,7 +352,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       490u   /* 4.90 — satisfied valve close, safe saved limits */
+#define FW_VERSION       491u   /* 4.91 — safety close at once, then minimum-off */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
