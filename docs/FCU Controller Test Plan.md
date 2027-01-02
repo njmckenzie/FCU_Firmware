@@ -14,7 +14,7 @@ Updated Dec 1, 2026 — campaign status through **FW469**: **B01–B19 Passed**;
 | **B21** | Not Pass-marked. Expect text that **46903** is reset cause is **wrong for the spare image**: **46903** currently reports the **HSE/clock flag** (1 = HSE), not power-up/programmer codes. Re-score only after the register is retargeted or the Expected column is rewritten |
 | **B22+** / seasons / unit | Still open; see open caveats below |
 
-The campaign rows above were scored through FW469. The current spare tip is FW482. Confirm **46901** on the board you are testing. Modbus temperatures default to tenths of a degree Fahrenheit unless **28420 = 0**.
+The campaign rows above were scored through FW469. The current spare tip is FW487. Confirm **46901** on the board you are testing. Modbus temperatures default to tenths of a degree Fahrenheit unless **28420 = 0**.
 
 ## How to use the matrix
 
@@ -67,7 +67,7 @@ The fan coil's behavior depends on the water the CX34 sends, so the seasons are 
 These were the old SPEC GAP / CONFLICT notes. Scoring calls below match the live spare image through FW469.
 
 1. **Cooling fan after the valve closes (S03).**  
-   Cool/Heat/Auto climate fan follows **SP demand** (FW416+). When the setpoint is achieved, fan target is **0**.  
+   Fixed Cool/Heat/Auto climate fan speeds follow **SP demand**. When the setpoint is achieved, a fixed-speed target is **0**. From FW487, Automatic fan stays on near the setpoint and holds a steady speed.   
    **Expect for S03:** fan off while SP satisfied, even if the coil is still useful.
 
 2. **Valve with wrong-temperature water (SA04).**  
@@ -105,7 +105,7 @@ Leave a blank line between items when you take notes.
 
 1. Mains unplugged. Korad **12 V**, about **0.3 A** limit, on **EC6+**. Do not run Korad and ST-LINK **PROG1 +5 V** together.
 
-2. Modbus: slave address **15**, **9600 8N1**. Confirm input register **46901**. The current spare image returns **482**.
+2. Modbus: slave address **15**, **9600 8N1**. Confirm input register **46901**. The current spare image returns **487**.
 
 3. Tach path: signal generator **3 V** square wave, through **470 Ω–1 kΩ**, into **IC4 pin 1**. Ground to the **CN2 blue-wire / tach-return** side. Start the generator before power-up. Useful range about 5 Hz–1 kHz.
 
@@ -151,7 +151,7 @@ With Kp = 1000 and Ti off, a **4 °F** error is about **40 % → 940 rpm**. Reac
 
 ### Cooling with setpoint achieved (valve closed)
 
-Fan target **0** (FW 416+). Fan why-code **8** = `OFF_SP` (no climate demand). Do not expect Cool min-after-valve-close.
+A fixed fan speed still targets **0** (FW 416+). Fan why-code **8** = `OFF_SP` (no climate demand). Do not expect Cool min-after-valve-close for a fixed speed. From FW487, Automatic fan stays on near the setpoint and holds a steady speed instead of taking that close-side stop.
 
 ### Fixed speeds (matrix B06–B09)
 

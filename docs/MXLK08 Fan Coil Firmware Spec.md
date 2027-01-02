@@ -4,6 +4,12 @@ Nov 23, 2026 · @Nate
 Updated Dec 1, 2026 — align control / IR / Modbus / faults with spare image through **FW469** (see `firmware/spare-control-logic`).  
 Updated Dec 17, 2026 — spare image **FW479**. Each digit and the lamp group stay on for about 1 ms, and one scan takes about 4 ms. A settings save keeps that scan running (since FW478). Fan-only mode lights the Cool and Heat lamps at about one quarter brightness, and ultra-low fan speed lights all three speed lamps at about one quarter brightness (since FW477).
 Updated Dec 19, 2026 — spare image **FW482**. The inner fan loop averages tach periods, and holdings **28421–28432** tune that loop and its duty seeds. Those values save to EEPROM.
+Updated Dec 30, 2026 — spare image **FW483**. While **28328 = 1** and the DHT22 is healthy, a missing room thermistor does not raise **P4**. If the DHT22 fails, control still falls back to a good thermistor. If both room readings are bad, or **28328 = 0** and the thermistor is missing, **P4** still closes the valve and stops the fan.
+Updated Dec 31, 2026 — spare image **FW484**. While the room is at or past the active Cool or Heat setpoint, stored Automatic-fan demand winds down over time. The fan still stops at the setpoint.
+Updated Dec 31, 2026 — spare image **FW485**. Holdings **28408** and **28409** save to EEPROM. A write stays after a power cycle. The defaults stay 5 and 3 tenths of a degree. Fan start and stop still use those two values the same way.
+Updated Dec 31, 2026 — spare image **FW486**. Holdings **28401–28404**, **28410–28419**, and **28508** save to EEPROM. A write stays after a power cycle. The defaults stay the same. After a restart, **28411** and **28412** come back as 300 seconds when they were never changed. Control still uses those holdings the same way.
+Updated Jan 1, 2027 — spare image **FW487**. Automatic fan stays on near the active setpoint and settles at the speed that holds that setpoint. The room may swing a little around that setpoint. As the room approaches, the fan slows. While the room is still away from the setpoint, including inside 0.5 °F, stored demand keeps adjusting. A start begins at minimum speed. Fixed speeds still stop on the close side of the setpoint. Faults still stop the fan. A cooling coil fault still closes the valve.
+Updated Jan 1, 2027 — spare image **FW488**. Automatic-fan stored demand changes by Kp times the error times the update interval, divided by Ti. The defaults are Kp 2000 and Ti 900 seconds. Td is saved and has no effect. A previous climate image is accepted and migrated. Rolling back to older firmware rejects the new climate image and loads that firmware's climate defaults.
 
 What the replacement firmware for the MXLK08-P10 board must reproduce from the original Chiltrix CXI controller, with planned simplifications. Source: Chiltrix CXI Hydronic Fan Coil manual (2021), checked against bench tests.
 
@@ -114,11 +120,11 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 - **Auto mode:** parameters 05 and 06 are removed. Auto mode uses the cooling and heating setpoints (03 and 04), i.e. whatever was last set in Cool and Heat modes.
 - **Dehumidify mode:** kept, as cooling with the fan at ultra-low speed (the original fixed it at Low). Available from the panel, the remote and Modbus (mode 2).
 - **Dehumidify valve control:** driven by humidity, from an external temperature and humidity sensor that plugs into the board.
-- **Climate fan setpoint gate (FW416+):** in Cool, Heat, and Auto (effective heat/cool), the fan runs only while there is setpoint demand (same open/close hysteresis as the valve). When the room has achieved the setpoint, fan target is **0**, including fixed Low/Med/High. The old Cool “valve closed → keep running at minimum” path is removed. Fan-only is unchanged. Dehumidify still stops the fan when the valve is closed or humidity/dew gates fail.
+- **Climate fan setpoint gate:** in Cool, Heat, and Auto (effective heat/cool), a **fixed** fan speed runs only while there is setpoint demand (same open/close hysteresis as the valve). When the room has achieved the setpoint, a fixed-speed target is **0**. From **FW487**, Automatic fan stays on near the active setpoint and holds a steady speed, with a small swing around the setpoint. Automatic fan may stop after the room is a full degree past the setpoint. The old Cool “valve closed → keep running at minimum” path is removed for fixed speeds. Fan-only is unchanged. Dehumidify still stops the fan when the valve is closed or humidity/dew gates fail.
 - **Control logic:** PID-style continuous fan with an on/off valve (Option C), as implemented in `firmware/control`.
 - **Freeze protection (decided):** in cooling and dehumidify, close the valve if the coil drops below 36 °F and reopen it above about 41 °F.
 - **External temperature and humidity sensor:** DHT22 (AM2302) on CN6. Data on CN6 pin 2 (through a 2.4k series resistor to STM8 pin 21, PB0; a 10k pull-up to +5 V sits on the connector side, via the IC3 pin 1 node; no filter capacitor), ground on CN6 pin 1, +5 V from the PROG1 header. Readings: humidity and temperature in tenths, at most one reading every 2 s. The firmware times the sensor's pulses with a port-B pin-change interrupt and a free-running timer, so Modbus traffic isn't disturbed.
-- **Room temperature source (new parameter 21):** 0 = built-in room thermistor, 1 = external DHT22. If the DHT22 is selected but stops giving valid readings, control falls back to the thermistor and flags a sensor fault.
+- **Room temperature source (new parameter 21):** 0 = built-in room thermistor, 1 = external DHT22. If the DHT22 is selected but stops giving valid readings, control falls back to the thermistor and flags the DHT22 fault. While the DHT22 is selected and healthy, a missing room thermistor does not raise **P4**. The room thermistor may be absent only while the DHT22 is healthy. If both room readings fail, raise **P4**, close the valve, and stop the fan.
 - **Dehumidify lockout:** dehumidify is only available while the DHT22 is giving valid readings. Otherwise the M button skips it, the remote's request is ignored, and a Modbus write of mode 2 returns exception 03. If the sensor drops out during dehumidify, the unit switches to cooling and flags the fault.
 
 **Still to decide:**
@@ -142,10 +148,10 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 ### Fan
 
 - **Continuous speed**, any rpm between a minimum and a maximum (starting points 500 and 1600 rpm), held by the existing tach loop. Not limited to the four original steps.
-- **Auto fan = PID mode:** the PID runs about every 10 s on the 0.1-degree room reading; its 0–100 % output maps linearly to fan rpm between the minimum and maximum. The integral term has anti-windup and is held while the valve is closed.
+- **Auto fan = PID mode:** the PID runs about every 10 s on the 0.1-degree room reading; its 0–100 % output maps linearly to fan rpm between the minimum and maximum. The integral term has anti-windup and is held while the valve is closed and the room still needs heating or cooling. As the room approaches the setpoint, leftover stored demand winds down so the fan slows. Near the setpoint the fan stays on and settles at the speed that holds the setpoint. While the room is still away from the setpoint, including inside 0.5 °F, stored demand keeps adjusting. At the setpoint, stored demand holds. A start begins at minimum speed.
 - **Fixed speeds:** the Fan button still steps through ultra-low, low, medium, high and auto. Over Modbus, any custom rpm can be set. A fixed speed uses the simple on/off valve rule.
 - **Fan start (coil usefulness):** replaced by a coil-usefulness rule for heating and cooling. The fan may run only when the coil is useful: in heating, coil − room ≥ the on difference (starting point 10 °F); in cooling, room − coil ≥ the on difference. It stops when the difference falls to the off difference (starting point 5 °F), with a minimum run time (starting point 2 min) so it doesn't flicker on and off as the slow valve opens or as the running fan cools the coil. It starts at minimum speed. The PID's integral is held while the fan is blocked.
-- **Setpoint gate (climate modes):** when Cool/Heat/Auto SP demand is satisfied, fan target is **0** (not “Cool keeps min rpm with valve closed”). Dehumidify: fan stops unless valve open, RH above target, and dew gate OK. Heating also still respects coil usefulness (fan stops once the coil is no longer useful).
+- **Setpoint gate (climate modes):** when Cool/Heat/Auto SP demand is satisfied, a **fixed** fan target is **0** (not “Cool keeps min rpm with valve closed”). Automatic fan holds near the setpoint instead of stopping at that close edge. Dehumidify: fan stops unless valve open, RH above target, and dew gate OK. Heating also still respects coil usefulness (fan stops once the coil is no longer useful). Faults still stop the fan.
 - **Maximum speed:** the original lists a "top" speed (46803 = 5) above high. Whether the motor can safely go above 1600 rpm is still to be tested.
 - **Weather-compensated supply water:** the heat pump lowers the water temperature in mild weather, so each % of fan delivers less heat. Optional gain scheduling: while the valve is open, scale Kp by (reference ΔT) ÷ (coil temperature − room temperature), clamped to 0.5×–2×. The coil sensor stands in for supply water temperature, so no outdoor sensor is needed.
 - **Parameter 07 vs. low water temperature:** with the coil-usefulness rule, parameter 07 becomes an optional absolute comfort floor for heating (0 = off). If used, it must sit below the lowest supply temperature on the heat pump's curve, or the fan never starts in mild weather.
@@ -167,9 +173,9 @@ The new firmware keeps the original's panel and menu but measures finer and drop
 | Address | Content | Units | Starting point |
 | --- | --- | --- | --- |
 | 28329 | Humidity target (parameter 22) | % RH | 50 |
-| 28401 | PID proportional gain (Kp) | × 0.01 | **1000** (10.00 %/°F; was 200) |
-| 28402 | PID integral time | seconds | **5** (was 120; tune on the unit) |
-| 28403 | PID derivative time | seconds | 0 (start as PI) |
+| 28401 | PID proportional gain (Kp) | × 0.01 | **2000** (20.00 %/°F) |
+| 28402 | PID integral time | seconds | **900** |
+| 28403 | PID derivative time | seconds | 0. Saved and readable. It has no effect. |
 | 28404 | PID update interval | seconds | 10 |
 | 28405 | Fan minimum speed | rpm | 500 |
 | 28406 | Fan maximum speed | rpm | 1600 |
@@ -242,7 +248,7 @@ One program on the STM8S105S6 (32 KB flash, 2 KB RAM), written in C and built wi
 | Settings | PB6 SDA (15), PB5 SCL (16) | EEPROM at address 0x50 over bit-banged I2C. All settings in one block with a version number and checksum; written only when something changed; factory defaults if the checksum fails |
 | IR remote | PE0 (36) | Gree-like state decode (FW467+): absolute °F from **b4** (`(b4 & 0x3F) + 60`, bit7 set), sticky panel units from **b4 bit6** (1 = °C), reject unless **b1** °C nibble matches `trunc((°F−32)×5/9)`. NEC learn map still available for Power/Mode/Fan/Up/Down |
 | Control | — | Modes, setpoints, PID, valve rule, coil-usefulness, climate SP gate, dehumidify, freeze guard, as in Control logic |
-| Fault display | — | **P4** room sensor, **P5** coil sensor (FW469 shows P5 on the digits), **E0** fan tach. Room fault closes valve and stops fan; coil fault closes valve in cool/dehum and stops fan |
+| Fault display | — | **P4** room sensor, **P5** coil sensor (FW469 shows P5 on the digits), **E0** fan tach. Room fault closes valve and stops fan; coil fault closes valve in cool/dehum and stops fan. From FW483, a healthy DHT22 used as the room source does not raise **P4** when the room thermistor is missing |
 
 ### Measurement resolution
 
@@ -283,7 +289,7 @@ Four tools, each for a different stage:
 
 | Address | Content | Units |
 | --- | --- | --- |
-| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 482, which means 4.82. |
+| 46901 | Firmware version | The register returns the version times 100. The current spare image returns 488, which means 4.88. |
 | 46902 | Time since start | minutes (wraps at 65535) |
 | 46903 | Clock / HSE flag on spare image (not reset cause) | **1** = HSE running (current spare FW). Spec originally planned reset-cause codes; do not score B21 against those until the register is retargeted |
 | 46904 | Longest main-loop pass since start | microseconds |
@@ -367,7 +373,7 @@ Source: Chiltrix "CXI-35005-310586 Modbus protocol", version 1.0. The new firmwa
 | 28319 | 12 | Display units | 0 °C, 1 °F | Keep. Changes the panel only; Modbus units are set by 28420 |
 | 28320 | 13 | Main controller | 0 / 1 | Drop: reads 1 (standalone) |
 | 28321 | 14 | Unit address | 1–99, default 15 | Keep. A new address takes effect after the reply is sent |
-| 28328 | 21 | Room temperature source | — (new) | New. 0 = thermistor, 1 = DHT22. Address follows the original pattern: register = 28307 + parameter number |
+| 28328 | 21 | Room temperature source | — (new) | New. 0 = thermistor, 1 = DHT22. Address follows the original pattern: register = 28307 + parameter number. From FW483, value 1 with a healthy DHT22 does not raise P4 when the room thermistor is missing. |
 
 ### Input registers (read 04)
 
@@ -396,7 +402,7 @@ Source: Chiltrix "CXI-35005-310586 Modbus protocol", version 1.0. The new firmwa
 - **EEPROM wear:** a value is saved only when it actually changes, so frequent writes from home automation don't wear out the EEPROM.
 - **Own echo:** the RS-485 receiver is always on, so the firmware ignores bytes it hears while it is transmitting.
 - **End of a message:** 3.5 characters of silence, about 4 ms at 9600 baud.
-- **Sensor faults:** room open/short → **P4**, **46809 = 1**, temps **32767**, valve closed, fan off. Coil open/short → **P5** on the digits (FW469), **46810 = 1**, valve closed in cooling, fan off.
+- **Sensor faults:** room open/short → **P4**, **46809 = 1**, temps **32767**, valve closed, fan off. From FW483, **P4** follows the selected room reading: a healthy DHT22 used as the room source ignores a missing room thermistor. If the DHT22 fails and the thermistor is also missing, **P4** still applies. Coil open/short → **P5** on the digits (FW469), **46810 = 1**, valve closed in cooling, fan off.
 
 ### Manual issues to check with a capture
 

@@ -31,6 +31,25 @@ static int iclamp(int v, int lo, int hi)
     return v;
 }
 
+void ctrl_select_room(unsigned char room_src,
+                      unsigned char therm_ok, int therm_tf,
+                      unsigned char dht_ok, int dht_tf,
+                      int *room_tf, unsigned char *fault_room)
+{
+    if (room_src == 1u && dht_ok != 0u) {
+        *room_tf = dht_tf;
+        *fault_room = 0u;
+        return;
+    }
+    if (therm_ok != 0u) {
+        *room_tf = therm_tf;
+        *fault_room = 0u;
+        return;
+    }
+    *room_tf = therm_tf;
+    *fault_room = 1u;
+}
+
 void ctrl_in_defaults(ctrl_in_t *in)
 {
     in->on_off = 1u;
@@ -55,8 +74,8 @@ void ctrl_in_defaults(ctrl_in_t *in)
     in->fan_max_rpm = 1600u;
     in->custom_rpm = 1000u;
     in->fan_meas_rpm = 0u;
-    in->kp_x100 = 1000u;        /* 10.00 % fan per °F — Nate default 2026-12-07; was 200 */
-    in->ti_s = 5u;              /* Nate default 2026-12-07; was 120 */
+    in->kp_x100 = 2000u;        /* 20.00 % fan per °F */
+    in->ti_s = 900u;            /* integral time, seconds */
     in->td_s = 0u;
     in->pid_interval_s = 10u;
     in->gain_ref_f = 0u;        /* 28415 off until tuned */
@@ -90,7 +109,8 @@ void ctrl_init(ctrl_state_t *st)
     st->pid_err_tf = 0;
     st->pid_p_tenth = 0;
     st->pid_i_tenth = 0;
-    st->pid_integ_tenth = 0;
+    st->pid_integ_tenth = 0L;
+    st->pid_mode = 0u;
     st->pid_out_pct = 0u;
     st->pid_age_s = 0u;
     st->climate_want = 0u;
@@ -213,6 +233,17 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
 
     open_req = (err >= (int)in->open_thresh_tf) ? 1u : 0u;
     close_req = (err <= -((int)in->close_thresh_tf)) ? 1u : 0u;
+
+    /* Automatic fan holds a steady speed near the setpoint, and that
+       steady speed stays above zero while the fan is running. Keep the
+       valve open for as long as that fan speed is above zero, including
+       at the setpoint and a little past it. Faults and freeze still
+       force the valve closed later in the 1 s path. */
+    if (in->fan == CTRL_FAN_AUTO
+        && st->fan_run != 0u
+        && st->fan_target_rpm > 0u) {
+        return 1u;
+    }
 
     /* Auto fan uses close-delay at minimum; fixed speeds use simple on/off. */
     use_close_delay = (in->fan == CTRL_FAN_AUTO) ? 1u : 0u;
@@ -422,7 +453,17 @@ static int demand_tenths(const ctrl_in_t *in, unsigned char emode)
     return 0;
 }
 
-/* Cool/Heat fan SP latch — same open/close thresholds as the valve.
+/* Auto hold window past the active setpoint, tenths of °F.
+   Small swings around 72 °F stay inside this window. A room that
+   has gone a full degree past the setpoint can stop the Auto fan.
+   That later stop also keeps Automatic mode off in the heat/cool
+   deadband, where the room is already far from the active setpoint. */
+#define CTRL_AUTO_HOLD_PAST_TF  10
+
+/* Cool/Heat fan SP latch.
+   Fixed speeds still use the same open/close thresholds as the valve.
+   Automatic fan stays wanted through the setpoint and a 1.0 °F hold
+   past it, so it can settle instead of stopping at the close edge.
    Fan-only and dehum leave fan_sp_want = 1 (their own gates apply). */
 static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
                                unsigned char emode)
@@ -434,6 +475,14 @@ static void update_fan_sp_want(ctrl_state_t *st, const ctrl_in_t *in,
         return;
     }
     demand = demand_tenths(in, emode);
+    if (in->fan == CTRL_FAN_AUTO) {
+        if (demand <= -CTRL_AUTO_HOLD_PAST_TF) {
+            st->fan_sp_want = 0u;
+        } else {
+            st->fan_sp_want = 1u;
+        }
+        return;
+    }
     if (st->fan_sp_want != 0u) {
         if (demand <= -((int)in->close_thresh_tf)) {
             st->fan_sp_want = 0u;
@@ -548,10 +597,22 @@ static void update_fan_command(ctrl_state_t *st, const ctrl_in_t *in,
     } else {
         run = 1u;
         if (in->fan == CTRL_FAN_AUTO) {
+            unsigned int interval;
+
             /* Map PID 0..100 % → min..max rpm. */
             target = in->fan_min_rpm
                 + (unsigned int)(((unsigned long)(in->fan_max_rpm - in->fan_min_rpm)
                                   * (unsigned long)st->pid_out_pct) / 100ul);
+            /* A climate start begins at minimum speed. Leftover demand
+               or a coil gate that has just opened must not jump high. */
+            interval = in->pid_interval_s;
+            if (interval == 0u) {
+                interval = 10u;
+            }
+            if (climate != 0u
+                && (st->fan_run == 0u || st->fan_run_s < interval)) {
+                target = in->fan_min_rpm;
+            }
         } else {
             target = fixed_fan_rpm(in);
         }
@@ -705,7 +766,12 @@ static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,
     } else if (st->valve_lock_s != 0u && st->valve_want != st->valve_on) {
         st->valve_why = (st->valve_on != 0u) ? CTRL_VW_MIN_ON : CTRL_VW_MIN_OFF;
     } else if (st->valve_on != 0u) {
-        if (close_req != 0u && use_close_delay != 0u
+        if (in->fan == CTRL_FAN_AUTO
+            && st->fan_run != 0u
+            && st->fan_target_rpm > 0u) {
+            /* Auto hold keeps the valve open while the fan is running. */
+            st->valve_why = CTRL_VW_CLIMATE_OPEN;
+        } else if (close_req != 0u && use_close_delay != 0u
             && st->at_min_s < in->close_delay_s) {
             st->valve_why = CTRL_VW_CLOSE_DELAY;
         } else if (close_req != 0u && use_close_delay == 0u) {
@@ -823,37 +889,104 @@ void ctrl_tick_1s(ctrl_state_t *st, const ctrl_in_t *in)
     }
 }
 
-void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
+#define CTRL_STORE_MAX          1000000L /* 100.0000 % */
+#define CTRL_KP_EFF_MAX         20000u   /* Kp 200.00 %/°F at use */
+#define CTRL_ERR_USE_TF         100      /* +/- 10.0 °F at use */
+#define CTRL_INTERVAL_MAX_S     60u
+
+static unsigned int pid_interval_eff(const ctrl_in_t *in)
 {
-    unsigned char emode;
-    int sp_tf;
-    int err_tf;
-    int p_tenth;
-    int i_tenth;
-    int out_tenth;
     unsigned int interval;
-    unsigned char hold_i;
 
     interval = in->pid_interval_s;
     if (interval == 0u) {
         interval = 10u;
     }
-    if (st->pid_age_s < interval) {
-        return;
+    if (interval > CTRL_INTERVAL_MAX_S) {
+        interval = CTRL_INTERVAL_MAX_S;
     }
-    st->pid_age_s = 0u;
+    return interval;
+}
 
+static void pid_clear_store(ctrl_state_t *st)
+{
+    st->pid_integ_tenth = 0L;
+    st->pid_i_tenth = 0;
+}
+
+static long pid_store_delta(unsigned int kp_eff, int err_tf,
+                            unsigned int interval, unsigned int ti_s)
+{
+    long num;
+
+    /* Cast before the first multiply. Division truncates toward zero. */
+    num = (long)kp_eff * (long)err_tf;
+    num = num * (long)interval;
+    num = num * 10L;
+    return num / (long)ti_s;
+}
+
+static long pid_clamp_store(long v)
+{
+    if (v < 0L) {
+        return 0L;
+    }
+    if (v > CTRL_STORE_MAX) {
+        return CTRL_STORE_MAX;
+    }
+    return v;
+}
+
+void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
+{
+    unsigned char emode;
+    int sp_tf;
+    int err_tf;
+    int err_use;
+    int p_tenth;
+    int i_tenth;
+    int out_tenth;
+    unsigned int interval;
+    unsigned char hold_i;
+    long delta;
+    long p_long;
+
+    interval = pid_interval_eff(in);
     emode = ctrl_effective_mode(in);
+
     if (in->on_off == 0u || in->fan != CTRL_FAN_AUTO
         || (emode != CTRL_MODE_COOL && emode != CTRL_MODE_HEAT)) {
         st->pid_err_tf = 0;
         st->pid_p_tenth = 0;
-        st->pid_i_tenth = 0;
+        pid_clear_store(st);
         st->pid_out_pct = 0u;
         st->pid_hold_i = 0u;
         st->pid_hunt = 0u;
+        st->pid_mode = 0u;
         return;
     }
+
+    /* A heat/cool change must not reuse the other mode's stored demand. */
+    if ((st->pid_mode == CTRL_MODE_HEAT || st->pid_mode == CTRL_MODE_COOL)
+        && st->pid_mode != emode) {
+        pid_clear_store(st);
+    }
+    st->pid_mode = emode;
+
+    /* Automatic fan stops at 1.0 °F past the setpoint. Clear the store then. */
+    if (demand_tenths(in, emode) <= -CTRL_AUTO_HOLD_PAST_TF) {
+        pid_clear_store(st);
+    }
+
+    /* Ti 0 means proportional only. Stored demand stays at 0. */
+    if (in->ti_s == 0u) {
+        pid_clear_store(st);
+    }
+
+    if (st->pid_age_s < interval) {
+        return;
+    }
+    st->pid_age_s = 0u;
 
     sp_tf = setpoint_tf(in, emode);
     /* Spec 46907: setpoint − room, sign per mode.
@@ -864,9 +997,8 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
     } else {
         err_tf = sp_tf - in->room_tf;
     }
-    if (err_tf < 0) {
-        err_tf = 0; /* only drive when past setpoint the demand way */
-    }
+    /* Signed error: positive means the room still needs conditioning.
+       Negative means the room has gone past the setpoint. */
     st->pid_err_tf = err_tf;
 
     /* Optional gain scheduling (28415): while valve open, scale Kp by
@@ -874,10 +1006,11 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
        Off when gain_ref_f = 0 or coil not warmer than room. */
     {
         unsigned int kp_eff;
+        unsigned long kp_long;
         long scale_x1000;
         int dt_f;
 
-        kp_eff = in->kp_x100;
+        kp_long = (unsigned long)in->kp_x100;
         if (st->valve_on != 0u && in->gain_ref_f != 0u) {
             dt_f = (in->coil_tf - in->room_tf) / 10;
             if (dt_f > 0) {
@@ -888,37 +1021,63 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
                 if (scale_x1000 > 2000L) {
                     scale_x1000 = 2000L;
                 }
-                kp_eff = (unsigned int)(((long)in->kp_x100 * scale_x1000)
-                                        / 1000L);
+                /* Keep the scheduled gain in 32 bits until after the use cap. */
+                kp_long = ((unsigned long)in->kp_x100 * (unsigned long)scale_x1000)
+                          / 1000ul;
             }
+        }
+        if (kp_long > (unsigned long)CTRL_KP_EFF_MAX) {
+            kp_long = (unsigned long)CTRL_KP_EFF_MAX;
+        }
+        kp_eff = (unsigned int)kp_long;
+
+        err_use = err_tf;
+        if (err_use > CTRL_ERR_USE_TF) {
+            err_use = CTRL_ERR_USE_TF;
+        }
+        if (err_use < -CTRL_ERR_USE_TF) {
+            err_use = -CTRL_ERR_USE_TF;
         }
 
         /* P: Kp is % fan per °F (register × 0.01). err in tenths °F.
-           tenth-% = kp_eff * err_tf / 100 */
-        p_tenth = (int)(((long)kp_eff * (long)err_tf) / 100L);
+           tenth-% = kp_eff * err_tf / 100. The multiply is 32-bit.
+           After the use caps, the result fits in a signed 16-bit int. */
+        p_long = ((long)kp_eff * (long)err_use) / 100L;
+        if (p_long > 32767L) {
+            p_long = 32767L;
+        }
+        if (p_long < -32768L) {
+            p_long = -32768L;
+        }
+        p_tenth = (int)p_long;
         st->pid_p_tenth = p_tenth;
 
         hold_i = 0u;
-        if (st->valve_on == 0u) {
-            hold_i = 1u;
-        }
-        if ((st->blocked & (CTRL_BLK_COIL | CTRL_BLK_FAULT | CTRL_BLK_FREEZE
-                            | CTRL_BLK_VALVE | CTRL_BLK_COMFORT)) != 0u) {
-            hold_i = 1u;
-        }
-        /* Saturation anti-windup: hold I when fan demand already at 100%
-           (maps to fan_max_rpm). Valve/blocked holds above still apply. */
-        if (st->pid_out_pct >= 100u) {
-            hold_i = 1u;
+        if (in->ti_s == 0u) {
+            pid_clear_store(st);
+        } else {
+            delta = pid_store_delta(kp_eff, err_use, interval, in->ti_s);
+            if (delta > 0L) {
+                if (st->valve_on == 0u) {
+                    hold_i = 1u;
+                }
+                if ((st->blocked & (CTRL_BLK_COIL | CTRL_BLK_FAULT | CTRL_BLK_FREEZE
+                                    | CTRL_BLK_VALVE | CTRL_BLK_COMFORT)) != 0u) {
+                    hold_i = 1u;
+                }
+                /* Hold a further increase when total demand is already 100%.
+                   A negative error must still reduce stored demand. */
+                if (st->pid_out_pct >= 100u) {
+                    hold_i = 1u;
+                }
+            }
+            if (hold_i == 0u) {
+                st->pid_integ_tenth = pid_clamp_store(st->pid_integ_tenth + delta);
+            }
         }
         st->pid_hold_i = hold_i;
-
-        if (hold_i == 0u && in->ti_s > 0u) {
-            st->pid_integ_tenth += (int)(((long)err_tf * (long)interval)
-                                         / (long)in->ti_s);
-            st->pid_integ_tenth = iclamp(st->pid_integ_tenth, 0, 10000);
-        }
-        i_tenth = (int)(((long)st->pid_integ_tenth * (long)kp_eff) / 1000L);
+        /* 1 count = 0.0001 %. 46909 stays in tenths of a percent. */
+        i_tenth = (int)(st->pid_integ_tenth / 1000L);
         st->pid_i_tenth = i_tenth;
     }
 
@@ -932,8 +1091,14 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
         sgn = 0;
         if (err_tf > 0) {
             sgn = 1;
+        } else if (err_tf < 0) {
+            sgn = -1;
         }
-        if (st->prev_err_sign != 0 && sgn != 0 && sgn != st->prev_err_sign) {
+        /* Small swings around the setpoint are normal holding.
+           Count a hunt only when the room is still well off the setpoint. */
+        if (st->prev_err_sign != 0 && sgn != 0 && sgn != st->prev_err_sign
+            && (err_tf > (int)in->open_thresh_tf
+                || err_tf < -((int)in->open_thresh_tf))) {
             if (st->err_flip_count < 255u) {
                 st->err_flip_count++;
             }
@@ -952,6 +1117,7 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in)
             }
         }
         if (st->pid_hunt == 0u && st->err_flip_count > 0u
+            && err_tf > -(int)in->open_thresh_tf
             && err_tf < (int)in->open_thresh_tf) {
             st->err_flip_count = 0u; /* settled — clear flip streak */
         }

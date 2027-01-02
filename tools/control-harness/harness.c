@@ -40,6 +40,14 @@ static void expect_eq_c(const char *name, unsigned char got, unsigned char want)
     expect_eq_u(name, (unsigned int)got, (unsigned int)want);
 }
 
+static void expect_eq_l(const char *name, long got, long want)
+{
+    if (got != want) {
+        fprintf(stderr, "FAIL %s: got %ld want %ld\n", name, got, want);
+        g_fail++;
+    }
+}
+
 static void tick_n(ctrl_state_t *st, ctrl_in_t *in, unsigned int n)
 {
     unsigned int i;
@@ -197,6 +205,77 @@ static void test_coil_fault_cooling(void)
     in.fault_coil = 1u;
     tick_n(&st, &in, 1u);
     expect_eq_c("coil fault close", st.valve_on, 0u);
+    expect_eq_c("coil fault fan off", st.fan_run, 0u);
+}
+
+static void test_room_fault_safe(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.fan = CTRL_FAN_LOW;
+    in.mode = CTRL_MODE_COOL;
+    in.room_tf = 730;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("room fault pre open", st.valve_on, 1u);
+    expect_eq_c("room fault pre fan", st.fan_run, 1u);
+
+    in.fault_room = 1u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("room fault close", st.valve_on, 0u);
+    expect_eq_c("room fault fan off", st.fan_run, 0u);
+    expect_eq_c("room fault why", st.valve_why, CTRL_VW_FAULT_ROOM);
+}
+
+static void check_room_select(const char *name,
+                              unsigned char room_src,
+                              unsigned char therm_ok, int therm_tf,
+                              unsigned char dht_ok, int dht_tf,
+                              int want_tf, unsigned char want_fault)
+{
+    int room_tf;
+    unsigned char fault_room;
+
+    room_tf = 0;
+    fault_room = 9u;
+    ctrl_select_room(room_src, therm_ok, therm_tf, dht_ok, dht_tf,
+                     &room_tf, &fault_room);
+    expect_near_i(name, room_tf, want_tf, 0);
+    {
+        char fault_name[80];
+        snprintf(fault_name, sizeof(fault_name), "%s fault", name);
+        expect_eq_c(fault_name, fault_room, want_fault);
+    }
+}
+
+static void test_room_source_select(void)
+{
+    /* 28328 = 1 and DHT22 healthy: missing thermistor is not P4.
+       Published room temperature follows the DHT22. */
+    check_room_select("dht healthy, therm missing",
+                      1u, 0u, 0, 1u, 715, 715, 0u);
+    check_room_select("dht healthy, therm good",
+                      1u, 1u, 720, 1u, 715, 715, 0u);
+
+    /* 28328 = 1 and DHT22 faulted: fall back to a good thermistor.
+       The source setting itself is not changed here. */
+    check_room_select("dht fault, therm good",
+                      1u, 1u, 720, 0u, 715, 720, 0u);
+
+    /* 28328 = 1 and both sensors bad: P4. */
+    check_room_select("dht fault, therm missing",
+                      1u, 0u, 0, 0u, 715, 0, 1u);
+
+    /* 28328 = 0: missing thermistor is still P4, even if DHT22 is healthy. */
+    check_room_select("thermistor source, therm missing",
+                      0u, 0u, 0, 1u, 715, 0, 1u);
+    check_room_select("thermistor source, therm good",
+                      0u, 1u, 720, 1u, 715, 720, 0u);
 }
 
 static void test_override_vs_freeze(void)
@@ -677,14 +756,440 @@ static void test_pid_sat_antiwindup(void)
     expect_eq_u("sat integ frozen",
                 (unsigned int)(st.pid_integ_tenth == integ_at_sat), 1u);
 
-    /* Valve closed must still hold I (existing path). */
-    in.room_tf = 730; /* above heat SP → close */
+    /* Valve closed on the demand side must still hold I. A room fault
+       closes the valve and stops the fan without moving past the setpoint. */
+    in.fault_room = 1u;
     tick_n(&st, &in, 5u);
-    expect_eq_c("valve closed", st.valve_on, 0u);
-    expect_eq_c("valve hold_i", st.pid_hold_i, 1u);
+    expect_eq_c("fault valve closed", st.valve_on, 0u);
+    expect_eq_c("fault fan off", st.fan_run, 0u);
+    expect_eq_c("fault hold_i", st.pid_hold_i, 1u);
     i_at_sat = st.pid_i_tenth;
+    integ_at_sat = st.pid_integ_tenth;
     tick_n(&st, &in, 30u);
-    expect_eq_u("valve I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
+    expect_eq_u("fault I frozen", (unsigned int)(st.pid_i_tenth == i_at_sat), 1u);
+    expect_eq_u("fault integ frozen",
+                (unsigned int)(st.pid_integ_tenth == integ_at_sat), 1u);
+    expect_eq_c("fault fan still off", st.fan_run, 0u);
+    expect_eq_u("fault rpm 0", st.fan_target_rpm, 0u);
+}
+
+/* Morning recovery fills stored Auto demand. After the room sits at or
+   past the setpoint the store falls. A later 0.5 °F dip then asks for a
+   low speed, not the leftover maximum. Cool and Heat both do this. */
+static void recover_auto_demand(ctrl_state_t *st, ctrl_in_t *in)
+{
+    unsigned int n;
+
+    for (n = 0u; n < 600u; n++) {
+        tick_n(st, in, 1u);
+        if (st->pid_out_pct >= 100u && st->pid_integ_tenth > 2000L) {
+            break;
+        }
+    }
+}
+
+static void wind_store_down(ctrl_state_t *st, ctrl_in_t *in)
+{
+    unsigned int n;
+    long start;
+
+    start = st->pid_integ_tenth;
+    for (n = 0u; n < 900u; n++) {
+        tick_n(st, in, 1u);
+        if (st->pid_integ_tenth < start && st->pid_integ_tenth <= 2000L) {
+            break;
+        }
+    }
+}
+
+static void test_pid_integ_winddown_mode(const char *tag, unsigned char mode)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    long integ_high;
+    long integ_after_sp;
+    long integ_wound;
+    unsigned int rpm_dip;
+    char name[64];
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = mode;
+    in.fan = CTRL_FAN_AUTO;
+    in.pid_interval_s = 10u;
+    in.ti_s = 900u;
+    in.kp_x100 = 2000u;
+
+    if (mode == CTRL_MODE_HEAT) {
+        in.heat_sp_f = 72u;
+        in.room_tf = 670;  /* 5.0 °F below heat SP */
+        in.coil_tf = 1000; /* useful heat coil */
+    } else {
+        in.cool_sp_f = 72u;
+        in.room_tf = 770;  /* 5.0 °F above cool SP */
+        in.coil_tf = 450;  /* useful cool coil */
+    }
+
+    recover_auto_demand(&st, &in);
+    snprintf(name, sizeof(name), "%s morning out high", tag);
+    expect_eq_u(name, st.pid_out_pct >= 90u ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s morning integ high", tag);
+    expect_eq_u(name, st.pid_integ_tenth > 2000L ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s morning fan on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    integ_high = st.pid_integ_tenth;
+
+    /* A little past the setpoint: Automatic fan stays on and holds. */
+    if (mode == CTRL_MODE_HEAT) {
+        in.room_tf = 724; /* 0.4 °F above heat SP */
+    } else {
+        in.room_tf = 716; /* 0.4 °F below cool SP */
+    }
+    tick_n(&st, &in, 15u);
+    snprintf(name, sizeof(name), "%s SP fan on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    snprintf(name, sizeof(name), "%s SP rpm holding", tag);
+    expect_eq_u(name, (st.fan_target_rpm >= in.fan_min_rpm) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s SP why not stop", tag);
+    expect_eq_u(name, (st.fan_why != CTRL_FW_OFF_SP) ? 1u : 0u, 1u);
+    integ_after_sp = st.pid_integ_tenth;
+    snprintf(name, sizeof(name), "%s SP store still present", tag);
+    expect_eq_u(name, integ_after_sp > 0 ? 1u : 0u, 1u);
+
+    tick_n(&st, &in, 40u);
+    snprintf(name, sizeof(name), "%s store falling", tag);
+    expect_eq_u(name, (st.pid_integ_tenth < integ_after_sp) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s store below morning", tag);
+    expect_eq_u(name, (st.pid_integ_tenth < integ_high) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s still on while winding", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    snprintf(name, sizeof(name), "%s still holding rpm while winding", tag);
+    expect_eq_u(name, (st.fan_target_rpm >= in.fan_min_rpm) ? 1u : 0u, 1u);
+
+    wind_store_down(&st, &in);
+    integ_wound = st.pid_integ_tenth;
+    snprintf(name, sizeof(name), "%s store wound down", tag);
+    expect_eq_u(name, (integ_wound <= 2000L) ? 1u : 0u, 1u);
+
+    /* 0.5 °F back onto the demand side. */
+    if (mode == CTRL_MODE_HEAT) {
+        in.room_tf = 715;
+    } else {
+        in.room_tf = 725;
+    }
+    tick_n(&st, &in, 15u);
+    rpm_dip = st.fan_target_rpm;
+    snprintf(name, sizeof(name), "%s dip fan still on", tag);
+    expect_eq_c(name, st.fan_run, 1u);
+    snprintf(name, sizeof(name), "%s dip not max rpm", tag);
+    expect_eq_u(name, (rpm_dip < in.fan_max_rpm) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s dip low rpm", tag);
+    expect_eq_u(name, (rpm_dip > 0u && rpm_dip <= 800u) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s dip not 100 pct", tag);
+    expect_eq_u(name, (st.pid_out_pct < 100u) ? 1u : 0u, 1u);
+    snprintf(name, sizeof(name), "%s store grows from wound value", tag);
+    expect_eq_u(name, (st.pid_integ_tenth >= integ_wound) ? 1u : 0u, 1u);
+
+    /* Fault at the later satisfied room still keeps outputs safe. */
+    if (mode == CTRL_MODE_HEAT) {
+        in.room_tf = 724;
+    } else {
+        in.room_tf = 716;
+    }
+    in.fault_room = 1u;
+    tick_n(&st, &in, 5u);
+    snprintf(name, sizeof(name), "%s fault fan off", tag);
+    expect_eq_c(name, st.fan_run, 0u);
+    snprintf(name, sizeof(name), "%s fault rpm 0", tag);
+    expect_eq_u(name, st.fan_target_rpm, 0u);
+    snprintf(name, sizeof(name), "%s fault valve closed", tag);
+    expect_eq_c(name, st.valve_on, 0u);
+}
+
+static void test_pid_integ_winddown(void)
+{
+    test_pid_integ_winddown_mode("heat", CTRL_MODE_HEAT);
+    test_pid_integ_winddown_mode("cool", CTRL_MODE_COOL);
+}
+
+/* Heat climb from 70 °F toward 72 °F: Automatic fan speed falls as the
+   room nears the setpoint, instead of staying high until a stop. */
+static void test_auto_heat_climb_slows(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    unsigned int rpm_70;
+    unsigned int rpm_71;
+    unsigned int rpm_719;
+    unsigned int rpm_720;
+    unsigned int step;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 72u;
+    in.room_tf = 700;
+    in.coil_tf = 1000;
+    in.pid_interval_s = 10u;
+    in.ti_s = 900u;
+    in.kp_x100 = 2000u;
+
+    tick_n(&st, &in, 20u);
+    expect_eq_c("climb start fan on", st.fan_run, 1u);
+    expect_eq_u("climb start not max",
+                (st.fan_target_rpm < in.fan_max_rpm) ? 1u : 0u, 1u);
+    rpm_70 = st.fan_target_rpm;
+
+    for (step = 701u; step <= 710u; step++) {
+        in.room_tf = (int)step;
+        tick_n(&st, &in, 30u);
+    }
+    rpm_71 = st.fan_target_rpm;
+    expect_eq_c("climb 71 fan on", st.fan_run, 1u);
+
+    for (step = 711u; step <= 719u; step++) {
+        in.room_tf = (int)step;
+        tick_n(&st, &in, 30u);
+    }
+    rpm_719 = st.fan_target_rpm;
+    expect_eq_c("climb 71.9 fan on", st.fan_run, 1u);
+    expect_eq_u("climb slows before 72",
+                (rpm_719 < rpm_71) ? 1u : 0u, 1u);
+    expect_eq_u("climb 71.9 not max",
+                (rpm_719 < in.fan_max_rpm) ? 1u : 0u, 1u);
+
+    in.room_tf = 720;
+    tick_n(&st, &in, 30u);
+    rpm_720 = st.fan_target_rpm;
+    expect_eq_c("climb 72 fan on", st.fan_run, 1u);
+    expect_eq_u("climb 72 not stopped",
+                (rpm_720 >= in.fan_min_rpm) ? 1u : 0u, 1u);
+    expect_eq_u("climb 72 slower than 71.9 or already low",
+                (rpm_720 <= rpm_719) ? 1u : 0u, 1u);
+    (void)rpm_70;
+}
+
+/* Hold at 72 °F: Automatic fan stays on. At the setpoint the stored
+   demand holds. Inside 0.5 °F, while the room is still away from the
+   setpoint, stored demand keeps adjusting. */
+static void test_auto_heat_hold_near_setpoint(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    unsigned int rpm_hold;
+    unsigned int rpm_adjust;
+    unsigned int n;
+    unsigned int rpm_max_seen;
+    long store_hold;
+    long store_away;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 0u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 72u;
+    in.room_tf = 700;
+    in.coil_tf = 1000;
+    in.pid_interval_s = 10u;
+    in.ti_s = 900u;
+    in.kp_x100 = 2000u;
+
+    /* Arrive near 72 °F the same way as the climb test. */
+    tick_n(&st, &in, 20u);
+    for (n = 701u; n <= 720u; n++) {
+        in.room_tf = (int)n;
+        tick_n(&st, &in, 30u);
+    }
+    expect_eq_c("hold arrive fan on", st.fan_run, 1u);
+
+    /* Sit at 72.0 °F. The fan stays on, and the store holds. */
+    in.room_tf = 720;
+    tick_n(&st, &in, 120u);
+    expect_eq_c("hold 72 fan on", st.fan_run, 1u);
+    expect_eq_u("hold 72 rpm on",
+                (st.fan_target_rpm >= in.fan_min_rpm) ? 1u : 0u, 1u);
+    expect_eq_u("hold 72 not max",
+                (st.fan_target_rpm < in.fan_max_rpm) ? 1u : 0u, 1u);
+    rpm_hold = st.fan_target_rpm;
+    store_hold = st.pid_integ_tenth;
+    tick_n(&st, &in, 180u);
+    expect_eq_u("hold 72 rpm steady", st.fan_target_rpm, rpm_hold);
+    expect_eq_l("hold 72 store steady", st.pid_integ_tenth, store_hold);
+
+    /* 0.1 °F below the setpoint is inside 0.5 °F. The store keeps rising. */
+    in.room_tf = 719;
+    tick_n(&st, &in, 40u);
+    expect_eq_c("inside band fan on", st.fan_run, 1u);
+    expect_eq_u("inside band store rises",
+                (st.pid_integ_tenth > store_hold) ? 1u : 0u, 1u);
+    expect_eq_u("inside band not max",
+                (st.fan_target_rpm < in.fan_max_rpm) ? 1u : 0u, 1u);
+    expect_eq_c("inside band valve open", st.valve_on, 1u);
+
+    /* Small fluctuation around 72 °F. The fan stays on below maximum. */
+    rpm_max_seen = st.fan_target_rpm;
+    for (n = 0u; n < 24u; n++) {
+        in.room_tf = ((n & 1u) != 0u) ? 721 : 719;
+        tick_n(&st, &in, 15u);
+        expect_eq_c("hold swing fan on", st.fan_run, 1u);
+        expect_eq_u("hold swing rpm on",
+                    (st.fan_target_rpm >= in.fan_min_rpm) ? 1u : 0u, 1u);
+        if (st.fan_target_rpm > rpm_max_seen) {
+            rpm_max_seen = st.fan_target_rpm;
+        }
+    }
+    expect_eq_u("hold swing not max",
+                (rpm_max_seen < in.fan_max_rpm) ? 1u : 0u, 1u);
+
+    /* A lasting 0.2 °F error keeps adjusting, and a short stay is not
+       yet at maximum speed. */
+    in.room_tf = 718;
+    tick_n(&st, &in, 20u);
+    store_away = st.pid_integ_tenth;
+    rpm_adjust = st.fan_target_rpm;
+    tick_n(&st, &in, 240u);
+    expect_eq_c("small error fan on", st.fan_run, 1u);
+    expect_eq_u("small error store rises",
+                (st.pid_integ_tenth > store_away) ? 1u : 0u, 1u);
+    expect_eq_u("small error rpm rises",
+                (st.fan_target_rpm >= rpm_adjust) ? 1u : 0u, 1u);
+    expect_eq_u("small error not yet max",
+                (st.fan_target_rpm < in.fan_max_rpm) ? 1u : 0u, 1u);
+    expect_eq_u("small error not 100 pct",
+                (st.pid_out_pct < 100u) ? 1u : 0u, 1u);
+    expect_eq_c("small error valve open", st.valve_on, 1u);
+}
+
+/* Faults still stop Automatic fan, and a cooling coil fault still
+   closes the valve. */
+static void test_auto_faults_still_stop(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 72u;
+    in.room_tf = 720;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("auto hold pre-fault fan", st.fan_run, 1u);
+
+    in.fault_room = 1u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("auto room fault fan off", st.fan_run, 0u);
+    expect_eq_u("auto room fault rpm 0", st.fan_target_rpm, 0u);
+    expect_eq_c("auto room fault valve", st.valve_on, 0u);
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.mode = CTRL_MODE_COOL;
+    in.fan = CTRL_FAN_AUTO;
+    in.cool_sp_f = 72u;
+    in.room_tf = 726;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("auto cool pre-fault valve", st.valve_on, 1u);
+    expect_eq_c("auto cool pre-fault fan", st.fan_run, 1u);
+
+    in.fault_coil = 1u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("auto coil fault valve closed", st.valve_on, 0u);
+    expect_eq_c("auto coil fault fan off", st.fan_run, 0u);
+}
+
+/* Auto heat and Auto cool: while the steady fan speed is above zero,
+   the valve stays open, including at the setpoint and a little past it.
+   A room fault and a cooling coil fault still close the valve. */
+static void test_auto_valve_stays_open_while_fan_runs(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 30u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 72u;
+    in.room_tf = 700;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 40u);
+    expect_eq_c("heat auto start valve", st.valve_on, 1u);
+
+    in.room_tf = 720; /* at the heat setpoint */
+    tick_n(&st, &in, 200u);
+    expect_eq_c("heat auto at SP fan on", st.fan_run, 1u);
+    expect_eq_u("heat auto at SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("heat auto at SP valve open", st.valve_on, 1u);
+
+    in.room_tf = 724; /* 0.4 °F past SP, still inside the Auto hold */
+    tick_n(&st, &in, 80u);
+    expect_eq_c("heat auto past SP fan on", st.fan_run, 1u);
+    expect_eq_u("heat auto past SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("heat auto past SP valve open", st.valve_on, 1u);
+
+    in.fault_room = 1u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("heat auto fault valve closed", st.valve_on, 0u);
+    expect_eq_c("heat auto fault fan off", st.fan_run, 0u);
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 30u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_COOL;
+    in.fan = CTRL_FAN_AUTO;
+    in.cool_sp_f = 72u;
+    in.room_tf = 740;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 40u);
+    expect_eq_c("cool auto start valve", st.valve_on, 1u);
+
+    in.room_tf = 720; /* at the cool setpoint */
+    tick_n(&st, &in, 200u);
+    expect_eq_c("cool auto at SP fan on", st.fan_run, 1u);
+    expect_eq_u("cool auto at SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("cool auto at SP valve open", st.valve_on, 1u);
+
+    in.room_tf = 716; /* 0.4 °F past SP, still inside the Auto hold */
+    tick_n(&st, &in, 80u);
+    expect_eq_c("cool auto past SP fan on", st.fan_run, 1u);
+    expect_eq_u("cool auto past SP rpm",
+                (st.fan_target_rpm > 0u) ? 1u : 0u, 1u);
+    expect_eq_c("cool auto past SP valve open", st.valve_on, 1u);
+
+    in.fault_coil = 1u;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("cool auto coil fault valve closed", st.valve_on, 0u);
+    expect_eq_c("cool auto coil fault fan off", st.fan_run, 0u);
 }
 
 /* W14: gain scheduling (28415) scales Kp by ref/(coil−room), clamp 0.5..2.0.
@@ -740,6 +1245,233 @@ static void test_gain_scheduling(void)
     expect_eq_u("gs restore P", (unsigned int)st.pid_p_tenth, 100u);
 }
 
+static void heat_auto_ready(ctrl_in_t *in, ctrl_state_t *st)
+{
+    ctrl_in_defaults(in);
+    ctrl_init(st);
+    in->min_on_s = 0u;
+    in->min_off_s = 0u;
+    in->close_delay_s = 0u;
+    in->fan_min_run_s = 0u;
+    in->mode = CTRL_MODE_HEAT;
+    in->fan = CTRL_FAN_AUTO;
+    in->heat_sp_f = 72u;
+    in->cool_sp_f = 78u;
+    in->room_tf = 710;
+    in->coil_tf = 1000;
+    in->pid_interval_s = 10u;
+    in->ti_s = 900u;
+    in->kp_x100 = 2000u;
+}
+
+/* One outer-loop update with Kp 20, Ti 900, interval 10. */
+static void test_store_step_counts(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    long before;
+    unsigned int n;
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 20u);
+    expect_eq_c("step valve open", st.valve_on, 1u);
+    st.pid_integ_tenth = 0L;
+    in.room_tf = 710; /* +1.0 °F */
+    tick_n(&st, &in, 10u);
+    expect_eq_l("plus 1.0 F adds 2222", st.pid_integ_tenth, 2222L);
+
+    st.pid_integ_tenth = 10000L;
+    in.room_tf = 729; /* -0.9 °F, still inside the 1.0 °F stop */
+    tick_n(&st, &in, 10u);
+    expect_eq_l("minus 0.9 F subtracts 2000", st.pid_integ_tenth, 8000L);
+
+    /* -1.0 °F is the Automatic fan stop. The store is cleared there. */
+    st.pid_integ_tenth = 10000L;
+    in.room_tf = 730;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("minus 1.0 F stop clears store", st.pid_integ_tenth, 0L);
+    expect_eq_c("minus 1.0 F fan stopped", st.fan_run, 0u);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 20u);
+    in.room_tf = 719; /* +0.1 °F */
+    tick_n(&st, &in, 10u);
+    st.pid_integ_tenth = 0L;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("plus 0.1 F adds 222", st.pid_integ_tenth, 222L);
+    before = st.pid_integ_tenth;
+    for (n = 0u; n < 99u; n++) {
+        tick_n(&st, &in, 10u);
+    }
+    expect_eq_l("100 updates add 22200", st.pid_integ_tenth, 22200L);
+    (void)before;
+}
+
+static void test_store_kp_change_and_limits(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    long held;
+
+    heat_auto_ready(&in, &st);
+    in.room_tf = 720;
+    tick_n(&st, &in, 20u);
+    st.pid_integ_tenth = 40000L;
+    in.kp_x100 = 1000u;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("kp change does not jump store", st.pid_integ_tenth, 40000L);
+
+    in.gain_ref_f = 20u;
+    in.coil_tf = 820;
+    held = st.pid_integ_tenth;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("gain schedule does not jump store", st.pid_integ_tenth, held);
+
+    heat_auto_ready(&in, &st);
+    in.kp_x100 = 65535u;
+    in.ti_s = 1u;
+    in.pid_interval_s = 65535u;
+    in.room_tf = 500; /* more than 10 F, capped at use */
+    tick_n(&st, &in, 70u);
+    expect_eq_u("extreme store within range",
+                (st.pid_integ_tenth >= 0L && st.pid_integ_tenth <= 1000000L) ? 1u : 0u,
+                1u);
+    expect_eq_u("extreme output within 100",
+                (st.pid_out_pct <= 100u) ? 1u : 0u, 1u);
+    expect_eq_u("extreme P within 16-bit",
+                (st.pid_p_tenth <= 20000 && st.pid_p_tenth >= -20000) ? 1u : 0u, 1u);
+}
+
+static void test_store_clear_and_hold(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    long held;
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 40u);
+    expect_eq_u("clear setup store", (st.pid_integ_tenth > 0L) ? 1u : 0u, 1u);
+
+    in.on_off = 0u;
+    tick_n(&st, &in, 2u);
+    expect_eq_l("unit off clears store", st.pid_integ_tenth, 0L);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 40u);
+    in.fan = CTRL_FAN_LOW;
+    tick_n(&st, &in, 2u);
+    expect_eq_l("leave auto clears store", st.pid_integ_tenth, 0L);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 40u);
+    in.mode = CTRL_MODE_COOL;
+    in.room_tf = 800;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 2u);
+    expect_eq_l("heat to cool clears store", st.pid_integ_tenth, 0L);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 40u);
+    in.room_tf = 730;
+    tick_n(&st, &in, 2u);
+    expect_eq_l("1.0 F stop clears store", st.pid_integ_tenth, 0L);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 40u);
+    held = st.pid_integ_tenth;
+    in.fault_coil = 1u;
+    tick_n(&st, &in, 20u);
+    expect_eq_l("temporary block holds store", st.pid_integ_tenth, held);
+    expect_eq_c("temporary block fan off", st.fan_run, 0u);
+}
+
+static void test_store_original_rules(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+    long held;
+    long after_near;
+    long after_far;
+
+    ctrl_in_defaults(&in);
+    expect_eq_u("default kp", in.kp_x100, 2000u);
+    expect_eq_u("default ti", in.ti_s, 900u);
+    expect_eq_u("default td", in.td_s, 0u);
+    expect_eq_u("default interval", in.pid_interval_s, 10u);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 20u);
+    st.pid_integ_tenth = 20000L;
+    in.room_tf = 715; /* error fell from 1.0 F to 0.5 F, still positive */
+    tick_n(&st, &in, 10u);
+    expect_eq_u("approach rule gone",
+                (st.pid_integ_tenth > 20000L) ? 1u : 0u, 1u);
+
+    heat_auto_ready(&in, &st);
+    in.room_tf = 720;
+    tick_n(&st, &in, 20u);
+    st.pid_integ_tenth = 20000L;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("zero error holds store", st.pid_integ_tenth, 20000L);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 20u);
+    st.pid_integ_tenth = 20000L;
+    in.room_tf = 724; /* -0.4 F */
+    tick_n(&st, &in, 10u);
+    after_near = st.pid_integ_tenth;
+    expect_eq_l("minus 0.4 F subtracts 888", after_near, 20000L - 888L);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 20u);
+    st.pid_integ_tenth = 20000L;
+    in.room_tf = 728; /* -0.8 F */
+    tick_n(&st, &in, 10u);
+    after_far = st.pid_integ_tenth;
+    expect_eq_l("minus 0.8 F subtracts 1777", after_far, 20000L - 1777L);
+    expect_eq_u("farther past subtracts more",
+                ((20000L - after_far) > (20000L - after_near)) ? 1u : 0u, 1u);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 40u);
+    held = st.pid_integ_tenth;
+    in.ti_s = 0u;
+    tick_n(&st, &in, 2u);
+    expect_eq_l("ti 0 clears store", st.pid_integ_tenth, 0L);
+    (void)held;
+
+    heat_auto_ready(&in, &st);
+    in.room_tf = 670;
+    tick_n(&st, &in, 200u);
+    expect_eq_u("sat setup out", (st.pid_out_pct >= 100u) ? 1u : 0u, 1u);
+    held = st.pid_integ_tenth;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("100 percent blocks positive step", st.pid_integ_tenth, held);
+    in.room_tf = 726; /* past setpoint, still inside the 1.0 F stop */
+    tick_n(&st, &in, 10u);
+    expect_eq_u("negative error still reduces at 100",
+                (st.pid_integ_tenth < held) ? 1u : 0u, 1u);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 40u);
+    held = st.pid_integ_tenth;
+    in.fault_coil = 1u;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("block holds positive step", st.pid_integ_tenth, held);
+    in.room_tf = 726;
+    tick_n(&st, &in, 10u);
+    expect_eq_u("negative error still reduces while blocked",
+                (st.pid_integ_tenth < held) ? 1u : 0u, 1u);
+
+    heat_auto_ready(&in, &st);
+    tick_n(&st, &in, 20u);
+    in.kp_x100 = 1000u;
+    st.pid_integ_tenth = 0L;
+    in.room_tf = 710;
+    tick_n(&st, &in, 10u);
+    expect_eq_l("later step uses new kp", st.pid_integ_tenth, 1111L);
+}
+
 static void run_unit_tests(void)
 {
     printf("Unit tests...\n");
@@ -748,6 +1480,8 @@ static void run_unit_tests(void)
     test_min_on_lock();
     test_freeze_guard();
     test_coil_fault_cooling();
+    test_room_fault_safe();
+    test_room_source_select();
     test_override_vs_freeze();
     test_fan_only_no_valve();
     test_cool_sp_satisfied_fan_off();
@@ -762,7 +1496,16 @@ static void run_unit_tests(void)
     test_cool_hot_coil_blocks_fan();
     test_heat_comfort_floor();
     test_pid_sat_antiwindup();
+    test_pid_integ_winddown();
+    test_auto_heat_climb_slows();
+    test_auto_heat_hold_near_setpoint();
+    test_auto_faults_still_stop();
+    test_auto_valve_stays_open_while_fan_runs();
     test_gain_scheduling();
+    test_store_step_counts();
+    test_store_kp_change_and_limits();
+    test_store_clear_and_hold();
+    test_store_original_rules();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");
     } else {

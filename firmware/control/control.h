@@ -6,6 +6,8 @@
  * Build step 6–7: climate valve open/close, min on/off, freeze guard,
  * sensor-fault safe, coil-usefulness, simple PI fan, dehumidify + dew gate.
  * Optional gain scheduling (28415): scale Kp by ref ΔT / (coil − room).
+ * Automatic fan holds a steady speed near the active setpoint.
+ * Fixed speeds still stop on the close side of the setpoint band.
  */
 
 #ifndef FCU_CONTROL_H
@@ -68,7 +70,7 @@ extern "C" {
 #define CTRL_FW_OFF_E0         5u  /* tach fault — firmware may OR this */
 #define CTRL_FW_RUN_FIXED      6u  /* fixed Fan button / custom rpm */
 #define CTRL_FW_RUN_PI         7u  /* auto PI */
-#define CTRL_FW_OFF_SP         8u  /* cool/heat: no SP demand (was RUN_COOL_MIN) */
+#define CTRL_FW_OFF_SP         8u  /* cool/heat: fixed speed, no SP demand */
 #define CTRL_FW_RUN_COOL_MIN   8u  /* deprecated alias — same as CTRL_FW_OFF_SP */
 #define CTRL_FW_RUN_MIN_HOLD   9u  /* min-run hold */
 #define CTRL_FW_RUN_HUNT      10u  /* auto PI, hunting / saturated */
@@ -118,8 +120,8 @@ typedef struct {
     unsigned int  custom_rpm;       /* 28407 */
     unsigned int  fan_meas_rpm;     /* tach; for "at min" close delay */
     unsigned int  kp_x100;          /* 28401; Kp × 0.01 %/°F */
-    unsigned int  ti_s;             /* 28402; integral time s; 0 = P only */
-    unsigned int  td_s;             /* 28403; unused (0) */
+    unsigned int  ti_s;             /* 28402; integral time s; 0 = P only, store 0 */
+    unsigned int  td_s;             /* 28403; stored, no effect */
     unsigned int  pid_interval_s;   /* 28404; default 10 */
     unsigned char gain_ref_f;       /* 28415; ref ΔT °F; 0 = off */
     unsigned char coil_on_f;        /* 28416; default 10 */
@@ -150,10 +152,11 @@ typedef struct {
     unsigned int  fan_target_rpm;
     unsigned char fan_run;          /* 1 = want closed-loop fan */
     unsigned char blocked;          /* 46911 bits */
-    int           pid_err_tf;       /* 46907 */
+    int           pid_err_tf;       /* 46907; signed, negative past SP */
     int           pid_p_tenth;      /* 46908 tenths of % */
     int           pid_i_tenth;      /* 46909 tenths of % */
-    int           pid_integ_tenth;  /* integrator state */
+    long          pid_integ_tenth;  /* stored demand; 1 count = 0.0001 %, 0..1000000 */
+    unsigned char pid_mode;         /* last heat/cool mode used by the outer loop */
     unsigned int  pid_out_pct;      /* 46814 0..100 */
     unsigned int  pid_age_s;        /* seconds since last PID step */
     unsigned char climate_want;     /* last climate valve request (debug) */
@@ -168,7 +171,8 @@ typedef struct {
     signed char   prev_err_sign;    /* for hunt detection */
     unsigned char err_flip_count;
     unsigned char dew_ok;           /* 1 = coil cold enough vs dew (hysteresis) */
-    unsigned char fan_sp_want;      /* cool/heat: SP-demand latch (open/close hyst) */
+    unsigned char fan_sp_want;      /* cool/heat: fixed speeds use SP hyst;
+                                       Auto stays wanted through a 1.0 °F hold */
 } ctrl_state_t;
 
 /* Fill ctrl_in_t with production starting points from the spec. */
@@ -189,6 +193,19 @@ void ctrl_tick_pid(ctrl_state_t *st, const ctrl_in_t *in);
 /* Effective heat/cool action for current mode (auto picks by setpoints).
    Returns CTRL_MODE_COOL or CTRL_MODE_HEAT, else mode as-is. */
 unsigned char ctrl_effective_mode(const ctrl_in_t *in);
+
+/* Choose the published room temperature and the P4 room-fault flag.
+   room_src is parameter 21 / holding 28328: 0 = thermistor, 1 = DHT22.
+   therm_ok is 1 when the room thermistor lookup succeeded.
+   dht_ok is 1 when the DHT22 reading is valid and not faulted.
+   A missing thermistor raises P4 unless the DHT22 is the selected
+   healthy room source. When the DHT22 is selected and has failed,
+   a good thermistor is used and P4 stays clear. When both are bad,
+   P4 is set. Coil faults are not part of this decision. */
+void ctrl_select_room(unsigned char room_src,
+                      unsigned char therm_ok, int therm_tf,
+                      unsigned char dht_ok, int dht_tf,
+                      int *room_tf, unsigned char *fault_room);
 
 #ifdef __cplusplus
 }
