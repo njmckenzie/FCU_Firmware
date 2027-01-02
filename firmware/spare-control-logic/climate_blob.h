@@ -27,6 +27,7 @@
 #define CLIMATE_VER      2u
 #define CLIMATE_VER_V1   1u
 #define CLIMATE_LEN      32u
+#define CLIMATE_VALVE_TIMER_MAX_S  3600u  /* 28411 and 28412 */
 
 typedef struct {
     unsigned int  kp_x100;          /* 28401 */
@@ -49,7 +50,9 @@ typedef struct {
 void climate_blob_pack(unsigned char *b, const climate_saved_t *v);
 
 /* Returns 1 and writes the values when magic, version, checksum, and
-   the same write limits as holding_set all match. */
+   the same write limits as holding_set all match. A saved 28411 or
+   28412 above 3600 seconds is clamped to 3600. The rest of a valid
+   image is still loaded. */
 unsigned char climate_blob_unpack(const unsigned char *b, climate_saved_t *v);
 
 #endif

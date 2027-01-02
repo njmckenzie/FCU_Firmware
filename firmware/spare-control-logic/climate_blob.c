@@ -139,6 +139,14 @@ unsigned char climate_blob_unpack(const unsigned char *b, climate_saved_t *v)
     if (ver == CLIMATE_VER_V1) {
         climate_migrate_v1(&tmp);
     }
+    /* Older images may hold a valve timer above the write limit.
+       Clamp those two fields. Do not reject the saved image. */
+    if (tmp.min_on_s > CLIMATE_VALVE_TIMER_MAX_S) {
+        tmp.min_on_s = CLIMATE_VALVE_TIMER_MAX_S;
+    }
+    if (tmp.min_off_s > CLIMATE_VALVE_TIMER_MAX_S) {
+        tmp.min_off_s = CLIMATE_VALVE_TIMER_MAX_S;
+    }
     *v = tmp;
     return 1u;
 }

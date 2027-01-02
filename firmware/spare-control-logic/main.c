@@ -2714,12 +2714,18 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         }
         break;
     case 28411u:
+        if (val > CLIMATE_VALVE_TIMER_MAX_S) {
+            return 3u;
+        }
         if (g_valve_min_on_s != val) {
             g_valve_min_on_s = val;
             climate_mark_dirty();
         }
         break;
     case 28412u:
+        if (val > CLIMATE_VALVE_TIMER_MAX_S) {
+            return 3u;
+        }
         if (g_valve_min_off_s != val) {
             g_valve_min_off_s = val;
             climate_mark_dirty();

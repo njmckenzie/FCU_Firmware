@@ -380,8 +380,8 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28408 | Valve open threshold | The threshold is in tenths of a degree Fahrenheit. The default is 5, which means 0.5 °F. |
 | 28409 | Valve close threshold | The threshold is in tenths of a degree Fahrenheit. The default is 3, which means 0.3 °F. |
 | 28410 | Valve close delay | The delay is in seconds. The default is 300 seconds. Automatic fan keeps the valve open while the fan speed is above zero. After that fan has stopped, this delay can hold the valve open before it closes. |
-| 28411 | Valve minimum on time | The time is in seconds. The default is 300 seconds. |
-| 28412 | Valve minimum off time | The time is in seconds. The default is 300 seconds. |
+| 28411 | Valve minimum on time | The time is in seconds. The default is 300 seconds. A write above 3600 seconds is rejected. A saved value above 3600 seconds is clamped to 3600 on load. |
+| 28412 | Valve minimum off time | The time is in seconds. The default is 300 seconds. A write above 3600 seconds is rejected. A saved value above 3600 seconds is clamped to 3600 on load. |
 | 28413 | Humidity band | The band is in percent relative humidity. The default is 3. |
 | 28414 | Dehumidify temperature floor | The floor is a whole number of degrees Fahrenheit. The default is 68. |
 | 28415 | Gain scheduling reference | The reference is a whole number of degrees Fahrenheit. The default is 0, which turns gain scheduling off. |
