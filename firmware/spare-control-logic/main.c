@@ -32,9 +32,13 @@
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
    FW 490: Once Automatic fan is satisfied, the valve closes after
-   the close delay. Invalid saved setpoint limits and setpoints are
-   replaced with the safe defaults. A limit write that would put the
-   lower limit above the upper limit is rejected. PI tuning is unchanged.
+   the close delay. A freeze, a room fault, or a cooling or dehumidify
+   coil fault closes the valve at once, even while minimum-on is
+   running, and then starts the full minimum-off time. A normal
+   power-off still waits out minimum-on. Invalid saved setpoint limits
+   and setpoints are replaced with the safe defaults. A limit write
+   that would put the lower limit above the upper limit is rejected.
+   PI tuning is unchanged.
 
    FW 489: Automatic fan stops when the room is satisfied.
    It stops after the close threshold and 2 minutes of zero demand,

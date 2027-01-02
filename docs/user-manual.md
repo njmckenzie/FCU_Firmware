@@ -541,11 +541,11 @@ Read this when the water valve is not doing what you expect. The code is the fir
 | 4 | Cool or Heat has no open demand yet. With a fixed fan speed, the room is still inside the deadband (it has not crossed the open threshold in **28408**), so the valve stays closed. Automatic fan can request the valve open before that threshold, once the room is 0.1 °F short of the setpoint. |
 | 5 | The room has crossed the close threshold (**28409**). Demand is on the satisfied / close side of the band, so the valve is closed. |
 | 6 | The valve is still open, but close demand is active and the controller is waiting out the close delay (**28410**). With Automatic fan, this wait applies after the fan has stopped. While Automatic fan is still running above zero speed, the valve stays open. |
-| 7 | Freeze guard has latched. The coil got too cold, so the valve is forced closed until the coil warms enough to clear freeze. |
-| 8 | Room sensor fault (**P4**). The valve is closed for safety because room temperature is not trustworthy. |
-| 9 | Coil sensor fault (**P5**) while cooling or dehumidifying. The valve is closed because freeze protection cannot run without a usable coil reading. |
+| 7 | Freeze guard has latched. The coil got too cold, so the valve closes at once, even if minimum on is still counting, and then the minimum-off time starts. The valve stays closed until the coil warms enough to clear freeze and that off time has finished. |
+| 8 | Room sensor fault (**P4**). The valve closes at once for safety, even if minimum on is still counting, because room temperature is not trustworthy. The close starts the minimum-off time. |
+| 9 | Coil sensor fault (**P5**) while cooling or dehumidifying. The valve closes at once, even if minimum on is still counting, because freeze protection cannot run without a usable coil reading. The close starts the minimum-off time. |
 | 10 | Minimum off time is still counting (**28412**). The valve wants to open, but it stays locked closed until that timer finishes. |
-| 11 | Minimum on time is still counting (**28411**). The valve wants to close, but it stays locked open until that timer finishes. |
+| 11 | Minimum on time is still counting (**28411**). A normal close, including power-off, waits and the valve stays locked open until that timer finishes. A freeze or a room or coil sensor fault does not wait. |
 | 12 | Climate demand has the valve open: the room is past the open threshold, Automatic fan is not satisfied, or the valve is holding open while demand remains. |
 | 13 | Bench override is forcing the valve open (**28501** + **28502** = open). Minimum on/off timers can still delay the actual relay. |
 | 14 | Bench override is forcing the valve closed (**28501** + **28502** = closed). |

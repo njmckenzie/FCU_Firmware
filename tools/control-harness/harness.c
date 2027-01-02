@@ -232,6 +232,115 @@ static void test_room_fault_safe(void)
     expect_eq_c("room fault why", st.valve_why, CTRL_VW_FAULT_ROOM);
 }
 
+/* Open the cooling valve and leave the minimum-on lock running. */
+static void open_cool_min_on(ctrl_state_t *st, ctrl_in_t *in)
+{
+    ctrl_in_defaults(in);
+    ctrl_init(st);
+    in->min_on_s = 5u;
+    in->min_off_s = 4u;
+    in->close_delay_s = 0u;
+    in->fan = CTRL_FAN_LOW;
+    in->mode = CTRL_MODE_COOL;
+    in->cool_sp_f = 72u;
+    in->room_tf = 730;
+    in->coil_tf = 450;
+    tick_n(st, in, 1u);
+    expect_eq_c("safety min-on open", st->valve_on, 1u);
+    expect_eq_u("safety min-on lock", st->valve_lock_s, 5u);
+}
+
+static void test_freeze_during_min_on(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    open_cool_min_on(&st, &in);
+    in.coil_tf = 350; /* 35.0 °F, freeze close */
+    tick_n(&st, &in, 1u);
+    expect_eq_c("freeze min-on close", st.valve_on, 0u);
+    expect_eq_c("freeze min-on latch", st.freeze_latched, 1u);
+    expect_eq_u("freeze min-off start", st.valve_lock_s, 4u);
+    expect_eq_c("freeze min-on why", st.valve_why, CTRL_VW_FREEZE);
+
+    /* Freeze clears while minimum-off is still running. Demand wants open. */
+    in.coil_tf = 450;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("freeze min-off hold", st.valve_on, 0u);
+    expect_eq_c("freeze min-off clear", st.freeze_latched, 0u);
+}
+
+static void test_room_fault_during_min_on(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    open_cool_min_on(&st, &in);
+    in.fault_room = 1u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("room fault min-on close", st.valve_on, 0u);
+    expect_eq_u("room fault min-off start", st.valve_lock_s, 4u);
+    expect_eq_c("room fault min-on why", st.valve_why, CTRL_VW_FAULT_ROOM);
+}
+
+static void test_coil_fault_during_min_on(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    open_cool_min_on(&st, &in);
+    in.fault_coil = 1u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("coil fault min-on close", st.valve_on, 0u);
+    expect_eq_u("coil fault min-off start", st.valve_lock_s, 4u);
+    expect_eq_c("coil fault min-on why", st.valve_why, CTRL_VW_FAULT_COIL);
+}
+
+static void test_dehum_coil_fault_during_min_on(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 5u;
+    in.min_off_s = 4u;
+    in.mode = CTRL_MODE_DEHUM;
+    in.fan = CTRL_FAN_AUTO;
+    in.room_tf = 720;
+    in.coil_tf = 500;
+    in.humid_tgt = 50u;
+    in.humid_band = 3u;
+    in.humid_x10 = 560u;
+    in.humid_valid = 1u;
+    in.fault_dht = 0u;
+    in.dew_tf = 550;
+    in.dew_margin_tf = 20u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("dehum fault min-on open", st.valve_on, 1u);
+    expect_eq_u("dehum fault min-on lock", st.valve_lock_s, 5u);
+
+    in.fault_coil = 1u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("dehum coil fault min-on close", st.valve_on, 0u);
+    expect_eq_u("dehum coil fault min-off start", st.valve_lock_s, 4u);
+    expect_eq_c("dehum coil fault min-on why", st.valve_why, CTRL_VW_FAULT_COIL);
+}
+
+static void test_power_off_waits_min_on(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    open_cool_min_on(&st, &in);
+    in.on_off = 0u;
+    tick_n(&st, &in, 1u);
+    expect_eq_c("power off min-on held", st.valve_on, 1u);
+
+    tick_n(&st, &in, 5u);
+    expect_eq_c("power off min-on released", st.valve_on, 0u);
+}
+
 static void check_room_select(const char *name,
                               unsigned char room_src,
                               unsigned char therm_ok, int therm_tf,
@@ -1959,6 +2068,11 @@ static void run_unit_tests(void)
     test_freeze_guard();
     test_coil_fault_cooling();
     test_room_fault_safe();
+    test_freeze_during_min_on();
+    test_room_fault_during_min_on();
+    test_coil_fault_during_min_on();
+    test_dehum_coil_fault_during_min_on();
+    test_power_off_waits_min_on();
     test_room_source_select();
     test_override_vs_freeze();
     test_fan_only_no_valve();

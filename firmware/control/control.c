@@ -241,8 +241,8 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
     /* Automatic fan requests the valve open as soon as it is not
        satisfied, including a restart that is only 0.1 °F short of the
        setpoint. It does not wait for the 0.5 °F open threshold.
-       Minimum on and off times still apply later. Faults and freeze
-       still force the valve closed. */
+       Minimum on and off times still apply later to a normal close.
+       Faults and freeze close the valve at once. */
     if (in->fan == CTRL_FAN_AUTO
         && st->auto_armed != 0u
         && st->auto_sat == 0u) {
@@ -326,7 +326,9 @@ static void valve_drive_locked(ctrl_state_t *st, unsigned char on,
     }
 }
 
-/* Safety may force the valve closed even during override. */
+/* Safety may force the valve closed even during override.
+   A freeze, a room fault, or a cooling or dehumidify coil fault
+   closes at once, including while minimum-on is still running. */
 static unsigned char safety_force_close(ctrl_state_t *st, const ctrl_in_t *in,
                                         unsigned char emode)
 {
@@ -981,6 +983,18 @@ void ctrl_tick_1s(ctrl_state_t *st, const ctrl_in_t *in)
         st->valve_want = 0u;
         if (force_close != 0u || climate_valve_want(st, in, emode) == 0u) {
             st->valve_on = 0u;
+        }
+    }
+
+    /* Freeze, room fault, and a cooling or dehumidify coil fault close
+       now, even if minimum-on is still counting. The close starts the
+       full minimum-off time. A normal power-off already went through
+       valve_drive_locked and still waits out minimum-on. */
+    if (force_close != 0u) {
+        st->valve_want = 0u;
+        if (st->valve_on != 0u) {
+            st->valve_on = 0u;
+            st->valve_lock_s = in->min_off_s;
         }
     }
 
