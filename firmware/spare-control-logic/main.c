@@ -1362,10 +1362,14 @@ static void ee_stop(void)
     ee_bit_delay();
 }
 
-/* SCL is already low. Advance the display only while a save or TX
-   owns the mux. Do not call from ee_bit_delay — a shift there stretches SCL. */
+/* SCL is already low. Count the millisecond timer on every bit: a read
+   does not run the display mux, and one bit delay is longer than 1 ms, so
+   without this the slice limit never sees 150 ms and a 40-byte read stays
+   inside one pump. Advance the display only while a save or TX owns the mux.
+   Do not call from ee_bit_delay — a shift there stretches SCL. */
 static void ee_mux_if_busy(void)
 {
+    tick_service();
     if (g_busy_mux != 0u) {
         mux_poll();
     }
