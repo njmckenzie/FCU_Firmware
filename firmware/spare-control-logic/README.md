@@ -11,7 +11,7 @@ Climate valve + PI fan (step 6) plus DHT22 humidity and dehumidify mode.
   - If internal pull-up proves unreliable over many reads, add **4.7–10 kΩ** data→+5 V  
   - **Unplug DHT from SWIM before flashing**; connect **RST** for stm8flash recovery  
   - SWD disable delayed ~2 s after reset; hold **Power** at boot to keep SWIM for flash/debug  
-- Current image: register **46901 = 488**. Each digit and the lamp group stay on for about 1 ms, and one full scan takes about 4 ms, so the panel is meant to look steady. A mode or fan change still scans the display while the setting is saved, so the panel should not strobe. That save scan has been in the image since FW478. Ultra-low speed lights all three fan lamps at about one quarter brightness. Fan-only mode lights the Cool and Heat lamps at about one quarter brightness. Both of those dim lamps have been in the image since FW477. Gain scheduling is **28415**. From FW488, the PID defaults are an integral time of 900 seconds and a gain of 20 percent per degree Fahrenheit.
+- Current image: register **46901 = 490**. Once Automatic fan is satisfied, the valve closes after the close delay. Invalid saved setpoint limits and setpoints are replaced with the safe defaults. A limit write that would invert the range is rejected. Each digit and the lamp group stay on for about 1 ms, and one full scan takes about 4 ms, so the panel is meant to look steady. A mode or fan change still scans the display while the setting is saved, so the panel should not strobe. That save scan has been in the image since FW478. Ultra-low speed lights all three fan lamps at about one quarter brightness. Fan-only mode lights the Cool and Heat lamps at about one quarter brightness. Both of those dim lamps have been in the image since FW477. Gain scheduling is **28415**. From FW488, the PID defaults are an integral time of 900 seconds and a gain of 20 percent per degree Fahrenheit.
 - Inner fan loop (FW480–482): tach rpm is an average of whole-millisecond periods. Holdings **28421–28427** set Kp, Ki divisor, deadband, loop time, duty floor, tach average, and slew. Holdings **28429–28432** set the duty seeds at 500 / 1000 / 1300 / 1600 rpm. Those values save to EEPROM. Write **28428 = 1** to restore the firmware defaults.
 - Room source (FW483): while **28328 = 1** and the DHT22 is healthy, a missing room thermistor does not raise **P4**. Room temperature follows the DHT22. If the DHT22 fails, control falls back to a good thermistor and **28328** stays 1. If both room readings are bad, the unit shows **P4**, closes the valve, and stops the fan. While **28328 = 0**, a missing thermistor still shows **P4**. Coil fault **P5** is unchanged.
 - Stored demand (FW484): while the room is at or past the active Cool or Heat setpoint, Automatic-fan stored demand winds down over time. The fan still stops at the setpoint. A later small dip starts from the reduced store. Faults still close the valve and stop the fan.
@@ -204,7 +204,7 @@ mbpoll -a 15 -b 9600 -t 3 -r 28301 -c 1 /dev/ttyUSB0
 | **28415** | R/W | Gain scheduling reference ΔT °F (0 = off; scale Kp by ref÷(coil−room), clamp 0.5×–2.0× while valve open) |
 | **28418** | R/W | Dew-point margin, tenths °F (default 20 = 2.0 °F) |
 | **28302** | R/W | Mode; **2 = dehumidify** — write rejected (exc 03) if DHT fault |
-| **46901** | R | Firmware version (**479**) |
+| **46901** | R | Firmware version (**490**) |
 | **46930** | R | Why-event sequence (bumps when valve/fan why changes) |
 | **46931** | R | Next ring write index (0–7) |
 | **46932–46939** | R | Ring: **lo = valve_why**, **hi = fan_why** |
@@ -252,7 +252,7 @@ Freeze/faults still win.
 **Primary (no new clip):** use the USB–RS-485 adapter you already have.
 
 1. Confirm spare board and DHT22 on **PROG1** (SWIM → **PD1 / pin 38**, GND, +5 V). ST-LINK unplugged while running.
-2. After Nate OK to flash the tip image, expect **46901 = 488**. With **28301=0**, the digits and lamps should be dark. Mode lamps must match **28302**. Speed lamps must match **28303**. Ultra-low lights all three speed lamps at about one quarter brightness. Fan-only lights the Cool and Heat lamps at about one quarter brightness.
+2. After Nate OK to flash the tip image, expect **46901 = 490**. With **28301=0**, the digits and lamps should be dark. Mode lamps must match **28302**. Speed lamps must match **28303**. Ultra-low lights all three speed lamps at about one quarter brightness. Fan-only lights the Cool and Heat lamps at about one quarter brightness.
 3. Watch live why-codes:
    `mbpoll -a 15 -b 9600 -t 3 -r 46920 -c 2 /dev/ttyUSB0`
 4. Watch the event ring (poll when **46930** changes):
@@ -281,12 +281,12 @@ cd tools/control-harness && make run
 2. Korad: **12 V / 0.3 A** on **EC6+** (or as Nate specifies with PROG1 +5 V for the sensor).
 3. ST-LINK: **SWIM / GND / RST** only when flashing (sensor disconnected from SWIM).
 4. `cd firmware/spare-control-logic && make && make flash`
-5. Expect **46901 = 488** (current tip). Older flash notes below may say 414. Trust the version in the header of this file.
+5. Expect **46901 = 490** (current tip). Older flash notes below may say 414. Trust the version in the header of this file.
 
 ### Retest after flash
 
 ```
-mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 488
+mbpoll -a 15 -b 9600 -t 3 -r 46901 -c 1 /dev/ttyUSB0   # expect 490
 mbpoll -a 15 -b 9600 -t 3 -r 46811 -c 6 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46914 -c 1 /dev/ttyUSB0
 mbpoll -a 15 -b 9600 -t 3 -r 46919 -c 1 /dev/ttyUSB0   # hi byte → bits (want 40 = 0x28xx)

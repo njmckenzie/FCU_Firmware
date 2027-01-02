@@ -2,7 +2,7 @@
 
 This guide is for installers, building operators, and Home Assistant integrators.
 
-The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **489**. On a live unit, read register **46901** to see which version is actually running.
+The firmware it describes is the spare-board replacement image under `firmware/spare-control-logic`. This manual matches that image at version **490**. On a live unit, read register **46901** to see which version is actually running.
 
 This is an operator guide. For design detail, pin maps, and bench procedures, see [Further reading](#12-further-reading).
 
@@ -125,7 +125,7 @@ That effective mode is what the valve and fan logic then follow. You can read it
 
 Once Automatic mode has an effective Cool or Heat action, the rest of climate control is the same as if you had selected Cool or Heat on the panel:
 
-- The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), with minimum on/off times (**28411** / **28412**). With a **fixed** fan speed, the valve closes on the close threshold (holding **28409**). With **Automatic fan**, the valve is requested open as soon as the fan is not satisfied, including a restart that is only **0.1 °F** short of the setpoint. The valve stays open while the steady fan speed is above zero, including at the setpoint and a little past it. After Automatic fan has stopped, the close threshold and the close delay (holding **28410**) can close the valve. If the minimum off time is still holding the valve closed, Automatic fan stays off until the valve can open.
+- The **valve** opens when the room is past the active setpoint by the open threshold (holding **28408**, default **0.5 °F**), with minimum on/off times (**28411** / **28412**). With a **fixed** fan speed, the valve closes on the close threshold (holding **28409**). With **Automatic fan**, the valve is requested open as soon as the fan is not satisfied, including a restart that is only **0.1 °F** short of the setpoint. The valve stays open while the steady fan speed is above zero, including at the setpoint and a little past it. Once Automatic fan is satisfied, the valve closes after the close delay (holding **28410**). The room does not have to stay past the close threshold for that close. If the minimum off time is still holding the valve closed, Automatic fan stays off until the valve can open.
 - The **fan** follows the Fan-button setting (fixed speed or Automatic fan). In Cool / Heat / Automatic (while effectively cooling or heating), a **fixed** speed still stops when the room has achieved the active setpoint. **Automatic fan** settles toward a steady speed near that setpoint, then stops when the room is satisfied. See [Automatic fan](#4-how-fan-speed-is-selected-in-automatic-fan).
 - Freeze protection, coil usefulness, and sensor faults still win over climate demand.
 
@@ -380,7 +380,7 @@ These are implemented on the spare-control-logic image. Day-to-day Home Assistan
 | 28407 | Custom fixed fan speed | The speed is in revolutions per minute. It is used when **28303** is 7. |
 | 28408 | Valve open threshold | The threshold is in tenths of a degree Fahrenheit. The default is 5, which means 0.5 °F. Fixed fan speeds still start on this threshold. Automatic fan restarts at 0.1 °F short of the setpoint and does not use this holding for that restart. |
 | 28409 | Valve close threshold | The threshold is in tenths of a degree Fahrenheit. The default is 3, which means 0.3 °F. |
-| 28410 | Valve close delay | The delay is in seconds. The default is 300 seconds. Automatic fan keeps the valve open while the fan speed is above zero. After that fan has stopped, this delay can hold the valve open before it closes. |
+| 28410 | Valve close delay | The delay is in seconds. The default is 300 seconds. Automatic fan keeps the valve open while the fan speed is above zero. Once Automatic fan is satisfied, this delay holds the valve open before it closes. |
 | 28411 | Valve minimum on time | The time is in seconds. The default is 300 seconds. |
 | 28412 | Valve minimum off time | The time is in seconds. The default is 300 seconds. |
 | 28413 | Humidity band | The band is in percent relative humidity. The default is 3. |
@@ -430,7 +430,7 @@ Freeze protection and sensor faults still win while bench override is on.
 | 46811 | Humidity | The value is in tenths of a percent relative humidity. 552 means 55.2 percent. |
 | 46812 | DHT22 temperature | This is always the external sensor. It reads 32767 when the reading is not valid. |
 | 46813 | DHT22 fault | 1 means the sensor is unhealthy and dehumidify is locked out. |
-| 46901 | Firmware version | The current spare image returns 489. |
+| 46901 | Firmware version | The current spare image returns 490. |
 
 ### Other input registers (not listed above)
 
@@ -651,7 +651,7 @@ Priority on the digits (when Power is on): **E0**, then **P4**, then **P5**, the
 
 ### Safe behavior (replacement firmware)
 
-These rules apply on the current spare image (version 489) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
+These rules apply on the current spare image (version 490) and on images from version 469 onward, except that version 483 changes when a missing room thermistor shows **P4**.
 
 - After reset or power-up, outputs start **off** (valve closed, fan off) until control asks for them.
 - Sensor faults and freeze protection still win over bench override registers.
@@ -764,7 +764,7 @@ Confirm **RST**, **GND**, and **SWIM** are on the pins labeled for this chip, th
 
 1. Leave ST-LINK disconnected for normal run (or at least do not leave the MCU halted under SWIM).
 2. Restore any DHT22 wiring only after programming is finished.
-3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **489**.
+3. On Modbus (**9600 8N1**, default slave **15**), read **46901** and confirm it matches the image you meant to load. The tip described by this manual returns **490**.
 4. Spot-check **46801** (room), **46805** (valve), and Power / Mode LEDs against **28301** / **28302**.
 5. First return of a newly flashed board to **mains** in an installed FCU should go through the project’s usual safe power-up path (dim-bulb / limited first power), not a casual breaker flip.
 

@@ -31,10 +31,16 @@
    rpm = 40000 / sum_ms, so a single 1 ms Low period no longer
    jumps 833/1000/1250. The PI loop itself is unchanged from FW479.
 
+   FW 490: Once Automatic fan is satisfied, the valve closes after
+   the close delay. Invalid saved setpoint limits and setpoints are
+   replaced with the safe defaults. A limit write that would put the
+   lower limit above the upper limit is rejected. PI tuning is unchanged.
+
    FW 489: Automatic fan stops when the room is satisfied.
    It stops after the close threshold and 2 minutes of zero demand,
-   or at once at 1.0 °F past the setpoint. It restarts only on the
-   open threshold. Fixed speeds, the PI formula, and valve times stay.
+   or at once at 1.0 °F past the setpoint. It restarts when the room
+   is 0.1 °F short of the setpoint. Fixed speeds, the PI formula,
+   and valve times stay.
 
    FW 488: Automatic-fan stored demand is the demand itself.
    Each update adds Kp times the error times the interval, divided
@@ -339,7 +345,7 @@
 #include "control.h"
 #include "dht22.h"
 
-#define FW_VERSION       489u   /* 4.89 — Automatic fan satisfied stop, 0.1 °F restart */
+#define FW_VERSION       490u   /* 4.90 — satisfied valve close, safe saved limits */
 /* Bench-learned Chiltrix NEC cmds (KubClaude spare, 2026-11-29).
    Down still needs a full-burst capture (see ir-down-learn-stuck). */
 #define IR_DEF_POWER     188u   /* 0xBC */
@@ -1680,6 +1686,47 @@ static void settings_defaults(settings_t *s)
 
 static void settings_save(void);
 
+/* A saved limit or setpoint outside 0..99 °F, or a lower limit above
+   the upper limit, is not usable. Replace that value with the safe
+   default. If a restored default still sits outside the limits, keep
+   the setpoint inside the limits. */
+static unsigned char settings_sanitize(settings_t *s)
+{
+    unsigned char changed;
+
+    changed = 0u;
+    if (s->sp_hi_f > 99u || s->sp_lo_f > 99u || s->sp_lo_f > s->sp_hi_f) {
+        s->sp_hi_f = 86u;
+        s->sp_lo_f = 46u;
+        changed = 1u;
+    }
+    if (s->cool_sp_f > 99u
+        || s->cool_sp_f < s->sp_lo_f
+        || s->cool_sp_f > s->sp_hi_f) {
+        s->cool_sp_f = 78u;
+        if (s->cool_sp_f < s->sp_lo_f) {
+            s->cool_sp_f = s->sp_lo_f;
+        }
+        if (s->cool_sp_f > s->sp_hi_f) {
+            s->cool_sp_f = s->sp_hi_f;
+        }
+        changed = 1u;
+    }
+    if (s->heat_sp_f > 99u
+        || s->heat_sp_f < s->sp_lo_f
+        || s->heat_sp_f > s->sp_hi_f) {
+        s->heat_sp_f = 68u;
+        if (s->heat_sp_f < s->sp_lo_f) {
+            s->heat_sp_f = s->sp_lo_f;
+        }
+        if (s->heat_sp_f > s->sp_hi_f) {
+            s->heat_sp_f = s->sp_hi_f;
+        }
+        changed = 1u;
+    }
+    return changed;
+}
+
 static void settings_load(void)
 {
     unsigned char blob[SETTINGS_BLOB_LEN];
@@ -1688,6 +1735,9 @@ static void settings_load(void)
     if (ee_read(SETTINGS_EE_ADDR, blob, SETTINGS_BLOB_LEN) != 0u
         && settings_unpack(&g_set, blob) != 0u) {
         g_ee_load = 0u;
+        if (settings_sanitize(&g_set) != 0u) {
+            settings_save();
+        }
     } else {
         g_ee_err = EE_ERR_LOAD_BAD;
         g_ee_load = 1u;
@@ -2118,8 +2168,18 @@ static unsigned char menu_value_for_param(unsigned char p)
 static void menu_apply_value(unsigned char p, unsigned char v)
 {
     switch (p) {
-    case 1u: g_set.sp_hi_f = v; break;
-    case 2u: g_set.sp_lo_f = v; break;
+    case 1u:
+        if (v < g_set.sp_lo_f) {
+            break;
+        }
+        g_set.sp_hi_f = v;
+        break;
+    case 2u:
+        if (v > g_set.sp_hi_f) {
+            break;
+        }
+        g_set.sp_lo_f = v;
+        break;
     case 3u:
         if (v < g_set.sp_lo_f) {
             v = g_set.sp_lo_f;
@@ -2527,6 +2587,9 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         whole = (g_set.mb_temp_f != 0u)
             ? (unsigned char)val
             : c_to_f_whole((unsigned char)val);
+        if (whole < g_set.sp_lo_f) {
+            return 3u;
+        }
         if (g_set.sp_hi_f != whole) {
             g_set.sp_hi_f = whole;
             changed = 1u;
@@ -2539,6 +2602,9 @@ static unsigned char holding_set(unsigned int addr, unsigned int val)
         whole = (g_set.mb_temp_f != 0u)
             ? (unsigned char)val
             : c_to_f_whole((unsigned char)val);
+        if (whole > g_set.sp_hi_f) {
+            return 3u;
+        }
         if (g_set.sp_lo_f != whole) {
             g_set.sp_lo_f = whole;
             changed = 1u;

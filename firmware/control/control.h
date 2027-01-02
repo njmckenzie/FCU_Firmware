@@ -8,6 +8,7 @@
  * Optional gain scheduling (28415): scale Kp by ref ΔT / (coil − room).
  * Automatic fan stops when the room is satisfied, restarts at 0.1 °F
  * short of the setpoint, and waits if the valve cannot open yet.
+ * Once Automatic is satisfied, the valve closes after the close delay.
  * Fixed speeds still stop on the close side of the setpoint band.
  */
 

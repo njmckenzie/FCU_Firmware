@@ -1768,6 +1768,71 @@ static void test_auto_satisfied_stop(void)
     expect_eq_c("fixed heat fan runs with closed valve", st.fan_run, 1u);
 }
 
+/* Once Automatic is satisfied, the valve stays open through the close
+   delay and then closes, even if the room has returned to the setpoint. */
+static void test_auto_satisfied_closes_valve(void)
+{
+    ctrl_in_t in;
+    ctrl_state_t st;
+
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 30u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_HEAT;
+    in.fan = CTRL_FAN_AUTO;
+    in.heat_sp_f = 68u;
+    in.room_tf = 660;
+    in.coil_tf = 1000;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("sat close setup valve", st.valve_on, 1u);
+    expect_eq_c("sat close setup fan", st.fan_run, 1u);
+
+    in.room_tf = 690;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("sat close fan stopped", st.fan_run, 0u);
+    expect_eq_c("sat close valve waits", st.valve_on, 1u);
+
+    in.room_tf = 680;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("sat close still open at setpoint", st.valve_on, 1u);
+    expect_eq_c("sat close fan stays off", st.fan_run, 0u);
+
+    tick_n(&st, &in, 20u);
+    expect_eq_c("sat close valve closed after delay", st.valve_on, 0u);
+    expect_eq_c("sat close fan still off", st.fan_run, 0u);
+
+    in.room_tf = 679;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("sat close restart valve", st.valve_on, 1u);
+    expect_eq_c("sat close restart fan", st.fan_run, 1u);
+
+    /* Cool uses the same close after the satisfied stop. */
+    ctrl_in_defaults(&in);
+    ctrl_init(&st);
+    in.min_on_s = 0u;
+    in.min_off_s = 0u;
+    in.close_delay_s = 30u;
+    in.fan_min_run_s = 0u;
+    in.mode = CTRL_MODE_COOL;
+    in.fan = CTRL_FAN_AUTO;
+    in.cool_sp_f = 68u;
+    in.room_tf = 700;
+    in.coil_tf = 450;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("cool sat close setup valve", st.valve_on, 1u);
+    in.room_tf = 670;
+    tick_n(&st, &in, 2u);
+    expect_eq_c("cool sat close fan stopped", st.fan_run, 0u);
+    in.room_tf = 680;
+    tick_n(&st, &in, 20u);
+    expect_eq_c("cool sat close still open", st.valve_on, 1u);
+    tick_n(&st, &in, 20u);
+    expect_eq_c("cool sat close valve closed", st.valve_on, 0u);
+}
+
 /* Slow heat room. Minimum speed cannot hold a steady 8 F/hour loss.
    A 1.5 F/hour loss is less than minimum speed can deliver. */
 static void heat_plant_step(double *room_f, double *coil_f,
@@ -1920,6 +1985,7 @@ static void run_unit_tests(void)
     test_store_clear_and_hold();
     test_store_original_rules();
     test_auto_satisfied_stop();
+    test_auto_satisfied_closes_valve();
     test_auto_settle_and_cycle();
     if (g_fail == 0) {
         printf("  all unit tests passed\n");

@@ -254,6 +254,28 @@ static unsigned char climate_valve_want(ctrl_state_t *st, const ctrl_in_t *in,
         return 1u;
     }
 
+    /* Once Automatic is satisfied, close the valve after the close
+       delay. The room does not have to stay past the close threshold.
+       A restart still requests the valve open. */
+    if (in->fan == CTRL_FAN_AUTO
+        && st->auto_armed != 0u
+        && st->auto_sat != 0u) {
+        at_min = 0u;
+        if (st->fan_run != 0u && in->fan_meas_rpm <= in->fan_min_rpm + 50u) {
+            at_min = 1u;
+        }
+        if (st->fan_run == 0u && st->valve_on != 0u) {
+            at_min = 1u;
+        }
+        if (st->valve_on != 0u || st->valve_want != 0u) {
+            if (at_min != 0u && st->at_min_s >= in->close_delay_s) {
+                return 0u;
+            }
+            return 1u;
+        }
+        return 0u;
+    }
+
     /* Auto fan uses close-delay at minimum; fixed speeds use simple on/off. */
     use_close_delay = (in->fan == CTRL_FAN_AUTO) ? 1u : 0u;
     at_min = 0u;
@@ -845,6 +867,11 @@ static void ctrl_set_reasons(ctrl_state_t *st, const ctrl_in_t *in,
             && st->fan_target_rpm > 0u) {
             /* Auto hold keeps the valve open while the fan is running. */
             st->valve_why = CTRL_VW_CLIMATE_OPEN;
+        } else if (in->fan == CTRL_FAN_AUTO
+                   && st->auto_sat != 0u
+                   && st->at_min_s < in->close_delay_s) {
+            /* Satisfied Automatic fan waits out the close delay. */
+            st->valve_why = CTRL_VW_CLOSE_DELAY;
         } else if (close_req != 0u && use_close_delay != 0u
             && st->at_min_s < in->close_delay_s) {
             st->valve_why = CTRL_VW_CLOSE_DELAY;
